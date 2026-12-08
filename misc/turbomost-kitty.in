@@ -1,0 +1,11 @@
+#!/bin/sh
+# turbomost in a window of kitty with a name and an icon of its own.
+
+# kitty takes the icon of its windows from the directory of its settings, so that is ours. The
+# settings themselves are those of the user.
+settings=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitty.conf
+[ -r "$settings" ] || settings=NONE
+KITTY_CONFIG_DIRECTORY=@pkgdatadir@/kitty
+export KITTY_CONFIG_DIRECTORY
+exec kitty --config "$settings" --class turbomost --name turbomost --title turbomost \
+    @bindir@/turbomost "$@"

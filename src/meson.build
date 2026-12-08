@@ -3,7 +3,7 @@ json_glib = dependency('json-glib-1.0')
 gio = dependency('gio-2.0')
 
 turbomost = executable('turbomost',
-  'main.c', 'keymap.c', 'feed.c', 'chat.c', 'chat-menu.c', 'skin-picker.c', 'skin-color.c', 'search-window.c', 'pick-window.c', 'notify-window.c', 'sound.c', 'notifier.c', 'sound-picker.c', 'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'emoji-picker.c', 'clipboard.c', 'browser.c', 'model.c', 'login.c', 'servers.c', 'oauth.c', 'desktop-login.c',
+  'main.c', 'keymap.c', 'feed.c', 'chat.c', 'chat-menu.c', 'skin-picker.c', 'skin-color.c', 'search-window.c', 'pick-window.c', 'notify-window.c', 'sound.c', 'notifier.c', 'tray.c', 'sound-picker.c', 'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'emoji-picker.c', 'clipboard.c', 'browser.c', 'model.c', 'login.c', 'servers.c', 'oauth.c', 'desktop-login.c',
   'mm-api.c', 'mm-json.c', 'mm-session.c',
   c_args: ['-DSYSCONFDIR="@0@/"'.format(pkgsysconfdir), '-DDATADIR="@0@/"'.format(pkgdatadir),
            '-DLOCALEDIR="@0@"'.format(localedir)],
@@ -13,7 +13,18 @@ turbomost = executable('turbomost',
   install: true,
 )
 
-install_data('../misc/org.turbomost.Login.desktop', install_dir: datadir / 'applications')
+install_data('../misc/org.turbomost.Login.desktop', '../misc/turbomost.desktop',
+  install_dir: datadir / 'applications')
+install_data('../misc/icons/turbomost.svg', '../misc/icons/turbomost-unread.svg',
+  install_dir: datadir / 'icons/hicolor/scalable/apps')
+install_data('../misc/icons/turbomost.png', '../misc/icons/turbomost-unread.png',
+  install_dir: datadir / 'icons/hicolor/128x128/apps')
+install_data('../misc/icons/turbomost.png', '../misc/icons/turbomost.png',
+  rename: ['kitty.app.png', 'kitty.app-128.png'], install_dir: pkgdatadir / 'kitty')
+configure_file(input: '../misc/turbomost-kitty.in', output: 'turbomost-kitty',
+  configuration: {'bindir': bindir, 'pkgdatadir': pkgdatadir},
+  install: true, install_dir: bindir, install_mode: 'rwxr-xr-x')
 if find_program('update-desktop-database', required: false).found()
-  import('gnome').post_install(update_desktop_database: true)
+  import('gnome').post_install(update_desktop_database: true,
+    gtk_update_icon_cache: find_program('gtk-update-icon-cache', required: false).found())
 endif

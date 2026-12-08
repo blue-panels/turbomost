@@ -19,6 +19,7 @@
 #include "lib/tty/key.h"
 
 #include "notifier.h"
+#include "tray.h"
 
 #define NOTIFY_NAME "org.freedesktop.Notifications"
 #define NOTIFY_PATH "/org/freedesktop/Notifications"
@@ -41,6 +42,7 @@ static struct
     GAsyncQueue *clicks;  // char *
     int fds[2];
     notifier_fn clicked;
+    gboolean unread;
     // Of the thread alone
     GDBusConnection *bus;
     GHashTable *keys;  // of the notifications by their IDs
@@ -132,6 +134,15 @@ notice_send (gpointer data)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+notifier_push (const char *key)
+{
+    g_async_queue_push (notifier.clicks, g_strdup (key));
+    (void) !write (notifier.fds[1], "", 1);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 notifier_signal (GDBusConnection *bus, const char *sender, const char *path, const char *interface,
                  const char *signal, GVariant *parameters, gpointer data)
 {
@@ -154,8 +165,7 @@ notifier_signal (GDBusConnection *bus, const char *sender, const char *path, con
         return;
     if (g_strcmp0 (signal, "ActionInvoked") == 0)
     {
-        g_async_queue_push (notifier.clicks, g_strdup (key));
-        (void) !write (notifier.fds[1], "", 1);
+        notifier_push (key);
     }
     else if (g_strcmp0 (signal, "NotificationClosed") == 0)
         g_hash_table_remove (notifier.keys, GUINT_TO_POINTER (id));
@@ -179,11 +189,13 @@ notifier_thread (gpointer data)
         subscription = g_dbus_connection_signal_subscribe (
             notifier.bus, NOTIFY_NAME, NOTIFY_NAME, NULL, NOTIFY_PATH, NULL,
             G_DBUS_SIGNAL_FLAGS_NONE, notifier_signal, NULL, NULL);
+        tray_start (notifier.bus, notifier_push);
     }
     g_main_loop_run (notifier.loop);
 
     if (notifier.bus != NULL)
     {
+        tray_stop ();
         g_dbus_connection_signal_unsubscribe (notifier.bus, subscription);
         g_object_unref (notifier.bus);
     }
@@ -213,39 +225,66 @@ notifier_read (int fd, void *data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void
+notifier_invoke (GSourceFunc function, gpointer data)
+{
+    GSource *source = g_idle_source_new ();
+
+    g_source_set_callback (source, function, data, NULL);
+    g_source_attach (source, notifier.context);
+    g_source_unref (source);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+notifier_start (notifier_fn clicked)
+{
+    if (notifier.thread != NULL)
+        return TRUE;
+    if (!g_unix_open_pipe (notifier.fds, FD_CLOEXEC, NULL))
+        return FALSE;
+    (void) g_unix_set_fd_nonblocking (notifier.fds[0], TRUE, NULL);
+    (void) g_unix_set_fd_nonblocking (notifier.fds[1], TRUE, NULL);
+    notifier.clicked = clicked;
+    notifier.context = g_main_context_new ();
+    notifier.loop = g_main_loop_new (notifier.context, FALSE);
+    notifier.clicks = g_async_queue_new_full (g_free);
+    add_select_channel (notifier.fds[0], notifier_read, NULL);
+    notifier.thread = g_thread_new ("notifier", notifier_thread, NULL);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
-notifier_show (const char *key, const char *title, const char *body, gboolean silent,
-               notifier_fn clicked)
+notifier_show (const char *key, const char *title, const char *body, gboolean silent)
 {
     notice_t *notice = g_new0 (notice_t, 1);
-    GSource *source;
 
     notice->key = g_strdup (key);
     notice->title = g_strdup (title);
     notice->body = g_strdup (body);
     notice->silent = silent;
-
-    notifier.clicked = clicked;
-    if (notifier.thread == NULL)
+    if (notifier.thread != NULL)
+        notifier_invoke (notice_send, notice);
+    else
     {
-        if (!g_unix_open_pipe (notifier.fds, FD_CLOEXEC, NULL))
-        {
-            notice_spawn (notice);
-            notice_free (notice);
-            return;
-        }
-        (void) g_unix_set_fd_nonblocking (notifier.fds[0], TRUE, NULL);
-        (void) g_unix_set_fd_nonblocking (notifier.fds[1], TRUE, NULL);
-        notifier.context = g_main_context_new ();
-        notifier.loop = g_main_loop_new (notifier.context, FALSE);
-        notifier.clicks = g_async_queue_new_full (g_free);
-        add_select_channel (notifier.fds[0], notifier_read, NULL);
-        notifier.thread = g_thread_new ("notifier", notifier_thread, NULL);
+        notice_spawn (notice);
+        notice_free (notice);
     }
-    source = g_idle_source_new ();
-    g_source_set_callback (source, notice_send, notice, NULL);
-    g_source_attach (source, notifier.context);
-    g_source_unref (source);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+notifier_set_unread (gboolean unread)
+{
+    if (notifier.thread != NULL && notifier.unread != unread)
+    {
+        notifier.unread = unread;
+        notifier_invoke (tray_set_unread, GINT_TO_POINTER (unread));
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -263,15 +302,10 @@ notifier_quit (gpointer data)
 void
 notifier_done (void)
 {
-    GSource *source;
-
     if (notifier.thread == NULL)
         return;
     // Not at once: the loop may not run yet.
-    source = g_idle_source_new ();
-    g_source_set_callback (source, notifier_quit, NULL, NULL);
-    g_source_attach (source, notifier.context);
-    g_source_unref (source);
+    notifier_invoke (notifier_quit, NULL);
     g_thread_join (g_steal_pointer (&notifier.thread));
     delete_select_channel (notifier.fds[0]);
     close (notifier.fds[0]);

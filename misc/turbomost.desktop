@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=turbomost
+Comment=Mattermost in the terminal
+Comment[ru]=Mattermost в терминале
+Exec=turbomost-kitty
+TryExec=kitty
+Icon=turbomost
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupNotify=false
+StartupWMClass=turbomost

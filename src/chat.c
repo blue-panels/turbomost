@@ -38,6 +38,7 @@
 #include "skin-color.h"
 #include "skin-picker.h"
 #include "sound.h"
+#include "tray.h"
 
 #define LIST_COLS  24
 #define AREA_LINES 3
@@ -969,7 +970,31 @@ chat_update_channels (chat_server_t *server)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* A notification was clicked: go to its conversation. The key is the IDs of the channel and, for a
+/* The icon in the panel tells of what notifies. */
+static void
+chat_show_unread (void)
+{
+    gboolean unread = FALSE;
+
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+        const GPtrArray *channels = server->listed ? mm_session_channels (server->session) : NULL;
+
+        for (guint j = 0; channels != NULL && j < channels->len; j++)
+        {
+            const channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, j);
+
+            unread |= channel->unread > 0
+                && mm_session_notifies (server->session, channel, NULL, channel->mentions > 0);
+        }
+    }
+    notifier_set_unread (unread);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A notification or the icon in the panel was clicked: go to the conversation. The key is the IDs of the channel and, for a
    reply, of the post and the thread. */
 static void
 chat_notice_clicked (const char *key)
@@ -977,6 +1002,12 @@ chat_notice_clicked (const char *key)
     g_auto (GStrv) ids = g_strsplit (key, " ", 3);
     g_autoptr (GPtrArray) all = g_ptr_array_new ();
 
+    if (strcmp (key, TRAY_QUIT) == 0)
+    {
+        chat.dlg->ret_value = B_CANCEL;
+        dlg_close (chat.dlg);
+        return;
+    }
     notifier_raise_window ();
     for (guint i = 0; i < chat.servers->len; i++)
     {
@@ -1024,7 +1055,7 @@ chat_notice (const channel_t *channel, const mm_notice_t *notice)
     // Not every desktop plays the sound it is asked for.
     const gboolean played = sound_play (channel->sound != NULL ? channel->sound : common, NULL);
 
-    notifier_show (key, notice->title, notice->body, played, chat_notice_clicked);
+    notifier_show (key, notice->title, notice->body, played);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1143,6 +1174,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
             widget_idle (WIDGET (chat.dlg), TRUE);
         }
     }
+    if (event == MM_CHANNELS)
+        chat_show_unread ();
     // Not the chat alone: a window may be open over it.
     do_refresh ();
 }
@@ -3694,6 +3727,7 @@ chat_run (void)
         chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
         if (chat.channel_timer >= 0)
             add_select_channel (chat.channel_timer, chat_load_channel, NULL);
+        (void) notifier_start (chat_notice_clicked);
         for (guint i = 0; i < chat.servers->len; i++)
         {
             chat_server_t *server = g_ptr_array_index (chat.servers, i);

@@ -341,6 +341,26 @@ test_membership (const char *dir, const char *token)
 }
 
 static void
+test_notice (void)
+{
+    g_autofree char *text = g_strnfill (298, 'x');
+    g_autofree char *more = g_strconcat (text, "y", (char *) NULL);
+    g_autofree char *cut = g_strconcat (text, "...", (char *) NULL);
+    g_autofree char *body = mm_notice_body (NULL, text);
+
+    g_assert_cmpstr (body, ==, text);
+    g_free (body);
+    body = mm_notice_body (NULL, more);
+    g_assert_cmpstr (body, ==, cut);
+    g_free (body);
+    body = mm_notice_body ("bob", "a <b>&\n\033second");
+    g_assert_cmpstr (body, ==, "bob: a &lt;b&gt;&amp;\nsecond");
+    g_free (body);
+    body = mm_notice_body (NULL, "");
+    g_assert_cmpstr (body, ==, "New message");
+}
+
+static void
 test_notify (const char *dir, const char *token)
 {
     mm_session_t *session = session_begin (dir, token);
@@ -951,6 +971,7 @@ main (void)
     test_files (dir, token);
     test_membership (dir, token);
     test_notify (dir, token);
+    test_notice ();
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

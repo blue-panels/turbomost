@@ -2,6 +2,8 @@
 
 #include <config.h>
 
+#include <string.h>
+
 #include "lib/global.h"
 #include "lib/strutil.h"
 #include "lib/tty/key.h"
@@ -9,6 +11,8 @@
 #include "lib/widget.h"
 
 #include "notify-window.h"
+#include "sound-picker.h"
+#include "sound.h"
 
 enum
 {
@@ -19,6 +23,7 @@ enum
     // The rows before those of the conversations
     ROW_ENABLED = 0,
     ROW_COMMON,
+    ROW_SOUND,
     ROW_FIRST,
 
     // The columns
@@ -39,6 +44,8 @@ static struct
     notify_t common;
     channel_t *go_to;
     char *name;  // of the row asked for last
+    char *sound;
+    char *sound_name;
 } window;
 
 /* --------------------------------------------------------------------------------------------- */
@@ -136,11 +143,13 @@ notify_get_text (const void *data, int row, int col)
         g_free (window.name);
         window.name = row == ROW_ENABLED ? g_strdup (_ ("ALL NOTIFICATIONS"))
             : row == ROW_COMMON ? g_strdup (_ ("COMMON RULE"))
+            : row == ROW_SOUND ? g_strdup (_ ("SOUND"))
             : entry->channel != NULL ? g_strdup (entry->channel->name)
             : g_strdup_printf (_ ("(not loaded) %s"), entry->id);
         return window.name;
     case COL_WHAT:
         return row == ROW_ENABLED ? (window.enabled ? _ ("On") : _ ("Off"))
+            : row == ROW_SOUND ? window.sound_name
             : notify_rule_name (row == ROW_COMMON ? window.common : notify_effective (entry));
     case COL_RULE:
         return entry == NULL ? "" : entry->rule != NOTIFY_DEFAULT ? _ ("own") : _ ("common");
@@ -153,6 +162,17 @@ notify_get_text (const void *data, int row, int col)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void
+notify_load_sound (void)
+{
+    g_free (window.sound);
+    g_free (window.sound_name);
+    window.sound = window.actions->get_sound ();
+    window.sound_name = sound_label (window.sound);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static gboolean
 notify_get_checked (const void *data, int row, int col)
 {
@@ -160,6 +180,8 @@ notify_get_checked (const void *data, int row, int col)
     (void) col;
     if (row == ROW_ENABLED)
         return window.enabled;
+    if (row == ROW_SOUND)
+        return strcmp (window.sound, SOUND_NONE) != 0;
     return (row == ROW_COMMON ? window.common : notify_effective (notify_entry (row))) != NOTIFY_NONE;
 }
 
@@ -194,6 +216,11 @@ notify_set_checked (void *data, int row, int col, gboolean value)
     {
         window.enabled = value;
         window.actions->set_enabled (value);
+    }
+    else if (row == ROW_SOUND)
+    {
+        window.actions->set_sound (value ? "" : SOUND_NONE);
+        notify_load_sound ();
     }
     else if (!value)
         notify_set_rule (row, NOTIFY_NONE);
@@ -230,6 +257,16 @@ notify_change (void)
     if (row == ROW_ENABLED)
     {
         notify_toggle ();
+        return;
+    }
+    if (row == ROW_SOUND)
+    {
+        g_autofree char *sound = sound_picker_run (window.sound);
+
+        if (sound != NULL)
+            window.actions->set_sound (sound);
+        notify_load_sound ();
+        widget_draw (WIDGET (window.dialog));
         return;
     }
     // The common rule cannot be every message of all channels.
@@ -306,7 +343,7 @@ notify_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
         if (parm == KEY_DC && widget_get_state (WIDGET (window.table), WST_FOCUSED)
             && table_get_current (window.table) != ROW_ENABLED)
         {
-            notify_set_rule (table_get_current (window.table), NOTIFY_NONE);
+            notify_set_checked (NULL, table_get_current (window.table), COL_ON, FALSE);
             widget_draw (w);
             return MSG_HANDLED;
         }
@@ -400,6 +437,7 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
     window.enabled = enabled;
     window.common = common;
     window.go_to = NULL;
+    notify_load_sound ();
     window.dialog = dlg_create (TRUE, 1, (COLS - cols) / 2, lines, cols, WPOS_KEEP_DEFAULT, TRUE,
                                 dialog_colors, notify_callback, NULL, NULL, _ ("Notifications"));
     frame_set_footer (FRAME (window.dialog->bg),
@@ -432,5 +470,7 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
     (void) dlg_run (window.dialog);
     widget_destroy (WIDGET (window.dialog));
     g_clear_pointer (&window.name, g_free);
+    g_clear_pointer (&window.sound, g_free);
+    g_clear_pointer (&window.sound_name, g_free);
     return window.go_to;
 }

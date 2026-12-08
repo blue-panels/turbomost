@@ -19,6 +19,8 @@ typedef struct
     void (*set_enabled) (gboolean enabled);
     void (*set_common) (notify_t rule);            // for those with no rule of their own
     void (*set_rule) (const notify_entry_t *entry);
+    char *(*get_sound) (void);                      // as in sound.h
+    void (*set_sound) (const char *sound);
 } notify_actions_t;
 
 /* The entries are notify_entry_t, put in order here. Returns the channel to go to, or NULL. */

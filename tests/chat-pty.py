@@ -1358,6 +1358,14 @@ def exercise_notify(executable, skins):
         ini.parent.mkdir()
         # A rule of a channel that is not there
         ini.write_text("[turbomost]\n[notify]\nlostchannel=all\n", encoding="utf-8")
+        sounds = Path(home) / "sounds" / "mine"
+        sounds.mkdir(parents=True)
+        (sounds / "aaa-horn.wav").touch()
+        (Path(home) / "bin").mkdir()
+        player = Path(home) / "bin" / "canberra-gtk-play"
+        log = Path(home) / "played"
+        player.write_text(f'#!/bin/sh\necho "$@" >> {log}\n', encoding="utf-8")
+        player.chmod(0o755)
         chat = Chat(executable, skins, 80, 24, home)
         row = lambda name: next((r for r in chat.screen.display if name in r), "")
 
@@ -1399,6 +1407,30 @@ def exercise_notify(executable, skins):
             chat.send("\x1bOA ")
             shown("ALL NOTIFICATIONS", "[ ]", "Off")
             assert "notifications=false" in ini.read_text(encoding="utf-8")
+
+            # A sound is heard as the cursor comes to it, and Esc keeps the one there was.
+            chat.send("\x1bOB\x1bOB\r")
+            shown("Another file...", "Another file...")
+            chat.send("\x1bOB\x1bOB\x1bOB")
+            chat.until(lambda: log.exists() and "aaa-horn.wav" in log.read_text(), "The sound was not played")
+            chat.send("\x1b")
+            closed("Another file...")
+            shown("SOUND", "[x]", "Usual")
+            chat.send("\r")
+            shown("Another file...", "Another file...")
+            chat.send("\x13horn\r")
+            shown("SOUND", "[x]", "aaa-horn")
+            chat.send("\r")
+            shown("Another file...", "Another file...")
+            chat.send("\x1b")
+            closed("Another file...")
+            shown("SOUND", "[x]", "aaa-horn")
+            assert f"sound={sounds}/aaa-horn.wav" in ini.read_text(encoding="utf-8")
+            chat.send(" ")
+            shown("SOUND", "[ ]", "No sound")
+            chat.send(" ")
+            shown("SOUND", "[x]", "Usual")
+            assert "sound=" not in ini.read_text(encoding="utf-8")
 
             # Find by name, forget the rule of the lost channel, then go to a channel.
             chat.send("lost")

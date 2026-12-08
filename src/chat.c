@@ -2652,6 +2652,16 @@ chat_resume (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static char *
+chat_get_sound (void)
+{
+    return mc_config_has_param (mc_global.main_config, CONFIG_APP_SECTION, "sound")
+        ? mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "sound", "")
+        : g_strdup ("");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_server_connect (chat_server_t *server)
 {
@@ -2665,6 +2675,9 @@ chat_server_connect (chat_server_t *server)
     else
     {
         mm_session_set_notifications (server->session, chat.notifications);
+        g_autofree char *sound = chat_get_sound ();
+
+        mm_session_set_sound (server->session, sound);
         mm_session_set_notify_rule (server->session,
                                     chat_notify_rule (CONFIG_APP_SECTION, "notify"));
     }
@@ -3002,6 +3015,25 @@ chat_set_common_rule (notify_t rule)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_set_sound (const char *sound)
+{
+    if (*sound != '\0')
+        mc_config_set_string (mc_global.main_config, CONFIG_APP_SECTION, "sound", sound);
+    else
+        (void) mc_config_del_key (mc_global.main_config, CONFIG_APP_SECTION, "sound");
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_set_sound (server->session, sound);
+    }
+    chat_save_config ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_set_channel_rule (const notify_entry_t *entry)
 {
     if (entry->channel != NULL)
@@ -3029,7 +3061,8 @@ static void
 chat_notify_rules (void)
 {
     static const notify_actions_t actions = {
-        chat_set_notifications, chat_set_common_rule, chat_set_channel_rule
+        chat_set_notifications, chat_set_common_rule, chat_set_channel_rule, chat_get_sound,
+        chat_set_sound
     };
     g_autoptr (GPtrArray) entries = g_ptr_array_new_with_free_func (notify_entry_free);
     g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);

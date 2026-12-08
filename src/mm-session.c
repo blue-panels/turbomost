@@ -10,6 +10,9 @@
 #include "mm-session.h"
 #include "net/http-worker.h"
 #include "net/ws-worker.h"
+#include "sound.h"
+
+#define NOTICE_CHARS 298  // of a message shown whole in a notification
 
 typedef enum
 {
@@ -48,6 +51,7 @@ typedef struct
     char *channel_id;  // of a channel not in the list
     gboolean open;     // it when it is
     gboolean announce; // it for what was posted there
+    char *notice;      // which is this
     char *edit_base;
     char *team;
     channel_t *channel;
@@ -112,6 +116,7 @@ struct mm_session_t
     gboolean stopped;
     gboolean notifications;
     notify_t notify_rule;
+    char *sound;
     gboolean ready;
     const char *status;
     mm_event_fn notify;
@@ -208,6 +213,7 @@ mm_job_free (mm_job_t *job)
     g_free (job->team_id);
     g_free (job->post_id);
     g_free (job->channel_id);
+    g_free (job->notice);
     g_free (job->edit_base);
     g_free (job->team);
     g_free (job);
@@ -601,7 +607,8 @@ mm_fetching (mm_session_t *session, const char *id)
 /* Get a channel that the user is in, which is to be made sure of first: anyone may get a public
    one. */
 static void
-mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gboolean announce)
+mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gboolean announce,
+                  const char *notice)
 {
     channel_t *channel = mm_find_channel (session, id);
     mm_job_t *job;
@@ -624,6 +631,11 @@ mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gboolean
     }
     job->open |= open;
     job->announce |= announce;
+    if (notice != NULL)
+    {
+        g_free (job->notice);
+        job->notice = g_strdup (notice);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -639,7 +651,7 @@ mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *channels
         const channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, i);
 
         g_hash_table_add (ids, channel->id);
-        mm_fetch_channel (session, channel->id, FALSE, FALSE);
+        mm_fetch_channel (session, channel->id, FALSE, FALSE, NULL);
     }
     for (guint i = session->channels->len; i > 0; i--)
     {
@@ -733,35 +745,74 @@ mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static gboolean
-mm_spawn (char **argv)
+/* What a post says in a notification. Direct messages have the name in the title. */
+static char *
+mm_post_notice (const mm_session_t *session, const channel_t *channel, const post_t *post)
 {
-    return g_spawn_async (NULL, argv, NULL,
-                          G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
-                          | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+    const char *author = channel->type == 'D' ? NULL
+        : g_hash_table_lookup (session->users, post->user_id);
+    const char *text = post->text;
+
+    if (*text == '\0' && post->files != NULL && post->files->len != 0)
+        text = ((const post_file_t *) g_ptr_array_index (post->files, 0))->name;
+    return mm_notice_body (author, text);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_notice_body (const char *author, const char *text)
+{
+    g_auto (GStrv) lines = g_strsplit (text, "\n", -1);
+    g_autofree char *whole = NULL;
+    g_autofree char *start = NULL;
+    g_autofree char *body = NULL;
+
+    for (char **line = lines; *line != NULL; line++)
+    {
+        char *label = model_label (*line);
+
+        g_free (*line);
+        *line = label;
+    }
+    whole = g_strjoinv ("\n", lines);
+    if (g_utf8_strlen (whole, -1) > NOTICE_CHARS)
+    {
+        g_autofree char *cut = g_utf8_substring (whole, 0, NOTICE_CHARS);
+
+        start = g_strconcat (cut, "...", (char *) NULL);
+    }
+    body = g_strdup_printf ("%s%s%s", author != NULL ? author : "", author != NULL ? ": " : "",
+                            start != NULL ? start : *whole != '\0' ? whole : "New message");
+    // The desktop takes tags for formatting.
+    return g_markup_escape_text (body, -1);
 }
 
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-mm_desktop_notify (const mm_session_t *session, const channel_t *channel)
+mm_desktop_notify (const mm_session_t *session, const channel_t *channel, char *body)
 {
-    char player[] = "canberra-gtk-play";
-    char id[] = "--id=message-new-instant";
-    char *play[] = { player, id, NULL };
     char command[] = "notify-send";
     char with_sound[] = "--hint=string:sound-name:message-new-instant";
     char silent[] = "--hint=boolean:suppress-sound:true";
     char separator[] = "--";
-    char message[] = "New Mattermost message";
-    char *argv[] = { command, with_sound, separator, channel->name, message, NULL };
+    char message[] = "New message";
+    char unknown[] = "Direct message";
+    // The name of someone new is not here yet.
+    char *title = channel->peer_id != NULL && !g_hash_table_contains (session->users, channel->peer_id)
+        ? unknown : channel->name;
+    char *argv[] = { command, with_sound, separator, title, body != NULL ? body : message,
+                     NULL };
 
     if (!session->notifications)
         return;
     // Not every desktop plays the sound it is asked for.
-    if (mm_spawn (play))
+    if (sound_play (session->sound, NULL))
         argv[1] = silent;
-    (void) mm_spawn (argv);
+    (void) g_spawn_async (NULL, argv, NULL,
+                          G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
+                          | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1077,7 +1128,7 @@ mm_ws_membership (mm_session_t *session, const char *event, JsonObject *root, Js
     }
     else if (id != NULL && *id != '\0' && channel == NULL)
     {
-        mm_fetch_channel (session, id, FALSE, FALSE);
+        mm_fetch_channel (session, id, FALSE, FALSE, NULL);
         mm_start_next (session);
     }
     return TRUE;
@@ -1155,8 +1206,16 @@ mm_ws_message (mm_session_t *session, const char *payload)
     if (channel == NULL && id != NULL && *id != '\0' && strcmp (event, "posted") == 0)
     {
         // The first message of someone new
-        mm_fetch_channel (session, id, FALSE,
-                          g_strcmp0 (mm_json_string (object, "user_id"), session->me) != 0);
+        post = mm_json_post (object);
+        if (post != NULL)
+        {
+            const char *sender = mm_json_string (data, "sender_name");
+            g_autofree char *author = sender != NULL ? model_label (sender) : NULL;
+            g_autofree char *first = mm_notice_body (author, post->text);
+
+            mm_fetch_channel (session, id, FALSE, g_strcmp0 (post->user_id, session->me) != 0, first);
+            post_free (post);
+        }
         mm_start_next (session);
     }
     if (channel == NULL || (post = mm_json_post (object)) == NULL)
@@ -1168,12 +1227,13 @@ mm_ws_message (mm_session_t *session, const char *payload)
         channel->since_ms = MAX (channel->since_ms, post->update_ms);
     const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
     g_autofree char *text = g_strdup (post->text);
+    g_autofree char *notice = mm_post_notice (session, channel, post);
     const gboolean added = mm_merge_post (session, channel, post, NULL) && strcmp (event, "posted") == 0;
 
     // Notes to oneself from another device. Those from here are in the list already.
     if (added && !incoming && session->selected != channel && channel->notify == NOTIFY_ALL
         && g_strcmp0 (channel->peer_id, session->me) == 0)
-        mm_desktop_notify (session, channel);
+        mm_desktop_notify (session, channel, notice);
     if (added && incoming)
     {
         channel->total_posts++;
@@ -1193,7 +1253,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
                 view->mentions += mentioned ? 1 : 0;
             }
             if (mm_session_notifies (session, channel, text, mentioned))
-                mm_desktop_notify (session, channel);
+                mm_desktop_notify (session, channel, notice);
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         }
     }
@@ -1498,7 +1558,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
     }
     case MM_JOIN:
         // Joined: the rest is as with a channel someone else added the user to.
-        mm_fetch_channel (session, job->channel_id, TRUE, FALSE);
+        mm_fetch_channel (session, job->channel_id, TRUE, FALSE, NULL);
         return object != NULL;
     case MM_MEMBER:
         if (object != NULL && g_strcmp0 (mm_json_string (object, "channel_id"), job->channel_id) == 0)
@@ -1510,6 +1570,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             next->channel_id = g_strdup (job->channel_id);
             next->open = job->open;
             next->announce = job->announce;
+            next->notice = g_strdup (job->notice);
             next->unread = MAX (0, mm_json_integer (object, "msg_count"));  // read so far
             next->mentions = MAX (0, mm_json_integer (object, "mention_count"));
             return TRUE;
@@ -1537,7 +1598,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         if (job->announce && !known
             && mm_session_notifies (session, channel, NULL, channel->mentions > 0))
-            mm_desktop_notify (session, channel);
+            mm_desktop_notify (session, channel, job->notice);
         return TRUE;
     }
     case MM_FIND_CHANNELS:
@@ -1831,6 +1892,7 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->notifications = TRUE;
+    session->sound = g_strdup ("");
     session->notify = notify;
     session->notify_data = data;
     session->status = "Connecting to Mattermost...";
@@ -1855,6 +1917,7 @@ mm_session_free (mm_session_t *session)
     g_clear_pointer (&session->file_active, mm_file_job_free);
     g_queue_clear_full (&session->file_queue, (GDestroyNotify) mm_file_job_free);
     g_free (session->downloaded);
+    g_free (session->sound);
     g_ptr_array_unref (session->channels);
     g_ptr_array_unref (session->trace);
     g_ptr_array_unref (session->found);
@@ -2005,7 +2068,7 @@ mm_session_join (mm_session_t *session, const char *channel_id)
     if (!mm_session_ready (session))
         session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
     else if (mm_find_channel (session, channel_id) != NULL)
-        mm_fetch_channel (session, channel_id, TRUE, FALSE);
+        mm_fetch_channel (session, channel_id, TRUE, FALSE, NULL);
     else
     {
         job = mm_queue (session, MM_JOIN, g_strdup_printf ("/channels/%s/members", id),
@@ -2199,6 +2262,15 @@ void
 mm_session_set_notifications (mm_session_t *session, gboolean enable)
 {
     session->notifications = enable;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_set_sound (mm_session_t *session, const char *sound)
+{
+    g_free (session->sound);
+    session->sound = g_strdup (sound);
 }
 
 /* --------------------------------------------------------------------------------------------- */

@@ -73,6 +73,10 @@ void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */
 const GPtrArray *mm_session_found (const mm_session_t *session, gboolean *busy);
 void mm_session_set_notifications (mm_session_t *session, gboolean enable);
+/* The text of a notification: a short message whole, the beginning of a longer one */
+char *mm_notice_body (const char *author, const char *text);
+/* Of the notifications, as in sound.h */
+void mm_session_set_sound (mm_session_t *session, const char *sound);
 /* For the channels with no rule of their own. NOTIFY_DEFAULT is direct messages and mentions. */
 void mm_session_set_notify_rule (mm_session_t *session, notify_t rule);
 /* Whether to notify of a message. The text may be NULL if it is not known. */

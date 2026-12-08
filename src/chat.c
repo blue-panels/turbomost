@@ -684,7 +684,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         if (chat.thread_id != NULL)
             feed_changed (chat.thread_feed);
     }
-    widget_draw (WIDGET (chat.dlg));
+    // Not the chat alone: a window may be open over it.
+    do_refresh ();
 }
 
 /* --------------------------------------------------------------------------------------------- */

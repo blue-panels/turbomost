@@ -1168,7 +1168,13 @@ mm_ws_message (mm_session_t *session, const char *payload)
         channel->since_ms = MAX (channel->since_ms, post->update_ms);
     const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
     g_autofree char *text = g_strdup (post->text);
-    if (mm_merge_post (session, channel, post, NULL) && incoming && strcmp (event, "posted") == 0)
+    const gboolean added = mm_merge_post (session, channel, post, NULL) && strcmp (event, "posted") == 0;
+
+    // Notes to oneself from another device. Those from here are in the list already.
+    if (added && !incoming && session->selected != channel && channel->notify == NOTIFY_ALL
+        && g_strcmp0 (channel->peer_id, session->me) == 0)
+        mm_desktop_notify (session, channel);
+    if (added && incoming)
     {
         channel->total_posts++;
         if (session->selected == channel)

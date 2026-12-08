@@ -37,6 +37,9 @@ typedef struct
     char *team;
     channel_t *channel;
     post_t *pending;
+    // Posts that arrived while a view request was in flight.
+    gint64 unread;
+    gint64 mentions;
 } mm_job_t;
 
 struct mm_session_t
@@ -581,6 +584,14 @@ mm_ws_mentioned (const char *payload, const char *user_id)
     return FALSE;
 }
 
+static mm_job_t *
+mm_active_view (mm_session_t *session, const channel_t *channel)
+{
+    mm_job_t *job = session->active;
+
+    return job != NULL && job->operation == MM_VIEW && job->channel == channel ? job : NULL;
+}
+
 static void
 mm_ws_message (mm_session_t *session, const char *payload)
 {
@@ -625,8 +636,15 @@ mm_ws_message (mm_session_t *session, const char *payload)
         channel = id != NULL ? mm_find_channel (session, id) : NULL;
         if (channel != NULL)
         {
+            mm_job_t *view = mm_active_view (session, channel);
+
             channel->unread = 0;
             channel->mentions = 0;
+            if (view != NULL)
+            {
+                view->unread = 0;
+                view->mentions = 0;
+            }
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         }
         return;
@@ -653,10 +671,16 @@ mm_ws_message (mm_session_t *session, const char *payload)
         else
         {
             gboolean mentioned = mm_ws_mentioned (mm_json_string (data, "mentions"), session->me);
+            mm_job_t *view = mm_active_view (session, channel);
 
             channel->unread++;
             if (mentioned)
                 channel->mentions++;
+            if (view != NULL)
+            {
+                view->unread++;
+                view->mentions += mentioned ? 1 : 0;
+            }
             if (mentioned || channel->type == 'D' || channel->type == 'G')
             {
                 char command[] = "notify-send";
@@ -873,8 +897,8 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         }
         return FALSE;
     case MM_VIEW:
-        job->channel->unread = 0;
-        job->channel->mentions = 0;
+        job->channel->unread = job->unread;
+        job->channel->mentions = job->mentions;
         session->notify (MM_CHANNELS, NULL, session->notify_data);
         return TRUE;
     default:

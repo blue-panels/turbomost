@@ -194,6 +194,43 @@ test_rate_limit (const char *dir, const char *token)
     retry_after = "Retry-After: 120";
 }
 
+static void
+ws_posted (const char *id, const char *user, gint64 time_ms)
+{
+    g_autofree char *event = g_strdup_printf (
+        "{\"event\":\"posted\",\"data\":{\"post\":\"{\\\"id\\\":\\\"%s\\\","
+        "\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"%s\\\","
+        "\\\"create_at\\\":%" G_GINT64_FORMAT ",\\\"message\\\":\\\"text\\\"}\"}}",
+        id, user, time_ms);
+
+    ws_notify (WS_TEXT, event, ws_data);
+}
+
+static void
+test_view (const char *dir, const char *token, const char *page)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    g_assert_cmpint (general->unread, ==, 6);
+    mm_session_select (session, NULL);
+    ws_posted ("unread", "bob", G_GINT64_CONSTANT (1700000010000));
+    g_assert_cmpint (general->unread, ==, 7);
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpint (general->unread, ==, 1);
+
+    mm_session_select (session, general);
+    mm_session_select (session, NULL);
+    ws_posted ("read", "bob", G_GINT64_CONSTANT (1700000011000));
+    ws_notify (WS_TEXT, "{\"event\":\"channel_viewed\",\"data\":{\"channel_id\":\"general\"}}", ws_data);
+    ws_posted ("unread2", "bob", G_GINT64_CONSTANT (1700000012000));
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpint (general->unread, ==, 1);
+    mm_session_free (session);
+}
+
 int
 main (void)
 {
@@ -387,6 +424,7 @@ main (void)
     mm_session_free (session);
 
     test_rate_limit (dir, token);
+    test_view (dir, token, page);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

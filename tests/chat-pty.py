@@ -985,6 +985,13 @@ def exercise_files(executable, skins):
             chat.send("\r")
             shown("nonexistent is not a file", False)
 
+            # A clipboard with an empty text, as some desktops leave it
+            clipboard({"UTF8_STRING": b""})
+            chat.send("\x16")
+            shown("There is no picture")
+            chat.send("\r")
+            shown("There is no picture", False)
+
             chat.send("\x1ba")
             shown("Attach file")
             chat.send("\x1b")

@@ -1890,9 +1890,17 @@ chat_paste (void)
         break;
     }
     default:
+    {
+        g_autofree char *before = textarea_get_text (chat.area);
+        g_autofree char *after = NULL;
+
         // The clipboard of the program
         send_message (chat.area, NULL, MSG_KEY, KEY_M_SHIFT | KEY_IC, NULL);
+        after = textarea_get_text (chat.area);
+        if (strcmp (before, after) == 0)
+            message (0, _ ("Paste"), "%s", _ ("There is no picture, file or text in the clipboard."));
         break;
+    }
     }
 }
 

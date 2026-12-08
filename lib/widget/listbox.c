@@ -199,6 +199,8 @@ listbox_draw (WListbox *l, gboolean focused)
 
     if (l->scrollbar && length > w->lines)
         listbox_draw_bar (l, scrollbarc);
+    else
+        scrollbar_set_range (l->bar, 0, 0, 0);
 }
 
 /* --------------------------------------------------------------------------------------------- */

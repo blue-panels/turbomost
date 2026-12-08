@@ -63,8 +63,6 @@ struct WFeed
     GPtrArray *rows;  // row_t, made for the width
     int top;
     WScrollBar *bar;
-    gboolean bar_pressed;
-    gboolean framed;
     int hover_x, hover_y;
     int reply_hover_color;
     char *selected_char;
@@ -743,7 +741,6 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     }
 
     case MSG_DESTROY:
-        widget_destroy (WIDGET (f->bar));
         g_ptr_array_free (f->rows, TRUE);
         g_free (f->root_id);
         g_free (f->selected_id);
@@ -837,17 +834,8 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 
     if (msg == MSG_MOUSE_DOWN)
     {
-        f->bar_pressed = !f->framed && event->x == w->rect.cols - 1 && feed_max_top (f) > 0;
-        if (f->bar_pressed)
-            scrollbar_mouse (f->bar, msg, event->y);
-        else if (feed_link_at (f, event->x, event->y) == NULL)
+        if (feed_link_at (f, event->x, event->y) == NULL)
             widget_select (w);
-    }
-    else if (f->bar_pressed && (msg == MSG_MOUSE_DRAG || msg == MSG_MOUSE_UP))
-    {
-        scrollbar_mouse (f->bar, msg, event->y);
-        if (msg == MSG_MOUSE_UP)
-            f->bar_pressed = FALSE;
     }
     else if (msg == MSG_MOUSE_CLICK && (event->buttons & GPM_B_LEFT) != 0
              && event->y >= 0 && event->y < w->rect.lines
@@ -928,17 +916,9 @@ feed_new (int y, int x, int lines, int cols)
 /* --------------------------------------------------------------------------------------------- */
 
 WScrollBar *
-feed_frame_scrollbar (WFeed *f)
+feed_scrollbar (WFeed *f)
 {
-    return f->framed ? f->bar : NULL;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-feed_set_framed (WFeed *f, gboolean framed)
-{
-    f->framed = framed;
+    return f->bar;
 }
 
 /* --------------------------------------------------------------------------------------------- */

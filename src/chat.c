@@ -51,7 +51,6 @@ static struct
     int resize_start;
     int resize_size;
     chat_resize_t resize;
-    WScrollBar *drag_scrollbar;
     WFeed *feed;
     WFeed *thread_feed;
     gboolean thread_active;
@@ -856,13 +855,15 @@ chat_layout (void)
         widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
 
     widget_set_state (WIDGET (chat.list), WST_VISIBLE, list_visible);
+    widget_set_visibility (WIDGET (chat.list->bar), list_visible);
     widget_set_state (WIDGET (chat.feed), WST_VISIBLE, feed_visible);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.feed)), feed_visible);
     widget_set_state (WIDGET (chat.thread_feed), WST_VISIBLE, thread_visible);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.thread_feed)), thread_visible);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.preview)), chat.showing_md);
     if (list_visible)
         widget_set_size (WIDGET (chat.list), r->y + header + border, r->x + border,
                          full_lines, list_cols);
-    feed_set_framed (chat.feed, border != 0);
-    feed_set_framed (chat.thread_feed, border != 0);
     if (feed_visible)
         widget_set_size (WIDGET (chat.feed), r->y + header + border, main_x,
                          chat.thread_active ? full_lines : feed_lines, main_cols);
@@ -930,14 +931,27 @@ chat_pick_emoji (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static gboolean
-chat_scrollbar_hit (WScrollBar *bar, int x, int y)
+chat_widget_hit (const Widget *w, int x, int y)
 {
-    const WRect *r;
+    const WRect *r = &w->rect;
 
-    if (bar == NULL || !scrollbar_needed (bar))
-        return FALSE;
-    r = &WIDGET (bar)->rect;
-    return x == r->x && y >= r->y && y < r->y + r->lines;
+    return widget_get_state (w, WST_VISIBLE) && x >= r->x && x < r->x + r->cols && y >= r->y
+        && y < r->y + r->lines;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The frames take the mouse first. Whether they have to leave it to what is drawn on them. */
+static gboolean
+chat_over_control (int x, int y)
+{
+    WScrollBar *bars[] = { chat.list->bar, feed_scrollbar (chat.feed),
+                           feed_scrollbar (chat.thread_feed), feed_scrollbar (chat.preview) };
+
+    for (guint i = 0; i < G_N_ELEMENTS (bars); i++)
+        if (scrollbar_needed (bars[i]) && chat_widget_hit (WIDGET (bars[i]), x, y))
+            return TRUE;
+    return FALSE;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -953,39 +967,13 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     const int x = w->rect.x + event->x;
     const int y = w->rect.y + event->y;
 
-    WScrollBar *bar = chat.drag_scrollbar;
-
     if (msg == MSG_MOUSE_MOVE)
     {
         feed_hover (chat.feed, x, y);
         return;
     }
 
-    if (msg == MSG_MOUSE_SCROLL_UP || msg == MSG_MOUSE_SCROLL_DOWN
-        || (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0))
-    {
-        if (widget_get_state (WIDGET (chat.list), WST_VISIBLE) && chat.list->scrollbar
-            && listbox_get_length (chat.list) > WIDGET (chat.list)->rect.lines
-            && chat_scrollbar_hit (chat.list->bar, x, y))
-            bar = chat.list->bar;
-        else if (widget_get_state (WIDGET (chat.feed), WST_VISIBLE)
-                 && chat_scrollbar_hit (feed_frame_scrollbar (chat.feed), x, y))
-            bar = feed_frame_scrollbar (chat.feed);
-        else if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE)
-                 && chat_scrollbar_hit (feed_frame_scrollbar (chat.thread_feed), x, y))
-            bar = feed_frame_scrollbar (chat.thread_feed);
-    }
-    if (bar != NULL)
-    {
-        scrollbar_mouse (bar, msg, y - WIDGET (bar)->rect.y);
-        if (msg == MSG_MOUSE_DOWN)
-            chat.drag_scrollbar = bar;
-        else if (msg == MSG_MOUSE_UP)
-            chat.drag_scrollbar = NULL;
-        return;
-    }
-
-    if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0)
+    if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0 && !chat_over_control (x, y))
     {
         if (border != 0 && area->cols >= (chat.edit_id != NULL ? 28 : 23) && y == area->y - 1
             && x >= area->x + area->cols - 13 && x < area->x + area->cols - 6)
@@ -1386,6 +1374,10 @@ chat_run (void)
     group_add_widget (g, chat.thread_feed);
     group_add_widget (g, chat.area);
     group_add_widget (g, chat.preview);
+    group_add_widget (g, chat.list->bar);
+    group_add_widget (g, feed_scrollbar (chat.feed));
+    group_add_widget (g, feed_scrollbar (chat.thread_feed));
+    group_add_widget (g, feed_scrollbar (chat.preview));
     group_add_widget (g, chat.keybar);
     chat_layout ();
     feed_set_posts (chat.feed, chat.channel != NULL ? chat.channel->posts : NULL);
@@ -1416,6 +1408,7 @@ chat_run (void)
         close (chat.channel_timer);
     }
     mm_session_free (chat.session);
+    group_remove_widget (chat.list->bar);  // the list destroys it
     widget_destroy (WIDGET (chat.dlg));
     mctree_model_free (chat.tree);
     g_ptr_array_free (chat.channels, TRUE);

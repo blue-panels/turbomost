@@ -13,8 +13,8 @@
 typedef struct WFeed WFeed;
 
 WFeed *feed_new (int y, int x, int lines, int cols);
-WScrollBar *feed_frame_scrollbar (WFeed *f);
-void feed_set_framed (WFeed *f, gboolean framed);
+/* The bar is not in the feed: its owner adds it to the group after the feed. */
+WScrollBar *feed_scrollbar (WFeed *f);
 const post_t *feed_selected_post (const WFeed *f);
 void feed_select_at (WFeed *f, int y);
 gboolean feed_select_last_visible (WFeed *f);

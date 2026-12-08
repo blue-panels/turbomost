@@ -749,7 +749,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
             ws_worker_stop (session->ws);
             session->stopped = TRUE;
             mm_clear_queue (session);
-            mm_status (session, "WebSocket authentication failed. Restart with turbomost --login.");
+            mm_status (session, "WebSocket authentication failed. Use File > Sign in.");
             return;
         }
         if (!session->ws_online)
@@ -861,7 +861,7 @@ mm_ws_event (ws_event_t event, const char *payload, void *data)
     case WS_REJECTED:
         session->stopped = TRUE;
         mm_clear_queue (session);
-        mm_status (session, "WebSocket access denied. Restart with turbomost --login.");
+        mm_status (session, "WebSocket access denied. Use File > Sign in.");
         return;
     case WS_UNAVAILABLE:
         session->ws_status = "WebSocket unavailable";
@@ -1237,7 +1237,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
         }
 
         // Never expose an error string supplied by the server or curl on the screen.
-        mm_status (session, status == 401 ? "Session expired. Restart with turbomost --login."
+        mm_status (session, status == 401 ? "Session expired. Use File > Sign in."
                     : status == 429 ? "Rate limited. Wait before trying again."
                     : status == 403 && session->stopped ? "Access denied. Check permissions and restart."
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
@@ -1463,6 +1463,14 @@ mm_session_status (const mm_session_t *session)
 {
     return session->ws_status != NULL && g_strcmp0 (session->status, "REST connected") == 0
         ? session->ws_status : session->status;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_online (const mm_session_t *session)
+{
+    return session->ready && !session->stopped && session->ws_online;
 }
 
 /* --------------------------------------------------------------------------------------------- */

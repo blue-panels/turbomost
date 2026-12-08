@@ -27,9 +27,11 @@
 #include "files-table.h"
 #include "fuzzy.h"
 #include "keymap.h"
+#include "login.h"
 #include "mm-session.h"
 #include "picture-window.h"
 #include "search-window.h"
+#include "servers.h"
 #include "skin-color.h"
 #include "skin-picker.h"
 
@@ -50,6 +52,15 @@ typedef struct
     char *id;
     char *text;
 } chat_edit_t;
+
+typedef struct
+{
+    char *host;
+    const char *name;  // the host with no "https://"
+    mm_session_t *session;
+    gboolean listed;   // its channels are in the tree
+    gboolean online;
+} chat_server_t;
 
 static struct
 {
@@ -93,7 +104,10 @@ static struct
     GHashTable *attached; // Of each composer: GPtrArray of post_file_t.
     GHashTable *edits; // Unfinished edits of the inactive composers.
     GPtrArray *channels;
-    mm_session_t *session;
+    GPtrArray *servers;       // chat_server_t, none in the demo
+    mm_session_t *session;    // of the channel shown
+    mm_session_t *log;        // whose connection log is shown, NULL for that of the channel
+    GPtrArray *merged;        // mm_found_t of all servers
     const char *connection_error;
     mctree_model_t *tree;
     const char *team;  // the only team, named on the frame and not in the tree
@@ -119,6 +133,53 @@ static void chat_toggle_log (void);
 static const char *chat_composer_key (void);
 static void chat_leave_deleted_thread (void);
 static lcback_ret_t chat_channel_action (WListbox *list);
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_many_servers (void)
+{
+    return chat.servers->len > 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static chat_server_t *
+chat_server_of_session (const mm_session_t *session)
+{
+    for (guint i = 0; session != NULL && i < chat.servers->len; i++)
+    {
+        chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session == session)
+            return server;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mm_session_t *
+chat_session_of_channel (const channel_t *channel)
+{
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL
+            && g_ptr_array_find ((GPtrArray *) mm_session_channels (server->session), channel, NULL))
+            return server->session;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mm_session_t *
+chat_log_session (void)
+{
+    return chat.showing_log && chat.log != NULL ? chat.log : chat.session;
+}
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -399,6 +460,50 @@ chat_tree_current (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The server of a branch of the tree, NULL for another branch */
+static const chat_server_t *
+chat_tree_server (const mctree_node_t *node)
+{
+    for (guint i = 0; chat_many_servers () && node->parent == chat.tree->root
+         && i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (strcmp (server->host, node->key) == 0)
+            return server;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* What stands after the name of a channel or a server; "!" for a server with no connection */
+static char *
+chat_tree_badge (const mctree_node_t *node)
+{
+    const chat_server_t *server = chat_tree_server (node);
+    const channel_t *channel = node->data;
+    gint64 mentions = channel != NULL ? channel->mentions : 0;
+    gint64 unread = channel != NULL ? channel->unread : 0;
+
+    if (server != NULL && !server->online)
+        return g_strdup (" [!]");
+    for (guint i = 0; server != NULL && server->listed
+         && i < mm_session_channels (server->session)->len; i++)
+    {
+        const channel_t *each =
+            g_ptr_array_index ((GPtrArray *) mm_session_channels (server->session), i);
+
+        mentions += each->mentions;
+        unread += each->unread;
+    }
+    if (mentions > 0)
+        return g_strdup_printf (" [@%" G_GINT64_FORMAT "]", mentions);
+    return unread > 0 ? g_strdup_printf (" [%" G_GINT64_FORMAT "]", unread) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_tree_refresh (const mctree_node_t *selected)
 {
@@ -418,7 +523,7 @@ chat_tree_refresh (const mctree_node_t *selected)
         const char *marker = "";
         const char *name = channel != NULL ? channel->name
             : node->value != NULL ? node->value : node->key;
-        g_autofree char *badge = NULL;
+        g_autofree char *badge = chat_tree_badge (node);
         char *label;
 
         if (mctree_node_expandable (node))
@@ -431,11 +536,6 @@ chat_tree_refresh (const mctree_node_t *selected)
             marker = chat.glyph_public;
         else if (channel != NULL && channel->type == 'P')
             marker = chat.glyph_private;
-
-        if (channel != NULL && channel->mentions > 0)
-            badge = g_strdup_printf (" [@%" G_GINT64_FORMAT "]", channel->mentions);
-        else if (channel != NULL && channel->unread > 0)
-            badge = g_strdup_printf (" [%" G_GINT64_FORMAT "]", channel->unread);
 
         label = g_strdup_printf ("%*s%s%s%s%s", row->depth, "", marker,
                                  *marker != '\0' ? " " : "", name, badge != NULL ? badge : "");
@@ -478,36 +578,33 @@ chat_tree_branch (mctree_node_t *parent, const char *key, const char *name)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static void
-chat_tree_build (const GPtrArray *channels)
+/* The only team of the channels, which needs no branch */
+static const char *
+chat_only_team (const GPtrArray *channels)
 {
-    mctree_node_t *first = NULL;
-    guint i;
+    const channel_t *first;
 
-    listbox_remove_list (chat.list);
-    mctree_model_free (chat.tree);
-    chat.tree = mctree_model_new (MCTREE_DEFAULT_SCALAR_PREVIEW_LIMIT);
-    mctree_node_expand (chat.tree,
-                        mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
+    if (channels->len == 0)
+        return NULL;
+    first = g_ptr_array_index ((GPtrArray *) channels, 0);
+    for (guint i = 1; i < channels->len; i++)
+        if (g_strcmp0 (((const channel_t *) g_ptr_array_index ((GPtrArray *) channels, i))->team_id,
+                       first->team_id) != 0)
+            return NULL;
+    return first->team;
+}
 
-    chat.team = NULL;
-    for (i = 0; channels != NULL && i < channels->len; i++)
-    {
-        const channel_t *c = g_ptr_array_index ((GPtrArray *) channels, i);
-        const channel_t *first_channel = g_ptr_array_index ((GPtrArray *) channels, 0);
+/* --------------------------------------------------------------------------------------------- */
 
-        chat.team = first_channel->team;
-        if (g_strcmp0 (c->team_id, first_channel->team_id) != 0)
-        {
-            chat.team = NULL;
-            break;
-        }
-    }
+static void
+chat_tree_add (mctree_node_t *root, const GPtrArray *channels)
+{
+    const char *team = chat_only_team (channels);
 
-    for (i = 0; channels != NULL && i < channels->len; i++)
+    for (guint i = 0; i < channels->len; i++)
     {
         channel_t *c = g_ptr_array_index ((GPtrArray *) channels, i);
-        mctree_node_t *parent = chat.tree->root;
+        mctree_node_t *parent = root;
         const char *category;
         mctree_node_t *node;
 
@@ -518,17 +615,83 @@ chat_tree_build (const GPtrArray *channels)
         else
             category = "Public Channels";
 
-        if (c->team_id != NULL && chat.team == NULL)
+        if (c->team_id != NULL && team == NULL)
             parent = chat_tree_branch (parent, c->team_id, c->team);
         parent = chat_tree_branch (parent, category, NULL);
         node = mctree_model_add_node (chat.tree, parent, MCTREE_NODE_SCALAR,
                                       c->id != NULL ? c->id : c->name, NULL);
         mctree_node_set_data (node, c, NULL);
-        if (c == chat.channel)
-            first = node;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The branches closed before stay closed. */
+static void
+chat_tree_keep_closed (const mctree_model_t *before, mctree_node_t *node)
+{
+    g_autofree char *path = mctree_node_path (node);
+    const mctree_node_t *old = mctree_model_find_path (before, path);
+
+    if (old != NULL && mctree_node_expandable (old) && !old->expanded)
+        node->expanded = FALSE;
+    for (guint i = 0; i < mctree_node_child_count (node); i++)
+        chat_tree_keep_closed (before, g_ptr_array_index (node->children, i));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mctree_node_t *
+chat_tree_find (mctree_node_t *node, const channel_t *channel)
+{
+    mctree_node_t *found = channel != NULL && node->data == channel ? node : NULL;
+
+    for (guint i = 0; found == NULL && i < mctree_node_child_count (node); i++)
+        found = chat_tree_find (g_ptr_array_index (node->children, i), channel);
+    return found;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_build (void)
+{
+    mctree_model_t *before = chat.tree;
+    const mctree_node_t *current = before != NULL ? chat_tree_current () : NULL;
+    // On a channel the cursor goes where the channel is.
+    g_autofree char *path =
+        current != NULL && current->data == NULL ? mctree_node_path (current) : NULL;
+    mctree_node_t *selected = NULL;
+
+    chat.tree = mctree_model_new (MCTREE_DEFAULT_SCALAR_PREVIEW_LIMIT);
+    mctree_node_expand (chat.tree,
+                        mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
+
+    chat.team = NULL;
+    if (chat.servers->len == 0)
+        chat_tree_add (chat.tree->root, chat.channels);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+        const GPtrArray *channels = server->listed ? mm_session_channels (server->session) : NULL;
+        mctree_node_t *root = chat.tree->root;
+
+        if (chat_many_servers ())
+            root = chat_tree_branch (root, server->host, server->name);
+        else if (channels != NULL)
+            chat.team = chat_only_team (channels);
+        if (channels != NULL)
+            chat_tree_add (root, channels);
     }
 
-    chat_tree_refresh (first);
+    if (before != NULL)
+        chat_tree_keep_closed (before, chat.tree->root);
+    if (path != NULL)
+        selected = mctree_model_find_path (chat.tree, path);
+    if (selected == NULL)
+        selected = chat_tree_find (chat.tree->root, chat.channel);
+    chat_tree_refresh (selected);
+    mctree_model_free (before);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -545,7 +708,7 @@ chat_showing_trace (void)
 static void
 chat_show_feed (void)
 {
-    feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat.session)
+    feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat_log_session ())
                                  : chat.channel != NULL ? chat.channel->posts : NULL);
 }
 
@@ -560,7 +723,8 @@ chat_load_channel (int fd, void *data)
     if (read (fd, &expirations, sizeof (expirations)) != sizeof (expirations))
         return 0;
 
-    mm_session_select (chat.session, chat.channel);
+    if (chat.session != NULL)
+        mm_session_select (chat.session, chat.channel);
     return 1;
 }
 
@@ -691,6 +855,15 @@ chat_select_channel (channel_t *channel)
         chat_layout ();
     }
     chat.channel = channel;
+    if (channel != NULL && chat.servers->len != 0)
+    {
+        mm_session_t *session = chat_session_of_channel (channel);
+
+        // What comes to the channel left is unread.
+        if (session != chat.session && chat.session != NULL)
+            mm_session_select (chat.session, NULL);
+        chat.session = session;
+    }
     chat.showing_log = FALSE;
     chat.showing_files = FALSE;
     tabset_set_current (chat.tabs, 0);
@@ -714,10 +887,17 @@ chat_select_channel (channel_t *channel)
 static void
 chat_session_event (mm_event_t event, channel_t *channel, void *data)
 {
-    (void) data;
+    chat_server_t *server = data;
+
     // A configuration error can be reported synchronously during session creation.
-    if (chat.session == NULL)
+    if (server->session == NULL)
         return;
+
+    if (server->online != mm_session_online (server->session))
+    {
+        server->online = !server->online;
+        chat_tree_refresh (chat_tree_current ());
+    }
 
     if (event == MM_EDITED || event == MM_EDIT_FAILED)
     {
@@ -734,17 +914,18 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
             g_hash_table_foreach_remove (chat.edits, chat_edit_has_id, id);
     }
 
-    if (event == MM_TRACE && chat_showing_trace ())
+    if (event == MM_TRACE && chat_showing_trace () && server->session == chat_log_session ())
         feed_changed (chat.feed);
     else if (event == MM_CHANNELS)
     {
-        const GPtrArray *channels = mm_session_channels (chat.session);
+        const GPtrArray *channels = mm_session_channels (server->session);
+        const gboolean listed = server->listed;
 
+        server->listed = channels->len != 0;
         if (chat.channel == NULL && channels->len != 0)
-        {
             chat_select_channel (g_ptr_array_index ((GPtrArray *) channels, 0));
-            chat_tree_build (channels);
-        }
+        if (listed != server->listed)
+            chat_tree_build ();
         else
             chat_tree_refresh (chat_tree_current ());
     }
@@ -770,7 +951,7 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     if (event == MM_FILE)
     {
         g_autofree char *cache = g_build_filename (mc_config_get_cache_path (), "files", NULL);
-        const char *path = mm_session_downloaded (chat.session);
+        const char *path = mm_session_downloaded (server->session);
 
         // What was saved elsewhere is not to be opened.
         if (g_str_has_prefix (path, cache)
@@ -920,12 +1101,15 @@ chat_lines (void)
     const gboolean tree_active = widget_get_state (WIDGET (chat.list), WST_FOCUSED);
     const gboolean channel_active = !tree_active && !chat.thread_active;
     const gboolean thread_active = !tree_active && chat.thread_active;
-    g_autofree char *channel_title = chat.channel != NULL
-        ? g_strdup_printf (" %s ", chat.channel->name) : NULL;
+    const gboolean trace = chat_showing_trace ();
+    const chat_server_t *server = chat_many_servers ()
+        ? chat_server_of_session (trace ? chat_log_session () : chat.session) : NULL;
+    const char *name = trace ? "Connection" : chat.channel != NULL ? chat.channel->name : "Messages";
+    g_autofree char *title = g_strdup_printf (" %s%s%s ", name, server != NULL ? " | " : "",
+                                              server != NULL ? server->name : "");
     g_autofree char *tree_title = g_strdup_printf (" %s ", chat.team != NULL ? chat.team
+                                                   : chat_many_servers () ? "Servers"
                                                    : chat.session != NULL ? "Channels" : "Core Team");
-    const char *title = chat_showing_trace () ? " Connection "
-        : channel_title != NULL ? channel_title : " Messages ";
 
     if (chat_has_frames ())
     {
@@ -1515,6 +1699,26 @@ chat_selected_post (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Ask for a server; NULL if cancelled. */
+static chat_server_t *
+chat_pick_server (const char *title)
+{
+    Listbox *list = listbox_window_new ((int) chat.servers->len, 50, title, NULL);
+
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        chat_server_t *server = g_ptr_array_index (chat.servers, i);
+        g_autofree char *line = g_strdup_printf (
+            "%s: %s", server->name, server->session != NULL ? mm_session_status (server->session)
+                                                            : _ ("no connection"));
+
+        LISTBOX_APPEND_TEXT (list, 0, line, server, FALSE);
+    }
+    return listbox_run_with_data (list, chat_server_of_session (chat.session));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_toggle_log (void)
 {
@@ -1525,6 +1729,15 @@ chat_toggle_log (void)
     }
     if (!chat.showing_log)
     {
+        chat.log = NULL;
+        if (chat_many_servers ())
+        {
+            const chat_server_t *server = chat_pick_server (_ ("Connection log"));
+
+            if (server == NULL)
+                return;
+            chat.log = server->session;
+        }
         chat_show_files (FALSE);
         if (chat.thread_id != NULL)
             chat_set_thread (NULL);
@@ -1542,8 +1755,13 @@ chat_toggle_notifications (void)
     g_autoptr (GError) error = NULL;
 
     chat.notifications = !chat.notifications;
-    if (chat.session != NULL)
-        mm_session_set_notifications (chat.session, chat.notifications);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_set_notifications (server->session, chat.notifications);
+    }
     mc_config_set_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications",
                         chat.notifications);
     if (!mc_config_save_file (mc_global.main_config, &error))
@@ -1758,10 +1976,28 @@ chat_demo_search (const char *terms)
 static void
 chat_search_start (const char *terms)
 {
-    if (chat.session != NULL)
-        mm_session_search (chat.session, terms);
-    else
+    // The session is about to free what it found before.
+    g_ptr_array_set_size (chat.merged, 0);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_search (server->session, terms);
+    }
+    if (chat.session == NULL)
         chat_demo_search (terms);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gint
+chat_found_newer (gconstpointer a, gconstpointer b)
+{
+    const gint64 first = (*(const mm_found_t *const *) a)->post->time_ms;
+    const gint64 second = (*(const mm_found_t *const *) b)->post->time_ms;
+
+    return first < second ? 1 : first > second ? -1 : 0;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1769,10 +2005,26 @@ chat_search_start (const char *terms)
 static const GPtrArray *
 chat_search_found (gboolean *busy)
 {
-    if (chat.session != NULL)
-        return mm_session_found (chat.session, busy);
     *busy = FALSE;
-    return chat.found;
+    if (chat.session == NULL)
+        return chat.found;
+
+    g_ptr_array_set_size (chat.merged, 0);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+        const GPtrArray *found;
+        gboolean searching = FALSE;
+
+        if (server->session == NULL)
+            continue;
+        found = mm_session_found (server->session, &searching);
+        *busy |= searching;
+        for (guint j = 0; j < found->len; j++)
+            g_ptr_array_add (chat.merged, g_ptr_array_index ((GPtrArray *) found, j));
+    }
+    g_ptr_array_sort (chat.merged, chat_found_newer);
+    return chat.merged;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2299,6 +2551,185 @@ chat_go_to_file_post (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void
+chat_resume (void)
+{
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_resume (server->session);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_server_connect (chat_server_t *server)
+{
+    g_autofree char *token_file = servers_token_file (server->host);
+    g_autofree char *cache = g_build_filename (mc_config_get_cache_path (), "http", (char *) NULL);
+
+    server->session =
+        mm_session_new (server->host, token_file, cache, chat_session_event, server, NULL);
+    if (server->session == NULL)
+        chat.connection_error = "Unable to start Mattermost HTTP transport.";
+    else
+        mm_session_set_notifications (server->session, chat.notifications);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_server_disconnect (chat_server_t *server)
+{
+    mm_session_t *session = g_steal_pointer (&server->session);
+
+    server->listed = server->online = FALSE;
+    if (session == NULL)
+        return;
+
+    g_ptr_array_set_size (chat.merged, 0);
+    if (chat.log == session)
+    {
+        chat.log = NULL;
+        chat.showing_log = FALSE;
+    }
+    if (chat.session == session)
+    {
+        chat_select_channel (NULL);
+        chat.session = NULL;
+        // No answer about a change of a message will come.
+        g_clear_pointer (&chat.saving_id, g_free);
+        textarea_set_read_only (chat.area, FALSE);
+    }
+    // The feed may show the log that goes.
+    feed_set_posts (chat.feed, NULL);
+    mm_session_free (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_server_free (gpointer data)
+{
+    chat_server_t *server = data;
+
+    mm_session_free (server->session);
+    g_free (server->host);
+    g_free (server);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static chat_server_t *
+chat_server_add (const char *host)
+{
+    chat_server_t *server = g_new0 (chat_server_t, 1);
+
+    server->host = g_strdup (host);
+    server->name =
+        g_str_has_prefix (server->host, "https://") ? server->host + strlen ("https://") : server->host;
+    g_ptr_array_add (chat.servers, server);
+    return server;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The servers changed: show one that is there. */
+static void
+chat_servers_changed (void)
+{
+    for (guint i = 0; chat.channel == NULL && i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (chat.session == NULL)
+            chat.session = server->session;
+        if (server->listed)
+            chat_select_channel (g_ptr_array_index (
+                (GPtrArray *) mm_session_channels (server->session), 0));
+    }
+    chat_tree_build ();
+    chat_show_feed ();
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_sign_in (void)
+{
+    const int way = query_dialog (_ ("Sign in"), _ ("How do you sign in to the server?"), 0, 3,
+                                  _ ("&Token of the browser"), _ ("&Password"), _ ("&Cancel"));
+    g_autofree char *host = way == 0 ? login_run ("") : way == 1 ? login_password ("") : NULL;
+    chat_server_t *server = NULL;
+
+    if (host == NULL)
+        return;
+    if (chat.servers->len == 0)
+    {
+        message (0, _ ("Sign in"), "%s", _ ("Start turbomost again to leave the demo."));
+        return;
+    }
+
+    for (guint i = 0; i < chat.servers->len; i++)
+        if (servers_same (((chat_server_t *) g_ptr_array_index (chat.servers, i))->host, host))
+            server = g_ptr_array_index (chat.servers, i);
+    if (server != NULL)
+        chat_server_disconnect (server);
+    else
+        server = chat_server_add (host);
+    chat_server_connect (server);
+    chat_servers_changed ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_remove_server (void)
+{
+    g_autoptr (GError) error = NULL;
+    g_autofree char *question = NULL;
+    chat_server_t *server;
+
+    if (!chat_many_servers ())
+    {
+        message (0, _ ("Remove server"), "%s", _ ("There is no other server."));
+        return;
+    }
+    server = chat_pick_server (_ ("Remove server"));
+    if (server == NULL)
+        return;
+    question = g_strdup_printf (_ ("Remove the server and its token from this computer?\n\n%s"),
+                                server->name);
+    query_set_sel (1);
+    if (query_dialog (_ ("Remove server"), question, D_ERROR, 2, _ ("&Remove"), _ ("&Cancel")) != 0)
+        return;
+    if (!servers_remove (server->host, &error))
+    {
+        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
+        return;
+    }
+
+    // The main token may be now that of another server, which looks for it at its place.
+    const gboolean was_main = g_ptr_array_index (chat.servers, 0) == server;
+
+    chat_server_disconnect (server);
+    g_ptr_array_remove (chat.servers, server);
+    if (was_main)
+    {
+        chat_server_t *next = g_ptr_array_index (chat.servers, 0);
+
+        chat_server_disconnect (next);
+        chat_server_connect (next);
+    }
+    chat_servers_changed ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_execute (long command)
 {
@@ -2369,6 +2800,14 @@ chat_execute (long command)
 
     case CK_ChatSkin:
         skin_picker_run (chat_apply_skin);
+        return MSG_HANDLED;
+
+    case CK_ChatSignIn:
+        chat_sign_in ();
+        return MSG_HANDLED;
+
+    case CK_ChatRemoveServer:
+        chat_remove_server ();
         return MSG_HANDLED;
 
     case CK_ChatLog:
@@ -2550,8 +2989,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_ACTION:
         if (sender == WIDGET (chat.keybar) || sender == WIDGET (chat.menu))
         {
-            if (chat.session != NULL)
-                mm_session_resume (chat.session);
+            chat_resume ();
             return chat_execute (parm);
         }
         return dlg_default_callback (w, sender, msg, parm, data);
@@ -2561,8 +2999,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
 
     case MSG_KEY:
-        if (chat.session != NULL)
-            mm_session_resume (chat.session);
+        chat_resume ();
         // The menu and the search in the list take every key.
         if (chat.list->search != NULL && parm == ESC_CHAR)
         {
@@ -2697,9 +3134,12 @@ void
 chat_run (void)
 {
     WGroup *g;
-    g_autofree char *host =
-        mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
+    g_autoptr (GPtrArray) hosts = servers_load ();
 
+    chat.servers = g_ptr_array_new_with_free_func (chat_server_free);
+    chat.merged = g_ptr_array_new ();
+    for (guint i = 0; i < hosts->len; i++)
+        (void) chat_server_add (g_ptr_array_index (hosts, i));
     chat_load_glyphs ();
     chat.notifications =
         mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications", TRUE);
@@ -2710,7 +3150,7 @@ chat_run (void)
     attachment_clean_cache ();
     chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
     chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
-    if (*host == '\0')
+    if (chat.servers->len == 0)
     {
         chat_demo ();
         chat.channel = g_ptr_array_index (chat.channels, 0);
@@ -2751,7 +3191,7 @@ chat_run (void)
     textarea_set_placeholder (chat.area, _ ("Message"));
     chat.menu = chat_menu_add (chat.dlg, &chat.notifications);
     widget_want_tab (WIDGET (chat.dlg), TRUE);
-    chat_tree_build (chat.channels);
+    chat_tree_build ();
     group_add_widget (g, chat.list);
     group_add_widget (g, chat.feed);
     group_add_widget (g, chat.files);
@@ -2769,23 +3209,20 @@ chat_run (void)
     chat_layout ();
     feed_set_posts (chat.feed, chat.channel != NULL ? chat.channel->posts : NULL);
     chat.channel_timer = -1;
-    if (*host != '\0')
+    if (chat.servers->len != 0)
     {
-        g_autofree char *token_file = g_build_filename (mc_config_get_path (), "token", NULL);
-        g_autofree char *cache = g_build_filename (mc_config_get_cache_path (), "http", NULL);
-        g_autoptr (GError) error = NULL;
-
-        chat.session = mm_session_new (host, token_file, cache, chat_session_event, NULL, &error);
-        if (chat.session == NULL)
-            chat.connection_error = "Unable to start Mattermost HTTP transport.";
-        else
+        chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        if (chat.channel_timer >= 0)
+            add_select_channel (chat.channel_timer, chat_load_channel, NULL);
+        for (guint i = 0; i < chat.servers->len; i++)
         {
-            mm_session_set_notifications (chat.session, chat.notifications);
-            chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-            if (chat.channel_timer >= 0)
-                add_select_channel (chat.channel_timer, chat_load_channel, NULL);
-            feed_set_posts (chat.feed, mm_session_trace (chat.session));
+            chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+            chat_server_connect (server);
+            if (chat.session == NULL)
+                chat.session = server->session;
         }
+        chat_show_feed ();
     }
     widget_select (WIDGET (chat.area));
 
@@ -2795,7 +3232,8 @@ chat_run (void)
         delete_select_channel (chat.channel_timer);
         close (chat.channel_timer);
     }
-    mm_session_free (chat.session);
+    chat.session = NULL;
+    g_ptr_array_unref (chat.servers);
     group_remove_widget (chat.list->bar);  // the list destroys it
     widget_destroy (WIDGET (chat.dlg));
     mctree_model_free (chat.tree);
@@ -2809,6 +3247,7 @@ chat_run (void)
     g_free (chat.show_path);
     g_free (chat.open_path);
     g_ptr_array_unref (chat.found);
+    g_ptr_array_unref (chat.merged);
     g_hash_table_unref (chat.edits);
     g_hash_table_unref (chat.attached);
     g_hash_table_unref (chat.thread_drafts);

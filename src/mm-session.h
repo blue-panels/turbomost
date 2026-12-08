@@ -37,6 +37,8 @@ void mm_session_free (mm_session_t *session);
 const GPtrArray *mm_session_channels (const mm_session_t *session);
 const GPtrArray *mm_session_trace (const mm_session_t *session);
 const char *mm_session_status (const mm_session_t *session);
+/* Whether new messages come */
+gboolean mm_session_online (const mm_session_t *session);
 /* Search all teams. Empty terms drop what was found. MM_FOUND tells of the results. */
 void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */

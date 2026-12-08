@@ -23,6 +23,8 @@ enum
     CK_ChatPaste,
     CK_ChatOpenFile,
     CK_ChatFiles,
+    CK_ChatSignIn,
+    CK_ChatRemoveServer,
 };
 
 extern const global_keymap_t *chat_map;

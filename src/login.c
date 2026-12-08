@@ -17,8 +17,8 @@
 #include "mm-api.h"
 #include "mm-json.h"
 #include "net/http-worker.h"
-#include "net/http-file.h"
 #include "oauth.h"
+#include "servers.h"
 
 static unsigned long host_id;
 
@@ -47,36 +47,10 @@ login_open_browser (WButton *button, int action)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static gboolean
-login_save (const char *host, const char *token, GError **error)
+char *
+login_run (const char *offer)
 {
-    g_autofree char *path = g_build_filename (mc_config_get_path (), "token", NULL);
-    g_autofree char *previous =
-        mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
-
-    if (strcmp (previous, host) != 0)
-    {
-        // Do not leave a credential for one server configured against another.
-        if (!http_file_write_private (path, "", 0, error))
-            return FALSE;
-
-        mc_config_set_string (mc_global.main_config, CONFIG_APP_SECTION, "host", host);
-        if (!mc_config_save_file (mc_global.main_config, error))
-        {
-            mc_config_set_string (mc_global.main_config, CONFIG_APP_SECTION, "host", previous);
-            return FALSE;
-        }
-    }
-
-    return http_file_write_private (path, token, strlen (token), error);
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-gboolean
-login_run (void)
-{
-    g_autofree char *host = mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
+    g_autofree char *host = g_strdup (offer);
 
     for (;;)
     {
@@ -84,7 +58,7 @@ login_run (void)
         g_autofree char *token = NULL;
         g_autoptr (GError) error = NULL;
         quick_widget_t widgets[] = {
-            QUICK_LABEL (_ ("Sign in with GitLab in the browser."), NULL),
+            QUICK_LABEL (_ ("Sign in to the server in the browser."), NULL),
             QUICK_LABEL (_ ("Open Developer Tools > Cookies."), NULL),
             QUICK_LABEL (_ ("Select your Mattermost server."), NULL),
             QUICK_LABEL (_ ("Copy only the MMAUTHTOKEN value."), NULL),
@@ -107,7 +81,7 @@ login_run (void)
         if (quick_dialog (&dialog) != B_ENTER)
         {
             g_free (new_host);
-            return FALSE;
+            return NULL;
         }
 
         g_free (host);
@@ -116,11 +90,11 @@ login_run (void)
         if (!mm_api_host_valid (host))
             message (D_ERROR, _ ("Sign in"), "%s", _ ("Enter the HTTPS address of your Mattermost server."));
         else if (!mm_api_token_valid (token))
-            message (D_ERROR, _ ("Sign in"), "%s", _ ("Paste the MMAUTHTOKEN value after signing in through GitLab."));
-        else if (!login_save (host, token, &error))
+            message (D_ERROR, _ ("Sign in"), "%s", _ ("Paste the MMAUTHTOKEN value after signing in through the browser."));
+        else if (!servers_sign_in (host, token, &error))
             message (D_ERROR, _ ("Sign in"), "%s", _ ("Could not save the server and private token file."));
         else
-            return TRUE;
+            return g_steal_pointer (&host);
     }
 }
 
@@ -170,7 +144,7 @@ login_console (gboolean use_oauth, GError **error)
     token = use_oauth ? oauth_login (host, client_id, error) : desktop_login (host, error);
     if (token == NULL)
         return FALSE;
-    if (!login_save (host, token, error))
+    if (!servers_sign_in (host, token, error))
         return FALSE;
 
     puts ("Signed in. Run turbomost to open the chat.");
@@ -255,11 +229,10 @@ login_exchange_password (const char *host, const char *id, const char *password,
 
 /* --------------------------------------------------------------------------------------------- */
 
-gboolean
-login_password (void)
+char *
+login_password (const char *offer)
 {
-    g_autofree char *host =
-        mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
+    g_autofree char *host = g_strdup (offer);
     g_autofree char *id = g_strdup ("");
 
     for (;;)
@@ -290,7 +263,7 @@ login_password (void)
         };
 
         if (quick_dialog (&dialog) != B_ENTER)
-            return FALSE;
+            return NULL;
 
         g_free (host);
         host = g_strstrip (g_steal_pointer (&new_host));
@@ -305,13 +278,13 @@ login_password (void)
 
         token = login_exchange_password (host, id, password, g_strstrip (mfa));
         if (token == NULL)
-            return FALSE;
-        if (!login_save (host, token, NULL))
+            return NULL;
+        if (!servers_sign_in (host, token, NULL))
         {
             message (D_ERROR, _ ("Sign in"), "%s", _ ("Could not save the server and private token file."));
-            return FALSE;
+            return NULL;
         }
 
-        return TRUE;
+        return g_steal_pointer (&host);
     }
 }

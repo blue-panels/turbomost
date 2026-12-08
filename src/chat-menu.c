@@ -15,6 +15,9 @@ typedef struct
 } item_t;
 
 static const item_t file_items[] = {
+    { N_ ("&Sign in to a server..."), CK_ChatSignIn },
+    { N_ ("&Remove server..."), CK_ChatRemoveServer },
+    { NULL, CK_IgnoreKey },
     { N_ ("&Quit"), CK_Quit },
 };
 static const item_t message_items[] = {

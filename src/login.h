@@ -5,8 +5,9 @@
 
 #include "lib/global.h"
 
-gboolean login_run (void);
-gboolean login_password (void);
+/* Each asks for a server, offering this one, and signs in. The address, NULL if cancelled */
+char *login_run (const char *offer);
+char *login_password (const char *offer);
 gboolean login_console (gboolean use_oauth, GError **error);
 
 #endif

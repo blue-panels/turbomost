@@ -776,7 +776,7 @@ def exercise_menu(executable, skins):
 
             # Tab must not take the focus from the menu.
             chat.send("\x1b[12~")
-            shown("Quit  F10")
+            shown("Sign in to a server...")
             chat.send("\t\x1bOC")
             shown("Copy text               F8")
             chat.send("\x1b")
@@ -1271,6 +1271,87 @@ def exercise_private_token(executable, skins):
             chat.close()
 
 
+def exercise_servers(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        data.mkdir()
+        ini = data / "ini"
+        ini.write_text("[turbomost]\nhost=https://127.0.0.1:1\nservers=https://127.0.0.2:1;\n",
+                       encoding="utf-8")
+        for name, text in (("token", "first-token"), ("token-127.0.0.2%3A1", "second-token")):
+            (data / name).write_text(text, encoding="utf-8")
+            (data / name).chmod(0o600)
+        chat = Chat(executable, skins, 120, 40, home)
+        tree = lambda: "\n".join(row[:26] for row in chat.screen.display)
+        screen = lambda: "\n".join(chat.screen.display)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in screen()) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def file_menu(letter):
+            chat.click(chat.cell_column(0, "File") + 1, 1)
+            shown("Remove server...")
+            chat.send(letter)
+
+        try:
+            chat.until(lambda: all(text in tree() for text in (" Servers ", "127.0.0.1:1 [!]", "127.0.0.2:1 [!]")),
+                       "Both servers must be in the tree")
+            shown("Connection | 127.0.0.1:1")
+
+            # The log of the other server
+            chat.click(chat.cell_column(0, "View") + 1, 1)
+            shown("Connection log")
+            chat.send("c")
+            shown("127.0.0.2:1: ")
+            chat.send("\x1b[B\r")
+            shown("Connection | 127.0.0.2:1")
+
+            # A server more, then the same again: its token changes.
+            for token in ("third-token", "fourth-token"):
+                file_menu("s")
+                shown("How do you sign in")
+                chat.send("t")
+                shown("MMAUTHTOKEN value")
+                # The second time its address ends with a slash.
+                end = "/" if token == "fourth-token" else ""
+                chat.send(f"https://127.0.0.3:1{end}\t{token}\r")
+                shown("MMAUTHTOKEN value", False)
+                chat.until(lambda: "127.0.0.3:1" in tree(), "The new server is not in the tree")
+            assert (data / "token-127.0.0.3%3A1").read_text() == "fourth-token"
+            assert (data / "token-127.0.0.3%3A1").stat().st_mode & 0o777 == 0o600
+            assert (data / "token").read_text() == "first-token"
+            assert "servers=https://127.0.0.2:1;https://127.0.0.3:1;" in ini.read_text()
+
+            # Without the main server the next one takes its place, with its own token.
+            file_menu("r")
+            shown("127.0.0.3:1: ")
+            chat.send("\x1bOH\r")
+            shown("its token from this computer")
+            chat.send("r")
+            chat.until(lambda: "127.0.0.1:1" not in tree(), "The server is still in the tree")
+            assert "host=https://127.0.0.2:1\n" in ini.read_text()
+            assert (data / "token").read_text() == "second-token"
+            assert not (data / "token-127.0.0.2%3A1").exists()
+
+            file_menu("r")
+            shown("127.0.0.3:1: ")
+            chat.send("\x1bOF\r")
+            shown("its token from this computer")
+            chat.send("r")
+            shown(" Channels ")
+            assert "servers=" not in ini.read_text()
+            assert not (data / "token-127.0.0.3%3A1").exists()
+            file_menu("r")
+            shown("There is no other server.")
+            chat.send("\r")
+            shown("There is no other server.", False)
+            chat.finish()
+            assert b"-token" not in chat.output
+        finally:
+            chat.close()
+
+
 def exercise_login(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -1329,6 +1410,8 @@ if __name__ == "__main__":
         exercise_files(program, sys.argv[2])
     elif sys.argv[3] == "--menu":
         exercise_menu(program, sys.argv[2])
+    elif sys.argv[3] == "--servers":
+        exercise_servers(program, sys.argv[2])
     elif sys.argv[3] == "--login":
         exercise_login(program, sys.argv[2])
     elif sys.argv[3] == "--login-password":

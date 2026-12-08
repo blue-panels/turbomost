@@ -99,8 +99,15 @@ main (int argc, char **argv)
     enable_bracketed_paste ();
     enable_kitty_keyboard ();
 
-    if (login_token ? login_run () : !password || login_password ())
-        chat_run ();
+    {
+        g_autofree char *host =
+            mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
+        g_autofree char *signed_in = login_token ? login_run (host)
+            : password ? login_password (host) : NULL;
+
+        if (signed_in != NULL || (!login_token && !password))
+            chat_run ();
+    }
 
     mc_global.shutdown = TRUE;
     disable_bracketed_paste ();

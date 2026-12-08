@@ -47,6 +47,7 @@ struct http_worker_t
 
 static http_worker_t *worker;
 static guint events[MM_POST + 1];
+static const char *retry_after = "Retry-After: 120";
 
 http_worker_t *
 http_worker_new (const http_curl_t *curl, const char *spill_dir, gint quota,
@@ -114,7 +115,7 @@ respond (const char *method, const char *path, int status, const char *body)
     result->response->state = HTTP_STATE_COMPLETE;
     result->response->status = status;
     if (status == 429)
-        http_response_header_line (result->response, "Retry-After: 120", 16);
+        http_response_header_line (result->response, retry_after, strlen (retry_after));
     g_assert_true (http_body_append (result->response->body, body, strlen (body), NULL, NULL));
     http_body_kept_unref (quota);
     g_ptr_array_add (done, result);
@@ -136,6 +137,61 @@ history_page (void)
                                 "\"create_at\":1700000000999,\"message\":\"message %d\"}",
                                 i == 1 ? "" : ",", i, i, i);
     return g_string_free (g_string_append (page, "}}"), FALSE);
+}
+
+static mm_session_t *
+session_begin (const char *dir, const char *token)
+{
+    g_autoptr (GError) error = NULL;
+    mm_session_t *session =
+        mm_session_new ("https://mattermost.invalid", token, dir, notify, NULL, &error);
+
+    g_assert_no_error (error);
+    respond ("GET", "/users/me", 200, "{\"id\":\"me\",\"username\":\"ivan\"}");
+    respond ("GET", "/users/me/teams", 200, "[{\"id\":\"core\",\"display_name\":\"Core Team\"}]");
+    respond ("GET", "/users/me/teams/core/channels", 200,
+             "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\",\"total_msg_count\":17},"
+             "{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"}]");
+    return session;
+}
+
+static channel_t *
+session_finish (mm_session_t *session)
+{
+    respond ("POST", "/users/ids", 200, "[{\"id\":\"bob\",\"username\":\"robert\"}]");
+    respond ("GET", "/users/me/teams/core/channels/members", 200,
+             "[{\"channel_id\":\"general\",\"msg_count\":11}]");
+    ws_notify (WS_CONNECTING, NULL, ws_data);
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+    return g_ptr_array_index ((GPtrArray *) mm_session_channels (session), 0);
+}
+
+static void
+test_rate_limit (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general;
+    const channel_t *direct;
+    const post_t *post;
+
+    retry_after = "Retry-After: 1";
+    respond ("POST", "/users/ids", 429, "{}");
+    g_assert_null (worker->request);
+    g_usleep (1100000);
+    mm_session_resume (session);
+    general = session_finish (session);
+    direct = g_ptr_array_index ((GPtrArray *) mm_session_channels (session), 1);
+    g_assert_cmpstr (direct->name, ==, "robert");
+
+    g_assert_true (mm_session_send (session, general, "once", NULL));
+    respond ("POST", "/posts", 429, "{}");
+    post = g_ptr_array_index (general->posts, 0);
+    g_assert_cmpint (post->delivery, ==, POST_FAILED);
+    g_usleep (1100000);
+    mm_session_resume (session);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+    retry_after = "Retry-After: 120";
 }
 
 int
@@ -329,6 +385,8 @@ main (void)
     mm_session_resume (session);
     g_assert_null (worker->request);
     mm_session_free (session);
+
+    test_rate_limit (dir, token);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

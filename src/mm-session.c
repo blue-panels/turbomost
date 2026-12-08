@@ -80,6 +80,15 @@ mm_job_method (const mm_job_t *job)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Repeating a write could duplicate a message, overwrite a newer edit or mark unseen posts read. */
+static gboolean
+mm_job_is_read (const mm_job_t *job)
+{
+    return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_VIEW;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 mm_trace (mm_session_t *session, const mm_job_t *job, const char *result)
 {
@@ -901,7 +910,7 @@ mm_done (GPtrArray *done, void *data)
         {
             session->retry_at = g_get_monotonic_time ()
                 + mm_retry_after (session, response) * G_USEC_PER_SEC;
-            if (job->body == NULL)
+            if (mm_job_is_read (job))
             {
                 g_queue_push_head (&session->queue, job);
                 job = NULL;

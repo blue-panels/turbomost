@@ -219,7 +219,6 @@ def exercise(executable, skins, cols, rows):
             chat.send("\x1b")
             chat.until(lambda: "Thread" not in chat.screen.display[1], "Escape did not close the thread")
 
-            # Tab from the composer to the channel list; Up and Down change channels.
             chat.send("\t\x1bOB")
             chat.header("# dev")
             chat.expect("feed", "\u041a\u0442\u043e")
@@ -230,14 +229,12 @@ def exercise(executable, skins, cols, rows):
             chat.click(4, 4)
             chat.header("# general")
 
-            # Collapse and re-open the public branch without changing the active channel.
             chat.click(4, 3)
             chat.until(lambda: "> Public Channels" in chat.screen.display[2], "Tree did not collapse")
             chat.click(4, 3)
             chat.until(lambda: "\u25bc Public Channels" in chat.screen.display[2], "Tree did not expand")
             chat.header("# general")
 
-            # Page keys in the composer scroll the feed and keep input focus.
             chat.click(28, rows - 3)
             old = chat.text("feed")
             chat.send("\x1b[5~")
@@ -285,7 +282,6 @@ def exercise(executable, skins, cols, rows):
             chat.expect("input", wide, "pasted line")
             assert "pasted line" not in chat.text("feed")
 
-            # Copy both lines, send, and paste them back into a fresh composer.
             chat.send("\x1b[1;2H\x1b[1;2A\x1b[2;5~\r")
             chat.expect("feed", wide, "pasted line")
             chat.expect("input", "Message")
@@ -297,7 +293,6 @@ def exercise(executable, skins, cols, rows):
             chat.send("\r")
             chat.expect("input", "Message")
 
-            # A long logical line wraps by cells and is copied without soft line breaks.
             width = cols - 26
             text = "a" * (width - 1) + "\u65e5" + "after"
             chat.send(text)

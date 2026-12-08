@@ -214,7 +214,6 @@ ws_receive (ws_worker_t *worker, CURL *easy, int fd)
                     break;
                 last_ping = now;
             }
-            // A short poll lets us check the keepalive and stop deadlines.
             (void) ws_poll (worker, fd, POLLIN, now + WS_POLL_MS * 1000);
             continue;
         }

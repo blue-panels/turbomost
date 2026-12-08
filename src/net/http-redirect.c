@@ -23,15 +23,6 @@
    along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** \file http-redirect.c
- *  \brief Source: the rules of the redirects the http plugin follows
- *
- *  libcurl follows no redirect: the plugin does, one hop at a time, by these rules.  A request
- *  keeps its headers only on its own origin, so it never goes elsewhere: Authorization, cookies,
- *  the keys of an API and the secrets in the URL or the body stay with the server they were
- *  meant for.
- */
-
 #include <config.h>
 
 #include <string.h>
@@ -41,13 +32,6 @@
 #include "http-redirect.h"
 #include "http-request.h"
 
-/*** global variables ****************************************************************************/
-
-/*** file scope macro definitions ****************************************************************/
-
-/*** file scope type declarations ****************************************************************/
-
-/* The origin of a URL */
 typedef struct
 {
     char *scheme;
@@ -58,16 +42,11 @@ typedef struct
 
 /*** forward declarations (file scope functions) *************************************************/
 
-/*** file scope variables ************************************************************************/
-
-/* The headers that tell of the body: they go when it does */
 static const char *const http_body_headers[] = {
     "Content-Type", "Content-Encoding", "Content-Language", "Content-Location", "Content-Range",
     "Content-MD5",  "Content-Digest",   "Repr-Digest",      "Digest",           NULL,
 };
 
-/* --------------------------------------------------------------------------------------------- */
-/*** file scope functions ************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 static char *
@@ -122,8 +101,6 @@ http_origin_clear (http_origin_t *origin)
     g_free (origin->host);
 }
 
-/* --------------------------------------------------------------------------------------------- */
-/*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 gboolean
@@ -195,7 +172,7 @@ http_redirect_refused (const http_curl_t *curl, const char *from, const char *to
         refused = "cross_origin";
     else if (g_ascii_strcasecmp (a.scheme, b.scheme) == 0)
         refused = a.port == b.port ? NULL : "cross_origin";
-    // http to https on the same host: the port of one to the port of the other, or the same
+    // Allow same-host HTTPS upgrades on the same port or from 80 to 443.
     else if (!(b.port == a.port || (a.port == 80 && b.port == 443)))
         refused = "cross_origin";
 
@@ -224,7 +201,7 @@ http_redirect_trace_url (const http_curl_t *curl, const char *url)
     if (u != NULL)
         curl->curl_url_cleanup (u);
     if (bare == NULL)
-        // what libcurl does not read is shown up to its query
+        // Even an unparseable URL must have its query and fragment removed.
         bare = g_strndup (url, strcspn (url, "?#"));
     if (query != NULL)
     {

@@ -91,7 +91,6 @@ channel_add (const char *name)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Made-up posts, until there is a server */
 static void
 chat_demo (void)
 {

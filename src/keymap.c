@@ -14,7 +14,6 @@ typedef struct
     const char *keys;
 } binding_t;
 
-/* the keys of the widgets, as bluerig has them */
 static const binding_t dialog_keys[] = {
     { "Ok", "enter" },      { "Cancel", "f10; esc" }, { "Up", "up; left" },
     { "Down", "down; right" }, { "Refresh", "ctrl-l" },       { NULL, NULL },

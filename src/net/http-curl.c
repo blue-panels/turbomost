@@ -23,10 +23,6 @@
    along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** \file http-curl.c
- *  \brief Source: libcurl loaded at run time, as libpq is by the query plugin
- */
-
 #include <config.h>
 
 #include <gmodule.h>
@@ -35,17 +31,9 @@
 
 #include "http-curl.h"
 
-/*** global variables ****************************************************************************/
-
-/*** file scope macro definitions ****************************************************************/
-
 #define HTTP_CURL_FUNCTION(f) g_module_symbol (http_curl_module, #f, (void *) &http_curl.f)
 
-/*** file scope type declarations ****************************************************************/
-
 /*** forward declarations (file scope functions) *************************************************/
-
-/*** file scope variables ************************************************************************/
 
 /* The files of the library: that of OpenSSL, then that of GnuTLS (Debian), then the development
    link */
@@ -61,8 +49,6 @@ static char *http_curl_error = NULL;
 static http_curl_t http_curl;
 static const http_curl_version_t *http_curl_info = NULL;
 
-/* --------------------------------------------------------------------------------------------- */
-/*** file scope functions ************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 static gboolean
@@ -131,8 +117,6 @@ http_curl_probe (void)
     }
 }
 
-/* --------------------------------------------------------------------------------------------- */
-/*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 const http_curl_t *

@@ -10,9 +10,6 @@
 #include "http-body.h"
 #include "http-curl.h"
 
-/*** typedefs(not structures) and defined constants **********************************************/
-
-/* The defaults of a request and their hard limits */
 #define HTTP_TIMEOUT_MS         30000
 #define HTTP_TIMEOUT_MAX_MS     (10 * 60 * 1000)
 #define HTTP_CONNECT_TIMEOUT_MS 5000
@@ -24,9 +21,6 @@
 #define HTTP_HEADERS_MAX        256
 #define HTTP_HEADER_BYTES_MAX   (256 * 1024)
 
-/*** enums ***************************************************************************************/
-
-/* How a request ended */
 typedef enum
 {
     HTTP_STATE_PENDING = 0,  // not yet
@@ -34,8 +28,6 @@ typedef enum
     HTTP_STATE_ERROR,        // no response, or not the whole of it
     HTTP_STATE_CANCELLED
 } http_state_t;
-
-/*** structures declarations (and typedefs of structures)*****************************************/
 
 typedef struct
 {
@@ -52,7 +44,7 @@ typedef struct
     gint refs;  // atomic
 } http_jar_t;
 
-/* A request as start takes it, checked, its own copy of everything */
+/* Owns all request fields. */
 typedef struct
 {
     char *method;
@@ -72,7 +64,6 @@ typedef struct
     char *password;
 } http_request_t;
 
-/* A hop of a request that was redirected */
 typedef struct
 {
     char *method;
@@ -80,7 +71,6 @@ typedef struct
     long status;
 } http_hop_t;
 
-/* What came back */
 typedef struct
 {
     http_state_t state;
@@ -98,12 +88,7 @@ typedef struct
     char *url;         // the last URL, as a trace shows it
 } http_response_t;
 
-/*** global variables defined in .c file *********************************************************/
-
-/*** declarations of public functions ************************************************************/
-
-/* The request of the arguments of start, a{sv}; NULL with @error when they are not right.  The
-   keys @skip names (NULL ended) belong to the caller. */
+/* The caller owns any additional argument keys listed in the NULL-terminated skip array. */
 http_request_t *http_request_new (GVariant *args, const char *const *skip, GError **error);
 void http_request_free (http_request_t *request);
 
@@ -119,16 +104,12 @@ gboolean http_url_valid (const char *url);
 
 http_response_t *http_response_new (http_body_kept_t *kept);
 void http_response_free (http_response_t *response);
-/* Forget the head and the body of a hop that is redirected; the trace stays */
+/* Reset the response while retaining the redirect trace. */
 void http_response_next_hop (http_response_t *response);
-/* Add a line of the head of a response, CR LF at its end or not; a status line starts it
-   again: the head of a 1xx goes away.  The lines after the empty one are trailers. */
+/* A new status line resets headers from the preceding response, such as a 1xx. */
 void http_response_header_line (http_response_t *response, const char *line, gsize len);
 
-/* The text of @text with what a terminal would act on put as \xNN: what of the network goes into
-   a message */
+/* Escape terminal control bytes as \xNN. */
 char *http_text_clean (const char *text, gsize len);
-
-/*** inline functions ****************************************************************************/
 
 #endif

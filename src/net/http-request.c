@@ -23,10 +23,6 @@
    along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** \file http-request.c
- *  \brief Source: the arguments of start checked into a request; the head of a response
- */
-
 #include <config.h>
 
 #include <string.h>
@@ -37,17 +33,8 @@
 #include "http-redirect.h"
 #include "http-request.h"
 
-/*** global variables ****************************************************************************/
-
-/*** file scope macro definitions ****************************************************************/
-
-/*** file scope type declarations ****************************************************************/
-
 /*** forward declarations (file scope functions) *************************************************/
 
-/*** file scope variables ************************************************************************/
-
-/* The keys start knows, besides those of the caller */
 static const char *const http_request_keys[] = {
     "method",
     "url",
@@ -69,8 +56,6 @@ static const char *const http_hop_headers[] = {
     "Transfer-Encoding", "Upgrade",    "Content-Length",   NULL,
 };
 
-/* --------------------------------------------------------------------------------------------- */
-/*** file scope functions ************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 static void
@@ -126,7 +111,6 @@ http_key_known (const char *key, const char *const *keys)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* An integer of any type of GVariant */
 static gboolean
 http_variant_integer (GVariant *value, gint64 *out)
 {
@@ -166,7 +150,6 @@ http_limit (GVariantDict *dict, const char *key, gint64 low, gint64 high, gint64
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The bytes of a string or of an array of bytes; NULL when it is neither */
 static GBytes *
 http_variant_bytes (GVariant *value)
 {
@@ -219,7 +202,7 @@ http_header_hop (const char *name)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* One header: a{sv} with name and value, maybe in a variant as a list of Lua makes it */
+/* A list element may wrap the header dictionary in a variant. */
 static gboolean
 http_header_add (http_request_t *request, GVariant *item, gsize *bytes, GError **error)
 {
@@ -276,7 +259,7 @@ http_request_headers (http_request_t *request, GVariant *headers, GError **error
     GVariant *item;
     gsize bytes = 0;
 
-    // an empty table of Lua is no list: it comes as an empty dictionary
+    // Accept an empty dictionary for an empty header list.
     if (g_variant_is_of_type (headers, G_VARIANT_TYPE_VARDICT)
         && g_variant_n_children (headers) == 0)
         return TRUE;
@@ -324,7 +307,6 @@ http_request_version (http_request_t *request, GVariantDict *dict, GError **erro
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* redirect = { follow = true, max = 10 } */
 static gboolean
 http_request_redirect (http_request_t *request, GVariantDict *dict, GError **error)
 {
@@ -363,8 +345,6 @@ http_request_redirect (http_request_t *request, GVariantDict *dict, GError **err
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* auth = { type = "digest" or "basic", user = ..., password = ... }: libcurl answers the challenge
-   of the server */
 static gboolean
 http_request_auth (http_request_t *request, GVariantDict *dict, GError **error)
 {
@@ -465,8 +445,6 @@ http_request_fill (http_request_t *request, GVariant *args, const char *const *s
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/*** public functions ****************************************************************************/
-/* --------------------------------------------------------------------------------------------- */
 
 http_request_t *
 http_request_new (GVariant *args, const char *const *skip, GError **error)
@@ -508,7 +486,7 @@ http_request_free (http_request_t *request)
     g_free (request->user);
     if (request->password != NULL)
     {
-        // a secret does not stay in the memory freed
+        // Clear credentials before releasing the buffer.
         memset (request->password, 0, strlen (request->password));
         g_free (request->password);
     }
@@ -594,7 +572,6 @@ http_url_valid (const char *url)
         return FALSE;
 
     len = strcspn (authority, "/?#");
-    // no host, or a user and maybe a password before it
     return len != 0 && memchr (authority, '@', len) == NULL;
 }
 
@@ -651,7 +628,6 @@ http_response_header_line (http_response_t *response, const char *line, gsize le
 
     while (len != 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
         len--;
-    // the end of a head, or of the trailers
     if (len == 0)
     {
         response->head_done = TRUE;

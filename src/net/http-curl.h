@@ -13,8 +13,6 @@
 
 #include "lib/global.h"
 
-/*** typedefs(not structures) and defined constants **********************************************/
-
 typedef void CURL;
 typedef void CURLM;
 typedef void CURLU;
@@ -116,7 +114,6 @@ typedef size_t (*http_curl_write_fn) (char *ptr, size_t size, size_t nmemb, void
 #define HTTP_CURL_VERSION_HTTP2     (1 << 16)
 #define HTTP_CURL_VERSION_HTTP3     (1 << 25)
 
-/* CURLcode, those the plugin tells apart */
 #define HTTP_CURLE_OK                       0
 #define HTTP_CURLE_UNSUPPORTED_PROTOCOL     1
 #define HTTP_CURLE_URL_MALFORMAT            3
@@ -138,10 +135,6 @@ typedef size_t (*http_curl_write_fn) (char *ptr, size_t size, size_t nmemb, void
 #define HTTP_CURLE_SSL_ISSUER_ERROR         83
 #define HTTP_CURLE_SSL_PINNEDPUBKEYNOTMATCH 90
 #define HTTP_CURLE_SSL_INVALIDCERTSTATUS    91
-
-/*** enums ***************************************************************************************/
-
-/*** structures declarations (and typedefs of structures)*****************************************/
 
 struct curl_slist;
 
@@ -170,7 +163,7 @@ typedef struct
     } data;
 } http_curl_msg_t;
 
-/* The head of curl_version_info_data: the fields that every age has */
+/* Prefix shared by all supported libcurl versions. */
 typedef struct
 {
     int age;
@@ -224,17 +217,9 @@ typedef struct
     int (*curl_share_cleanup) (CURLSH *share);
 } http_curl_t;
 
-/*** global variables defined in .c file *********************************************************/
-
-/*** declarations of public functions ************************************************************/
-
-/* libcurl, loaded and initialized the first time; NULL with @error, which the caller frees, when
-   it is not there, or too old */
+/* Load and initialize libcurl on the first call. */
 const http_curl_t *http_curl_load (char **error);
 
-/* The libcurl loaded, NULL when it is not */
 const http_curl_version_t *http_curl_version (void);
-
-/*** inline functions ****************************************************************************/
 
 #endif

@@ -903,7 +903,6 @@ mm_done (GPtrArray *done, void *data)
                 + mm_retry_after (session, response) * G_USEC_PER_SEC;
             if (job->body == NULL)
             {
-                // Resume reads on the next user action after Retry-After.
                 g_queue_push_head (&session->queue, job);
                 job = NULL;
             }

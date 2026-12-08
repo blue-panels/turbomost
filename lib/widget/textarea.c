@@ -77,7 +77,6 @@ typedef struct
 
 /* --------------------------------------------------------------------------------------------- */
 
-/** The byte the character number stands at. */
 static int
 textarea_offset (const char *text, int point)
 {
@@ -213,12 +212,7 @@ textarea_move_to_cell (WTextArea *area, int y, int x)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/**
- * A character arrives byte by byte, as the terminal sends it.  The bytes are
- * kept until they make a character, which is what an input line does with them
- * as well: a letter of two or three bytes typed into the field is one letter,
- * not two or three broken ones.
- */
+/* Buffer terminal input until a complete multibyte character arrives. */
 static void
 textarea_insert_char (WTextArea *area, int byte)
 {
@@ -310,7 +304,6 @@ textarea_delete_char (WTextArea *area)
 
     if (area->point >= str_length (line))
     {
-        // at the end of a line the next line comes up to it
         textarea_join_line (area, area->line);
         return;
     }
@@ -346,10 +339,7 @@ textarea_backspace (WTextArea *area)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/**
- * The marked text runs from where the mark was put to where the cursor is, in
- * whichever order.  Both ends come back sorted.
- */
+/* Return selection endpoints in document order. */
 static gboolean
 textarea_marked_range (const WTextArea *area, int *from_line, int *from_point, int *to_line,
                        int *to_point)
@@ -381,7 +371,6 @@ textarea_marked_range (const WTextArea *area, int *from_line, int *from_point, i
 
 /* --------------------------------------------------------------------------------------------- */
 
-/** Which characters of one row are marked; FALSE when none of it is. */
 static gboolean
 textarea_marked_row (const WTextArea *area, int row, int *from, int *to)
 {
@@ -500,8 +489,7 @@ textarea_key (WTextArea *area, int key)
     Widget *w = WIDGET (area);
     const char *line;
 
-    // Shift and a motion mark what the motion goes over; a motion of its own
-    // drops the mark, the way an input line does it.
+    // Match single-line input selection semantics.
     if ((key & KEY_M_SHIFT) != 0)
     {
         int plain = key & ~KEY_M_SHIFT;
@@ -595,8 +583,7 @@ textarea_key (WTextArea *area, int key)
 
     case XCTRL ('p'):
     case KEY_UP:
-        // the field keeps the key even with nowhere to go: it is a text, and
-        // the cursor of a text does not step out of it into the next widget
+        // Consume movement at boundaries to keep focus in the text area.
         textarea_move_to_cell (area, area->cursor_row - 1, area->cursor_col);
         return MSG_HANDLED;
 
@@ -643,8 +630,7 @@ textarea_key (WTextArea *area, int key)
     case '\n':
     case '\r':
     case KEY_ENTER:
-        // as with a character typed over it: what is marked goes first, or the
-        // mark would point into lines that have moved under it
+        // Delete the selection before inserting text because insertion can move its endpoints.
         textarea_delete_marked (area);
         textarea_split_line (area);
         return MSG_HANDLED;
@@ -653,12 +639,10 @@ textarea_key (WTextArea *area, int key)
         break;
     }
 
-    // Every byte of a character has to come in, and half of them are not
-    // printable on their own: what is a character is decided when it is whole.
+    // Defer validation until the full multibyte character arrives.
     if (key < 32 || key > 255)
         return MSG_NOT_HANDLED;
 
-    // what is marked goes away under the first character typed over it
     textarea_delete_marked (area);
     textarea_insert_char (area, key);
 
@@ -678,7 +662,6 @@ textarea_draw (WTextArea *area)
     focused = widget_get_state (w, WST_FOCUSED);
     tty_setcolor (focused ? area->focused_color : area->quiet_color);
 
-    // an empty field: what it is for, dim, a line of the placeholder a row
     if (area->placeholder != NULL && area->lines->len == 1
         && *(const char *) g_ptr_array_index (area->lines, 0) == '\0')
     {
@@ -858,7 +841,6 @@ textarea_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     switch (msg)
     {
     case MSG_MOUSE_DOWN:
-        // the click takes the focus as well, the way an input line does
         widget_select (w);
         textarea_move_to_cell (area, area->top + event->y, event->x);
         textarea_adjust (area);
@@ -923,13 +905,6 @@ textarea_new (int y, int x, int lines, int cols, const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/**
- * Give a field a placeholder: what it is for, an example of what goes in it, drawn dim while the
- * field is empty.  It is never the text of the field, and goes away at the first character typed.
- *
- * @param area the field
- * @param text the placeholder, lines parted by "\n"; NULL for none
- */
 void
 textarea_enable_scrollbar (WTextArea *area)
 {
@@ -970,13 +945,7 @@ textarea_set_placeholder (WTextArea *area, const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/**
- * Make a field a text to be read: the cursor moves in it and what is marked is copied, but no key
- * changes it.  It is no input then: a letter typed there may be the hotkey of a widget.
- *
- * @param area      the field
- * @param read_only TRUE: no key changes the text
- */
+/* Read-only text still supports selection and copying. Letter keys can activate dialog hotkeys. */
 void
 textarea_set_read_only (WTextArea *area, gboolean read_only)
 {

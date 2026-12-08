@@ -23,13 +23,7 @@
    along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** \file http-body.c
- *  \brief Source: the body of a response, in memory or in a file of its own
- *
- *  A small body stays in memory; a large one goes to a file in the cache of the user, which loses
- *  its name as soon as it is made: nobody else opens it, and it goes with the descriptor, even
- *  when the editor ends badly.
- */
+/* Spill files are unlinked immediately and live as long as their descriptors. */
 
 #include <config.h>
 
@@ -46,18 +40,8 @@
 
 #include "http-body.h"
 
-/*** global variables ****************************************************************************/
-
-/*** file scope macro definitions ****************************************************************/
-
-/*** file scope type declarations ****************************************************************/
-
 /*** forward declarations (file scope functions) *************************************************/
 
-/*** file scope variables ************************************************************************/
-
-/* --------------------------------------------------------------------------------------------- */
-/*** file scope functions ************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 static gboolean
@@ -152,8 +136,6 @@ http_body_file (const char *dir, GError **error)
     return fd;
 }
 
-/* --------------------------------------------------------------------------------------------- */
-/*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 GQuark

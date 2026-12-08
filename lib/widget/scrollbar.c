@@ -125,7 +125,6 @@ scrollbar_draw (const WScrollBar *b)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Ask the client to move the view to pos */
 static void
 scrollbar_move (WScrollBar *b, long pos)
 {
@@ -152,7 +151,6 @@ scrollbar_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void 
         scrollbar_draw (CONST_SCROLLBAR (w));
         return MSG_HANDLED;
 
-    // it takes no focus and no keys
     case MSG_FOCUS:
     case MSG_KEY:
         return MSG_NOT_HANDLED;
@@ -217,9 +215,6 @@ scrollbar_set_look (WScrollBar *b, const scrollbar_look_t *look)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-
-/* Put the bar at r, give it the range and the color and draw it: what a widget that keeps a bar
-   to itself does when it draws */
 
 void
 scrollbar_show (WScrollBar *b, const WRect *r, long total, long visible, long pos, int color)

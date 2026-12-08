@@ -40,7 +40,6 @@ typedef struct
     char *target;
 } feed_link_t;
 
-/* a line of the screen */
 typedef struct
 {
     row_kind_t kind;
@@ -102,7 +101,6 @@ feed_row (WFeed *f, row_kind_t kind, char *text, char *time)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Text of others, safe for the terminal: valid UTF-8, no control characters but the newline */
 static char *
 feed_clean (const char *text)
 {
@@ -154,7 +152,6 @@ feed_links_new (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* A line of a post in rows of at most @width cells, broken at spaces where there are any */
 static void
 feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const GArray *links,
                   gboolean code, int width,
@@ -466,7 +463,6 @@ feed_layout (WFeed *f)
 
         if (new_day)
             feed_row (f, ROW_DAY, g_strdup (day), NULL);
-        // posts of one author in five minutes go under one name
         if (new_day || prev == NULL || strcmp (prev->author, p->author) != 0
             || p->time_ms - prev->time_ms > 300000)
         {

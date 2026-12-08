@@ -23,13 +23,6 @@
    along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** \file http-file.c
- *  \brief Source: the files the scripts of HTTP read
- *
- *  A script of Lua reads what it likes; what it cannot tell is whether a file of secrets is the
- *  user's alone, and where a file a request sends really is, links followed.
- */
-
 #include <config.h>
 
 #include <errno.h>
@@ -45,18 +38,8 @@
 
 #include "http-file.h"
 
-/*** global variables ****************************************************************************/
-
-/*** file scope macro definitions ****************************************************************/
-
-/*** file scope type declarations ****************************************************************/
-
 /*** forward declarations (file scope functions) *************************************************/
 
-/*** file scope variables ************************************************************************/
-
-/* --------------------------------------------------------------------------------------------- */
-/*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 GBytes *
@@ -66,7 +49,7 @@ http_file_read_private (const char *path, GError **error)
     GByteArray *data;
     int fd;
 
-    // the file itself, not where a link points: a link is refused
+    // Validate the opened file rather than a path that may have changed.
     fd = open (path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK);
     if (fd < 0)
     {
@@ -117,7 +100,7 @@ http_file_read_private (const char *path, GError **error)
         }
         if (n == 0)
             break;
-        // it grows as it is read: no part of it is taken for the whole
+        // Reject files that grow beyond the read limit.
         if (data->len + (gsize) n > HTTP_PRIVATE_MAX)
         {
             g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "%s is larger than %d bytes",
@@ -207,7 +190,6 @@ http_file_sha256 (const char *path, GError **error)
     char *hex;
     struct stat st;
 
-    // the size first: a large file is not read for nothing
     if (stat (path, &st) == 0 && st.st_size > HTTP_PRIVATE_MAX)
     {
         g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_FAILED, "%s is larger than %d bytes", path,

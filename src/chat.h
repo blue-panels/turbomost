@@ -2,6 +2,5 @@
 
 #ifndef TURBOMOST_CHAT_H
 #define TURBOMOST_CHAT_H
-/* The window of the chat, until it is left */
 void chat_run (void);
 #endif

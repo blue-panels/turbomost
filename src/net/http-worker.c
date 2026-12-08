@@ -23,16 +23,7 @@
    along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/** \file http-worker.c
- *  \brief Source: the thread of the http plugin
- *
- *  The editor gives the thread its commands, start and cancel, in a queue and wakes it with
- *  curl_multi_wakeup (); the thread runs the transfers of a multi handle of libcurl, and puts
- *  each one that ends in a queue of its own, telling the editor by a byte in a pipe its loop
- *  watches.  Only the thread touches libcurl after the start; only the editor touches what the
- *  queue gives back.  The queues are the truth: the byte only wakes, one for any number of
- *  requests ended.
- */
+/* The worker owns active transfers. The UI drains completions after a pipe wakeup. */
 
 #include <config.h>
 
@@ -49,14 +40,7 @@
 #include "http-redirect.h"
 #include "http-worker.h"
 
-/*** global variables ****************************************************************************/
-
-/*** file scope macro definitions ****************************************************************/
-
-/* How long the thread sleeps in curl_multi_poll () when nothing wakes it */
 #define HTTP_WORKER_POLL_MS 1000
-
-/*** file scope type declarations ****************************************************************/
 
 typedef enum
 {
@@ -71,7 +55,6 @@ typedef struct
     http_request_t *request;  // START
 } http_command_t;
 
-/* A transfer of the thread: a request and the hops of its redirects */
 typedef struct
 {
     guint64 id;
@@ -100,7 +83,7 @@ struct http_worker_t
     char *spill_dir;         // where large bodies go
     http_body_kept_t *kept;  // the bytes of the bodies, all of them
 
-    // what the lock keeps
+    // Protected by lock.
     GMutex lock;
     GQueue commands;  // http_command_t
     GPtrArray *done;  // http_done_t
@@ -108,16 +91,12 @@ struct http_worker_t
     gboolean stop;    // the thread has to end
     CURLM *multi;     // NULL once the thread has let it go: no wakeup then
 
-    // the thread's own
+    // Accessed only by the worker thread.
     GHashTable *transfers;  // id -> http_transfer_t
 };
 
 /*** forward declarations (file scope functions) *************************************************/
 
-/*** file scope variables ************************************************************************/
-
-/* --------------------------------------------------------------------------------------------- */
-/*** file scope functions ************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 static void
@@ -157,10 +136,7 @@ http_worker_command (http_worker_t *worker, http_command_type_t type, guint64 id
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/* The thread */
-/* --------------------------------------------------------------------------------------------- */
 
-/* An error of the plugin's own in a callback of libcurl: the transfer stops there */
 static size_t
 http_transfer_fail (http_transfer_t *t, const char *kind, char *message)
 {
@@ -185,7 +161,7 @@ http_transfer_body (char *ptr, size_t size, size_t nmemb, void *userdata)
     http_worker_t *worker = t->worker;
     GError *error = NULL;
 
-    // the bytes as they are once decoded: gzip cannot grow past the limit
+    // Apply the limit after decompression.
     if (len > t->request->max_response_bytes - t->response->body->size)
         return http_transfer_fail (t, "limit",
                                    g_strdup ("the body of the response is larger than "
@@ -235,8 +211,6 @@ http_request_has_header (const http_request_t *request, const char *name)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* --------------------------------------------------------------------------------------------- */
-
 static void
 http_transfer_add_header (const http_curl_t *curl, http_transfer_t *t, const char *line)
 {
@@ -248,7 +222,6 @@ http_transfer_add_header (const http_curl_t *curl, http_transfer_t *t, const cha
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The easy handle of a request; FALSE when libcurl has none */
 static gboolean
 http_transfer_setup (const http_curl_t *curl, http_transfer_t *t)
 {
@@ -266,19 +239,16 @@ http_transfer_setup (const http_curl_t *curl, http_transfer_t *t)
                             HTTP_CURLPROTO_HTTP | HTTP_CURLPROTO_HTTPS);
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_REDIR_PROTOCOLS,
                             HTTP_CURLPROTO_HTTP | HTTP_CURLPROTO_HTTPS);
-    // the redirects are the plugin's to follow, by its rules
+    // Apply the client's redirect policy to each hop.
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_FOLLOWLOCATION, 0L);
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_NOSIGNAL, 1L);
-    // a cancel, or the end, while the thread of libcurl looks a name up: it is left to end by
-    // itself, not waited for (libcurl 7.87 and later; an older one waits)
+    // Avoid waiting for resolver threads on cancellation (libcurl 7.87+).
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_QUICK_EXIT, 1L);
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_SSL_VERIFYPEER, 1L);
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_SSL_VERIFYHOST, 2L);
-    // no proxy, not even of the environment, until one is set up in the open
+    // Ignore proxy environment variables.
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_PROXY, "");
-    // every encoding libcurl knows, the body decoded
     curl->curl_easy_setopt (easy, HTTP_CURLOPT_ACCEPT_ENCODING, "");
-    // the time left of the whole request, whatever hop this is
     {
         const long left = (long) MAX (1, (t->deadline - g_get_monotonic_time ()) / 1000);
 
@@ -288,7 +258,6 @@ http_transfer_setup (const http_curl_t *curl, http_transfer_t *t)
     }
     if (request->http_version != HTTP_CURL_HTTP_VERSION_NONE)
         curl->curl_easy_setopt (easy, HTTP_CURLOPT_HTTP_VERSION, request->http_version);
-    // the cookies of the session, each with its site: libcurl sends them only there
     if (request->jar != NULL)
     {
         curl->curl_easy_setopt (easy, HTTP_CURLOPT_SHARE, request->jar->share);
@@ -338,8 +307,7 @@ http_transfer_setup (const http_curl_t *curl, http_transfer_t *t)
         http_transfer_add_header (curl, t, line);
         g_free (line);
     }
-    // no headers of libcurl's own the user did not ask for: a type of form for a body, a wait for
-    // 100 Continue before a large one
+    // Suppress libcurl's default Content-Type and Expect headers.
     if (request->body != NULL && !http_request_has_header (request, "Content-Type"))
         http_transfer_add_header (curl, t, "Content-Type:");
     if (!http_request_has_header (request, "Expect"))
@@ -387,7 +355,6 @@ http_error_kind (CURLcode code)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Put a transfer that has ended in the queue of the editor, and free the rest of it */
 static void
 http_transfer_end (http_worker_t *worker, http_transfer_t *t, http_state_t state, CURLcode code)
 {
@@ -461,7 +428,7 @@ http_transfer_end (http_worker_t *worker, http_transfer_t *t, http_state_t state
         const char byte = 1;
         ssize_t written;
 
-        // a full pipe has a byte already: the editor reads the queue all the same
+        // A full pipe already guarantees a wakeup.
         do
             written = write (worker->fds[1], &byte, 1);
         while (written < 0 && errno == EINTR);
@@ -498,7 +465,6 @@ http_worker_begin (http_worker_t *worker, guint64 id, http_request_t *request)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Take the commands of the editor; FALSE when the thread has to end */
 static gboolean
 http_worker_commands (http_worker_t *worker)
 {
@@ -524,7 +490,7 @@ http_worker_commands (http_worker_t *worker)
             http_transfer_t *t =
                 (http_transfer_t *) g_hash_table_lookup (worker->transfers, &command->id);
 
-            // one that has ended is in the queue of the editor already: the cancel loses
+            // A queued completion wins over cancellation.
             if (t != NULL)
                 http_transfer_end (worker, t, HTTP_STATE_CANCELLED, HTTP_CURLE_OK);
         }
@@ -535,8 +501,6 @@ http_worker_commands (http_worker_t *worker)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The request of the next hop: its method and URL, and without its body when the method has
-   changed */
 static void
 http_transfer_next_request (http_request_t *request, const char *method, const char *url,
                             gboolean keep_body)
@@ -569,8 +533,7 @@ http_transfer_next_request (http_request_t *request, const char *method, const c
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* A response that has come: the next hop when it is a redirect the rules follow, TRUE then; an
-   error when they do not, TRUE too; FALSE for a response to keep */
+/* Returns TRUE if the transfer continues at another URL. */
 static gboolean
 http_transfer_redirect (http_worker_t *worker, http_transfer_t *t)
 {
@@ -616,7 +579,6 @@ http_transfer_redirect (http_worker_t *worker, http_transfer_t *t)
         return TRUE;
     }
 
-    // the hop that was, in the trace; then the next one from nothing
     hop = g_new (http_hop_t, 1);
     hop->method = g_strdup (request->method);
     hop->url = http_redirect_trace_url (curl, request->url);
@@ -661,7 +623,7 @@ http_worker_finished (http_worker_t *worker)
 
         if (msg->msg != HTTP_CURLMSG_DONE)
             continue;
-        // msg is gone once the handle is removed: what it holds is taken first
+        // Removing the handle invalidates the curl message.
         {
             CURL *easy = msg->easy_handle;
             const CURLcode code = msg->data.result;
@@ -689,9 +651,7 @@ http_worker_thread (gpointer data)
     gpointer value;
     CURLM *multi;
 
-    // a write to a socket the peer has closed: EPIPE, not the end of the editor.  The signal stays
-    // pending in this thread, blocked, and goes with it; the process keeps its own disposition,
-    // which the debugger changes for a while.
+    // Block SIGPIPE locally so a closed socket cannot terminate the client.
     sigemptyset (&pipe_signal);
     sigaddset (&pipe_signal, SIGPIPE);
     pthread_sigmask (SIG_BLOCK, &pipe_signal, NULL);
@@ -705,7 +665,6 @@ http_worker_thread (gpointer data)
         (void) curl->curl_multi_poll (worker->multi, NULL, 0, HTTP_WORKER_POLL_MS, NULL);
     }
 
-    // the end: what runs is cancelled, for nobody to read
     g_hash_table_iter_init (&iter, worker->transfers);
     while (g_hash_table_iter_next (&iter, NULL, &value))
     {
@@ -722,10 +681,7 @@ http_worker_thread (gpointer data)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/* The editor */
-/* --------------------------------------------------------------------------------------------- */
 
-/* The byte of the thread: the requests that have ended */
 static int
 http_worker_woken (int fd, void *data)
 {
@@ -733,7 +689,7 @@ http_worker_woken (int fd, void *data)
     char bytes[64];
     GPtrArray *done;
 
-    // the byte first, then the queue: a request that ends after it writes a byte again
+    // Drain the pipe before the queue so new completions can wake the UI again.
     while (read (fd, bytes, sizeof (bytes)) > 0)
         ;
     g_mutex_lock (&worker->lock);
@@ -751,8 +707,6 @@ http_worker_woken (int fd, void *data)
     return 0;
 }
 
-/* --------------------------------------------------------------------------------------------- */
-/*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
 
 http_worker_t *
@@ -821,7 +775,6 @@ http_worker_free (http_worker_t *worker)
     worker->stop = TRUE;
     http_worker_wake (worker);
     g_mutex_unlock (&worker->lock);
-    // a lookup of a name is not waited for: QUICK_EXIT, with libcurl 7.87 and later
     g_thread_join (worker->thread);
 
     delete_select_channel (worker->fds[0]);

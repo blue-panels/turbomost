@@ -1,0 +1,283 @@
+/* turbomost: emoji picker. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include <string.h>
+
+#include "lib/global.h"
+#include "lib/strutil.h"
+#include "lib/tty/key.h"
+#include "lib/tty/tty.h"
+#include "lib/widget.h"
+
+#include "emoji-picker.h"
+
+enum
+{
+    EMOJI_CELL_WIDTH = 4,
+    EMOJI_FIRST_ROW = 3,
+    EMOJI_DIALOG_WIDTH = 36,
+    EMOJI_DIALOG_LINES = 10,
+};
+
+static const struct
+{
+    const char *symbol;
+    const char *name;
+} emojis[] = {
+    { "🙂", "smile" }, { "😂", "laugh" }, { "😀", "grinning" }, { "😁", "grin" },
+    { "😆", "squinting laugh" }, { "😅", "sweat smile" }, { "🤣", "rolling laugh" }, { "🙃", "upside down" },
+    { "😉", "wink" }, { "😊", "blush" }, { "😇", "halo" }, { "😚", "love" },
+    { "😍", "heart eyes" }, { "🤩", "star struck" }, { "😘", "kiss" }, { "😋", "yum" },
+    { "😛", "tongue" }, { "😜", "wink tongue" }, { "🤪", "zany" }, { "🤔", "thinking" },
+    { "🤫", "quiet" }, { "😐", "neutral" }, { "🙄", "eye roll" }, { "😬", "grimace" },
+    { "😔", "sad" }, { "😢", "cry" }, { "😭", "sob" }, { "😮", "surprise" },
+    { "😴", "sleep" }, { "😎", "cool" }, { "🤯", "mind blown" }, { "🎈", "balloon" },
+    { "💗", "heart" }, { "👍", "thumbs up" }, { "👎", "thumbs down" }, { "👏", "clap" },
+    { "🙏", "thanks" }, { "🎉", "party" }, { "🔥", "fire" }, { "✅", "check" },
+    { "👀", "eyes" }, { "🚀", "rocket" }, { "💡", "idea" }, { "✨", "sparkles" },
+    { "💯", "hundred" }, { "💖", "sparkling heart" }, { "😌", "relief" }, { "🤝", "handshake" },
+};
+
+typedef struct
+{
+    WInput *search;
+    WButton *buttons[G_N_ELEMENTS (emojis)];
+    int matches[G_N_ELEMENTS (emojis)];
+    int count, selected, top;
+    char *query;
+} emoji_picker_t;
+
+static int
+emoji_columns (const Widget *w)
+{
+    return MAX (1, (w->rect.cols - 4) / EMOJI_CELL_WIDTH);
+}
+
+static int
+emoji_rows (const Widget *w)
+{
+    return MAX (1, w->rect.lines - EMOJI_FIRST_ROW - 1);
+}
+
+static void
+emoji_layout (Widget *w)
+{
+    emoji_picker_t *picker = DIALOG (w)->data.p;
+    const int columns = emoji_columns (w);
+    const int cells = emoji_rows (w) * columns;
+    const int x = w->rect.x;
+    const int y = w->rect.y;
+
+    widget_set_size (WIDGET (picker->search), y + 1, x + 2, 1, w->rect.cols - 4);
+
+    for (guint i = 0; i < G_N_ELEMENTS (emojis); i++)
+        widget_set_visibility (WIDGET (picker->buttons[i]), FALSE);
+    for (int i = picker->top; i < MIN (picker->top + cells, picker->count); i++)
+    {
+        Widget *button = WIDGET (picker->buttons[picker->matches[i]]);
+        const int slot = i - picker->top;
+
+        widget_set_size (button, y + EMOJI_FIRST_ROW + slot / columns,
+                         x + 2 + (slot % columns) * EMOJI_CELL_WIDTH, 1, EMOJI_CELL_WIDTH);
+        widget_set_visibility (button, TRUE);
+    }
+}
+
+static void
+emoji_hint (Widget *w)
+{
+    emoji_picker_t *picker = DIALOG (w)->data.p;
+    const char *text = picker->count == 0 ? _("No matching emoji")
+        : _(emojis[picker->matches[picker->selected]].name);
+
+    frame_set_footer (FRAME (DIALOG (w)->bg), text);
+    widget_draw (w);
+}
+
+static void
+emoji_select (Widget *w, int index)
+{
+    emoji_picker_t *picker = DIALOG (w)->data.p;
+
+    if (picker->count > 0)
+    {
+        const int columns = emoji_columns (w);
+        const int cells = emoji_rows (w) * columns;
+
+        picker->selected = CLAMP (index, 0, picker->count - 1);
+        if (picker->selected < picker->top || picker->selected >= picker->top + cells)
+        {
+            const int row = picker->selected / columns;
+
+            picker->top = (picker->selected < picker->top ? row : row - emoji_rows (w) + 1) * columns;
+            widget_select (WIDGET (picker->search));
+            emoji_layout (w);
+        }
+        widget_select (WIDGET (picker->buttons[picker->matches[picker->selected]]));
+        emoji_hint (w);
+    }
+}
+
+static void
+emoji_filter (Widget *w)
+{
+    emoji_picker_t *picker = DIALOG (w)->data.p;
+    g_autofree char *query = g_utf8_casefold (input_get_text (picker->search), -1);
+
+    if (g_strcmp0 (query, picker->query) == 0)
+        return;
+
+    g_free (picker->query);
+    picker->query = g_steal_pointer (&query);
+    picker->count = picker->selected = picker->top = 0;
+    for (guint i = 0; i < G_N_ELEMENTS (emojis); i++)
+    {
+        g_autofree char *name = g_utf8_casefold (_(emojis[i].name), -1);
+
+        if (strstr (name, picker->query) != NULL || strstr (emojis[i].name, picker->query) != NULL)
+            picker->matches[picker->count++] = (int) i;
+    }
+    widget_select (WIDGET (picker->search));
+    emoji_layout (w);
+    emoji_hint (w);
+}
+
+static cb_ret_t
+emoji_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
+{
+    emoji_picker_t *picker = DIALOG (w)->data.p;
+
+    switch (msg)
+    {
+    case MSG_KEY:
+        switch (parm)
+        {
+        case KEY_F (1):
+            message (0, _("Emoji help"), "%s",
+                     _("Type a name to filter the grid. Down moves from search to the grid.\n"
+                       "Use the arrow keys to select an emoji. Enter or a click inserts it.\n"
+                       "Esc or a click outside closes the picker."));
+            return MSG_HANDLED;
+        case ESC_CHAR:
+            DIALOG (w)->ret_value = B_CANCEL;
+            dlg_close (DIALOG (w));
+            return MSG_HANDLED;
+        case KEY_LEFT:
+            if (widget_get_state (WIDGET (picker->search), WST_FOCUSED))
+                return MSG_NOT_HANDLED;
+            emoji_select (w, picker->selected - 1);
+            return MSG_HANDLED;
+        case KEY_RIGHT:
+            if (widget_get_state (WIDGET (picker->search), WST_FOCUSED))
+                return MSG_NOT_HANDLED;
+            emoji_select (w, picker->selected + 1);
+            return MSG_HANDLED;
+        case KEY_UP:
+            emoji_select (w, picker->selected - emoji_columns (w));
+            return MSG_HANDLED;
+        case KEY_DOWN:
+            emoji_select (w, widget_get_state (WIDGET (picker->search), WST_FOCUSED)
+                             ? picker->selected : picker->selected + emoji_columns (w));
+            return MSG_HANDLED;
+        case '\n':
+        case KEY_ENTER:
+            if (picker->count > 0)
+            {
+                DIALOG (w)->ret_value = B_USER + picker->matches[picker->selected];
+                dlg_close (DIALOG (w));
+            }
+            return MSG_HANDLED;
+        default:
+            return MSG_NOT_HANDLED;
+        }
+
+    case MSG_RESIZE:
+    {
+        WRect place = w->rect;
+
+        if (LINES < 7 || COLS < 16)
+        {
+            DIALOG (w)->ret_value = B_CANCEL;
+            dlg_close (DIALOG (w));
+            return MSG_HANDLED;
+        }
+        place.lines = MIN (EMOJI_DIALOG_LINES, LINES);
+        place.cols = MIN (EMOJI_DIALOG_WIDTH, COLS);
+        place.x = CLAMP (place.x, 0, COLS - place.cols);
+        place.y = CLAMP (place.y, 0, LINES - place.lines);
+        dlg_default_callback (w, sender, msg, parm, &place);
+        picker->top = (picker->selected / emoji_columns (w)) * emoji_columns (w);
+        widget_select (WIDGET (picker->search));
+        emoji_layout (w);
+        return MSG_HANDLED;
+    }
+
+    case MSG_POST_KEY:
+        emoji_filter (w);
+        return MSG_HANDLED;
+
+    case MSG_CHANGED_FOCUS:
+        if (sender != NULL && sender != WIDGET (picker->search) && widget_get_state (sender, WST_FOCUSED))
+            for (int i = picker->top; i < picker->count; i++)
+                if (sender == WIDGET (picker->buttons[picker->matches[i]]))
+                {
+                    picker->selected = i;
+                    emoji_hint (w);
+                    break;
+                }
+        return MSG_HANDLED;
+
+    default:
+        return dlg_default_callback (w, sender, msg, parm, data);
+    }
+}
+
+static void
+emoji_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0
+        && (event->x < 0 || event->x >= w->rect.cols || event->y < 0 || event->y >= w->rect.lines))
+    {
+        DIALOG (w)->ret_value = B_CANCEL;
+        dlg_close (DIALOG (w));
+        return;
+    }
+
+    event->result.abort = TRUE;
+}
+
+const char *
+emoji_picker_run (const WRect *composer)
+{
+    const int lines = MIN (EMOJI_DIALOG_LINES, LINES);
+    const int cols = MIN (EMOJI_DIALOG_WIDTH, COLS);
+    emoji_picker_t picker = { 0 };
+    WDialog *dialog;
+    int result;
+
+    if (lines < 7 || cols < 16)
+        return NULL;
+    dialog = dlg_create (TRUE, MAX (0, composer->y - lines), MAX (0, composer->x + composer->cols - cols),
+                         lines, cols, WPOS_KEEP_DEFAULT, TRUE, dialog_colors, emoji_callback,
+                         emoji_mouse, NULL, _("Emoji · Search"));
+    WIDGET (dialog)->mouse.forced_capture = TRUE;
+    FRAME (dialog->bg)->single = TRUE;
+    dialog->data.p = &picker;
+    picker.search = input_new (1, 2, input_colors, cols - 4, "", NULL, INPUT_COMPLETE_NONE);
+    group_add_widget (GROUP (dialog), picker.search);
+    for (guint i = 0; i < G_N_ELEMENTS (emojis); i++)
+    {
+        g_autofree char *label = g_strdup (str_fit_to_term (emojis[i].symbol, EMOJI_CELL_WIDTH, J_CENTER));
+
+        picker.buttons[i] = button_new (EMOJI_FIRST_ROW, 2, B_USER + (int) i,
+                                         FLAT_BUTTON, label, NULL);
+        group_add_widget (GROUP (dialog), picker.buttons[i]);
+    }
+    emoji_filter (WIDGET (dialog));
+    widget_select (WIDGET (picker.search));
+    result = dlg_run (dialog) - B_USER;
+    widget_destroy (WIDGET (dialog));
+    g_free (picker.query);
+    return result >= 0 && (guint) result < G_N_ELEMENTS (emojis) ? emojis[result].symbol : NULL;
+}

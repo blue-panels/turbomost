@@ -207,7 +207,6 @@ test_membership (const char *dir, const char *token)
     gsize len;
     const char *body;
 
-    mm_session_set_notifications (session, FALSE);
     memset (events, 0, sizeof (events));
 
     // The first message of someone new brings the channel.
@@ -231,6 +230,7 @@ test_membership (const char *dir, const char *token)
     g_assert_cmpint (channel->mentions, ==, 1);
     g_assert_cmpuint (mm_session_version (session), !=, version);
     g_assert_cmpuint (events[MM_OPENED], ==, 0);
+    g_assert_cmpuint (events[MM_NOTICE], ==, 1);
 
     // Others come and go.
     ws_notify (WS_TEXT, "{\"event\":\"user_added\",\"data\":{\"user_id\":\"bob\"},"

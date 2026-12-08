@@ -10,7 +10,6 @@
 #include "mm-session.h"
 #include "net/http-worker.h"
 #include "net/ws-worker.h"
-#include "sound.h"
 
 #define NOTICE_CHARS 298  // of a message shown whole in a notification
 
@@ -114,9 +113,8 @@ struct mm_session_t
     channel_t *selected;
     gint64 retry_at;
     gboolean stopped;
-    gboolean notifications;
     notify_t notify_rule;
-    char *sound;
+    mm_notice_t notice;
     gboolean ready;
     const char *status;
     mm_event_fn notify;
@@ -790,29 +788,19 @@ mm_notice_body (const char *author, const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Tell of a post. The body is the caller's. */
 static void
-mm_desktop_notify (const mm_session_t *session, const channel_t *channel, char *body)
+mm_tell (mm_session_t *session, channel_t *channel, const char *body, const char *post_id,
+         const char *root_id)
 {
-    char command[] = "notify-send";
-    char with_sound[] = "--hint=string:sound-name:message-new-instant";
-    char silent[] = "--hint=boolean:suppress-sound:true";
-    char separator[] = "--";
-    char message[] = "New message";
-    char unknown[] = "Direct message";
     // The name of someone new is not here yet.
-    char *title = channel->peer_id != NULL && !g_hash_table_contains (session->users, channel->peer_id)
-        ? unknown : channel->name;
-    char *argv[] = { command, with_sound, separator, title, body != NULL ? body : message,
-                     NULL };
-
-    if (!session->notifications)
-        return;
-    // Not every desktop plays the sound it is asked for.
-    if (sound_play (channel->sound != NULL ? channel->sound : session->sound, NULL))
-        argv[1] = silent;
-    (void) g_spawn_async (NULL, argv, NULL,
-                          G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
-                          | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+    session->notice.title = channel->peer_id != NULL
+        && !g_hash_table_contains (session->users, channel->peer_id) ? "Direct message" : channel->name;
+    session->notice.body = body != NULL ? body : "New message";
+    session->notice.post_id = post_id;
+    session->notice.root_id = root_id;
+    session->notify (MM_NOTICE, channel, session->notify_data);
+    session->notice = (mm_notice_t) { 0 };
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1228,12 +1216,14 @@ mm_ws_message (mm_session_t *session, const char *payload)
     const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
     g_autofree char *text = g_strdup (post->text);
     g_autofree char *notice = mm_post_notice (session, channel, post);
+    g_autofree char *post_id = g_strdup (post->id);
+    g_autofree char *root_id = g_strdup (post->root_id);
     const gboolean added = mm_merge_post (session, channel, post, NULL) && strcmp (event, "posted") == 0;
 
     // Notes to oneself from another device. Those from here are in the list already.
     if (added && !incoming && session->selected != channel && channel->notify == NOTIFY_ALL
         && g_strcmp0 (channel->peer_id, session->me) == 0)
-        mm_desktop_notify (session, channel, notice);
+        mm_tell (session, channel, notice, post_id, root_id);
     if (added && incoming)
     {
         channel->total_posts++;
@@ -1253,7 +1243,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
                 view->mentions += mentioned ? 1 : 0;
             }
             if (mm_session_notifies (session, channel, text, mentioned))
-                mm_desktop_notify (session, channel, notice);
+                mm_tell (session, channel, notice, post_id, root_id);
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         }
     }
@@ -1598,7 +1588,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         if (job->announce && !known
             && mm_session_notifies (session, channel, NULL, channel->mentions > 0))
-            mm_desktop_notify (session, channel, job->notice);
+            mm_tell (session, channel, job->notice, NULL, NULL);
         return TRUE;
     }
     case MM_FIND_CHANNELS:
@@ -1891,8 +1881,6 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->left = g_ptr_array_new_with_free_func (channel_free);
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
-    session->notifications = TRUE;
-    session->sound = g_strdup ("");
     session->notify = notify;
     session->notify_data = data;
     session->status = "Connecting to Mattermost...";
@@ -1917,7 +1905,6 @@ mm_session_free (mm_session_t *session)
     g_clear_pointer (&session->file_active, mm_file_job_free);
     g_queue_clear_full (&session->file_queue, (GDestroyNotify) mm_file_job_free);
     g_free (session->downloaded);
-    g_free (session->sound);
     g_ptr_array_unref (session->channels);
     g_ptr_array_unref (session->trace);
     g_ptr_array_unref (session->found);
@@ -2158,6 +2145,14 @@ mm_session_leave (mm_session_t *session, channel_t *channel)
 
 /* --------------------------------------------------------------------------------------------- */
 
+const mm_notice_t *
+mm_session_notice (const mm_session_t *session)
+{
+    return &session->notice;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The server finds whole words: ask it for the words that begin so. */
 static char *
 mm_search_terms (const char *terms)
@@ -2254,23 +2249,6 @@ mm_session_found (const mm_session_t *session, gboolean *busy)
 {
     *busy = session->search_left != 0;
     return session->found;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-mm_session_set_notifications (mm_session_t *session, gboolean enable)
-{
-    session->notifications = enable;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-mm_session_set_sound (mm_session_t *session, const char *sound)
-{
-    g_free (session->sound);
-    session->sound = g_strdup (sound);
 }
 
 /* --------------------------------------------------------------------------------------------- */

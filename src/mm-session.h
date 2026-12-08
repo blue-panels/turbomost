@@ -19,6 +19,7 @@ typedef enum
     MM_FOUND,
     MM_FILE,
     MM_CHOICES,
+    MM_NOTICE,         // a message to notify of
     MM_OPENED,         // a channel joined, made or asked for
     MM_CHANNEL_FAILED, // one that could not be joined, made or left
     MM_POST,
@@ -29,6 +30,14 @@ typedef struct
     channel_t *channel;
     post_t *post;
 } mm_found_t;
+
+typedef struct
+{
+    const char *title;
+    const char *body;  // in the markup of the desktop
+    const char *post_id;
+    const char *root_id;
+} mm_notice_t;
 
 /* A public channel or a user found */
 typedef struct
@@ -72,11 +81,10 @@ void mm_session_leave (mm_session_t *session, channel_t *channel);
 void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */
 const GPtrArray *mm_session_found (const mm_session_t *session, gboolean *busy);
-void mm_session_set_notifications (mm_session_t *session, gboolean enable);
 /* The text of a notification: a short message whole, the beginning of a longer one */
 char *mm_notice_body (const char *author, const char *text);
-/* Of the notifications, as in sound.h */
-void mm_session_set_sound (mm_session_t *session, const char *sound);
+/* What MM_NOTICE tells of */
+const mm_notice_t *mm_session_notice (const mm_session_t *session);
 /* For the channels with no rule of their own. NOTIFY_DEFAULT is direct messages and mentions. */
 void mm_session_set_notify_rule (mm_session_t *session, notify_t rule);
 /* Whether to notify of a message. The text may be NULL if it is not known. */

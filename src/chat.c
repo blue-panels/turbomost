@@ -29,6 +29,7 @@
 #include "keymap.h"
 #include "login.h"
 #include "mm-session.h"
+#include "notifier.h"
 #include "notify-window.h"
 #include "pick-window.h"
 #include "picture-window.h"
@@ -36,6 +37,7 @@
 #include "servers.h"
 #include "skin-color.h"
 #include "skin-picker.h"
+#include "sound.h"
 
 #define LIST_COLS  24
 #define AREA_LINES 3
@@ -135,6 +137,8 @@ static struct
 static void chat_layout (void);
 static void chat_servers_changed (void);
 static void chat_open_node (mctree_node_t *node);
+static void chat_go_to_post (const char *id, const char *root_id);
+static char *chat_get_sound (void);
 static void chat_show_files (gboolean show);
 static void chat_files_update (void);
 static void chat_files_older (void);
@@ -965,6 +969,66 @@ chat_update_channels (chat_server_t *server)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* A notification was clicked: go to its conversation. The key is the IDs of the channel and, for a
+   reply, of the post and the thread. */
+static void
+chat_notice_clicked (const char *key)
+{
+    g_auto (GStrv) ids = g_strsplit (key, " ", 3);
+    g_autoptr (GPtrArray) all = g_ptr_array_new ();
+
+    notifier_raise_window ();
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+        const GPtrArray *channels = server->listed ? mm_session_channels (server->session) : NULL;
+
+        for (guint j = 0; channels != NULL && j < channels->len; j++)
+            g_ptr_array_add (all, g_ptr_array_index ((GPtrArray *) channels, j));
+    }
+    for (guint i = 0; i < all->len; i++)
+    {
+        const channel_t *channel = g_ptr_array_index (all, i);
+        mctree_node_t *node;
+
+        if (strcmp (channel->id, ids[0]) != 0
+            || (node = chat_tree_find (chat.tree->root, channel)) == NULL)
+            continue;
+        chat_open_node (node);
+        if (ids[1] != NULL && ids[2] != NULL)
+            chat_go_to_post (ids[1], ids[2]);
+        else
+        {
+            // The log, the files and a thread would hide the messages.
+            chat_show_files (FALSE);
+            if (chat.showing_log)
+                chat_toggle_log ();
+            if (chat.thread_id != NULL)
+                chat_set_thread (NULL);
+            widget_select (WIDGET (chat.area));
+        }
+        break;
+    }
+    do_refresh ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_notice (const channel_t *channel, const mm_notice_t *notice)
+{
+    g_autofree char *common = chat_get_sound ();
+    g_autofree char *key = notice->post_id != NULL && notice->root_id != NULL
+        ? g_strdup_printf ("%s %s %s", channel->id, notice->post_id, notice->root_id)
+        : g_strdup (channel->id);
+    // Not every desktop plays the sound it is asked for.
+    const gboolean played = sound_play (channel->sound != NULL ? channel->sound : common, NULL);
+
+    notifier_show (key, notice->title, notice->body, played, chat_notice_clicked);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_session_event (mm_event_t event, channel_t *channel, void *data)
 {
@@ -1057,6 +1121,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat.notice = _ ("The server did not allow it, or there is no connection.");
         widget_idle (WIDGET (chat.dlg), TRUE);
     }
+    if (event == MM_NOTICE)
+        chat_notice (channel, mm_session_notice (server->session));
     if (event == MM_CHOICES)
         pick_window_update ();
     if (event == MM_FOUND)
@@ -2679,9 +2745,6 @@ chat_server_connect (chat_server_t *server)
         chat.connection_error = "Unable to start Mattermost HTTP transport.";
     else
     {
-        g_autofree char *sound = chat_get_sound ();
-
-        mm_session_set_sound (server->session, sound);
         mm_session_set_notify_rule (server->session,
                                     chat_common_rule ());
     }
@@ -3028,13 +3091,6 @@ chat_set_sound (const char *sound)
         mc_config_set_string (mc_global.main_config, CONFIG_APP_SECTION, "sound", sound);
     else
         (void) mc_config_del_key (mc_global.main_config, CONFIG_APP_SECTION, "sound");
-    for (guint i = 0; i < chat.servers->len; i++)
-    {
-        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
-
-        if (server->session != NULL)
-            mm_session_set_sound (server->session, sound);
-    }
     chat_save_config ();
 }
 
@@ -3656,6 +3712,7 @@ chat_run (void)
         delete_select_channel (chat.channel_timer);
         close (chat.channel_timer);
     }
+    notifier_done ();
     chat.session = NULL;
     g_ptr_array_unref (chat.servers);
     group_remove_widget (chat.list->bar);  // the list destroys it

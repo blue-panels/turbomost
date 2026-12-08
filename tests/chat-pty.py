@@ -816,6 +816,18 @@ def exercise_menu(executable, skins):
             chat.send("\x1b")
             shown("ALL THE OTHERS", False)
 
+            # A channel is pinned to the top and goes back to its place.
+            tree = lambda: [row[1:23].strip() for row in chat.screen.display[2:9]]
+            before_pin = tree()
+            chat.send("\x1bp")
+            chat.until(lambda: "Pinned" in tree()[0] and "# general" in tree()[1]
+                       and sum("# general" in row for row in tree()) == 1, "The channel was not pinned")
+            assert "pinned=# general" in (data / "ini").read_text(encoding="utf-8")
+            chat.header("# general")
+            chat.send("\x1bp")
+            chat.until(lambda: tree() == before_pin, "The channel was not unpinned")
+            assert "pinned" not in (data / "ini").read_text(encoding="utf-8")
+
             # Typing in the tree finds a channel, and opens none until Enter.
             chat.send("\tdev")
             shown("/dev")

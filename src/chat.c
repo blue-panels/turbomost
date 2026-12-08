@@ -610,8 +610,73 @@ chat_only_team (const GPtrArray *channels)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* What a channel is known by in the settings */
+static const char *
+chat_channel_key (const channel_t *channel)
+{
+    return channel->id != NULL ? channel->id : channel->name;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The keys of the channels pinned, in their order */
+static char **
+chat_pinned (void)
+{
+    char **keys = mc_config_has_param (mc_global.main_config, CONFIG_APP_SECTION, "pinned")
+        ? mc_config_get_string_list (mc_global.main_config, CONFIG_APP_SECTION, "pinned", NULL) : NULL;
+
+    return keys != NULL ? keys : g_new0 (char *, 1);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The channels of all servers that are in the tree */
+static GPtrArray *
+chat_all_channels (void)
+{
+    GPtrArray *all = g_ptr_array_new ();
+
+    for (guint i = 0; i < MAX (1, chat.servers->len); i++)
+    {
+        const chat_server_t *server =
+            chat.servers->len != 0 ? g_ptr_array_index (chat.servers, i) : NULL;
+        const GPtrArray *channels = server == NULL ? chat.channels
+            : server->listed ? mm_session_channels (server->session) : NULL;
+
+        for (guint j = 0; channels != NULL && j < channels->len; j++)
+            g_ptr_array_add (all, g_ptr_array_index ((GPtrArray *) channels, j));
+    }
+    return all;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Those pinned are above all and not in their places. */
 static void
-chat_tree_add (mctree_node_t *root, const GPtrArray *channels)
+chat_tree_add_pinned (char **pinned)
+{
+    g_autoptr (GPtrArray) all = chat_all_channels ();
+
+    for (char **key = pinned; *key != NULL; key++)
+        for (guint i = 0; i < all->len; i++)
+        {
+            channel_t *channel = g_ptr_array_index (all, i);
+            mctree_node_t *node;
+
+            if (strcmp (chat_channel_key (channel), *key) != 0)
+                continue;
+            node = mctree_model_add_node (chat.tree, chat_tree_branch (chat.tree->root, "Pinned", NULL),
+                                          MCTREE_NODE_SCALAR, *key, NULL);
+            mctree_node_set_data (node, channel, NULL);
+            break;
+        }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_add (mctree_node_t *root, const GPtrArray *channels, char **pinned)
 {
     const char *team = chat_only_team (channels);
 
@@ -622,6 +687,8 @@ chat_tree_add (mctree_node_t *root, const GPtrArray *channels)
         const char *category;
         mctree_node_t *node;
 
+        if (g_strv_contains ((const char *const *) pinned, chat_channel_key (c)))
+            continue;
         if (c->type == 'D' || c->type == 'G' || (c->id == NULL && c->name[0] == '@'))
             category = "Direct Messages";
         else if (c->type == 'P')
@@ -633,7 +700,7 @@ chat_tree_add (mctree_node_t *root, const GPtrArray *channels)
             parent = chat_tree_branch (parent, c->team_id, c->team);
         parent = chat_tree_branch (parent, category, NULL);
         node = mctree_model_add_node (chat.tree, parent, MCTREE_NODE_SCALAR,
-                                      c->id != NULL ? c->id : c->name, NULL);
+                                      chat_channel_key (c), NULL);
         mctree_node_set_data (node, c, NULL);
     }
 }
@@ -675,15 +742,17 @@ chat_tree_build (void)
     // On a channel the cursor goes where the channel is.
     g_autofree char *path =
         current != NULL && current->data == NULL ? mctree_node_path (current) : NULL;
+    g_auto (GStrv) pinned = chat_pinned ();
     mctree_node_t *selected = NULL;
 
     chat.tree = mctree_model_new (MCTREE_DEFAULT_SCALAR_PREVIEW_LIMIT);
     mctree_node_expand (chat.tree,
                         mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
 
+    chat_tree_add_pinned (pinned);
     chat.team = NULL;
     if (chat.servers->len == 0)
-        chat_tree_add (chat.tree->root, chat.channels);
+        chat_tree_add (chat.tree->root, chat.channels, pinned);
     for (guint i = 0; i < chat.servers->len; i++)
     {
         const chat_server_t *server = g_ptr_array_index (chat.servers, i);
@@ -695,7 +764,7 @@ chat_tree_build (void)
         else if (channels != NULL)
             chat.team = chat_only_team (channels);
         if (channels != NULL)
-            chat_tree_add (root, channels);
+            chat_tree_add (root, channels, pinned);
     }
 
     if (before != NULL)
@@ -2438,6 +2507,7 @@ chat_help (void)
         { CK_ChatPaste, N_ ("Paste a picture, files or text") },
         { CK_ChatAttach, N_ ("Attach a file") },
         { CK_ChatFiles, N_ ("Show the files of the channel") },
+        { CK_ChatPin, N_ ("Pin the channel to the top, or unpin it") },
         { CK_ChatEmoji, N_ ("Insert an emoji") },
         { CK_ChatPreview, N_ ("Preview Markdown") },
         { CK_Search, N_ ("Search this channel") },
@@ -3164,6 +3234,37 @@ chat_set_own_sound (const notify_entry_t *entry)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_pin (void)
+{
+    g_auto (GStrv) pinned = chat_pinned ();
+    g_autoptr (GPtrArray) keys = g_ptr_array_new ();
+    const char *key;
+    gboolean was = FALSE;
+
+    if (chat.channel == NULL)
+        return;
+    key = chat_channel_key (chat.channel);
+    for (char **each = pinned; *each != NULL; each++)
+        if (strcmp (*each, key) == 0)
+            was = TRUE;
+        else
+            g_ptr_array_add (keys, *each);
+    if (!was)
+        g_ptr_array_add (keys, (char *) key);
+
+    if (keys->len != 0)
+        mc_config_set_string_list (mc_global.main_config, CONFIG_APP_SECTION, "pinned",
+                                   (const char *const *) keys->pdata, keys->len);
+    else
+        (void) mc_config_del_key (mc_global.main_config, CONFIG_APP_SECTION, "pinned");
+    chat_save_config ();
+    chat_tree_build ();
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_notify_rules (void)
 {
     static const notify_actions_t actions = {
@@ -3307,6 +3408,10 @@ chat_execute (long command)
 
     case CK_ChatLeave:
         chat_leave ();
+        return MSG_HANDLED;
+
+    case CK_ChatPin:
+        chat_pin ();
         return MSG_HANDLED;
 
     case CK_ChatNotifications:

@@ -39,6 +39,7 @@ static const item_t message_items[] = {
 static const item_t channel_items[] = {
     { N_ ("&Find by name"), CK_Find },
     { N_ ("Next &unread"), CK_ChatNextUnread },
+    { N_ ("&Pin or unpin"), CK_ChatPin },
     { NULL, CK_IgnoreKey },
     { N_ ("&Join channel..."), CK_ChatJoin },
     { N_ ("&Direct message..."), CK_ChatDirect },

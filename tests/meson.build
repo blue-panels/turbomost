@@ -15,6 +15,9 @@ if python.found()
   test('chat-pty-menu', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--menu'],
   )
+  test('chat-pty-files', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
+  )
   test('chat-pty-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login'],
   )

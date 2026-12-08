@@ -147,6 +147,31 @@ mm_api_request_new (const char *host, const char *token_file, const char *method
 /* --------------------------------------------------------------------------------------------- */
 
 http_request_t *
+mm_api_file_request (const char *host, const char *token_file, const char *path, GBytes *data,
+                     GError **error)
+{
+    http_request_t *request = mm_api_request_new (host, token_file, data != NULL ? "POST" : "GET",
+                                                  path, NULL, error);
+
+    if (request == NULL)
+        return NULL;
+    request->timeout_ms = HTTP_TIMEOUT_MAX_MS;
+    request->max_response_bytes = HTTP_RESPONSE_MAX_BYTES;
+    if (data != NULL)
+    {
+        http_header_t *header = g_new (http_header_t, 1);
+
+        header->name = g_strdup ("Content-Type");
+        header->value = g_strdup ("application/octet-stream");
+        g_ptr_array_add (request->headers, header);
+        request->body = g_bytes_ref (data);
+    }
+    return request;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+http_request_t *
 mm_api_oauth_request (const char *host, const char *form, GError **error)
 {
     g_autofree char *url = NULL;

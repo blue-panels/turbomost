@@ -14,6 +14,14 @@ typedef enum
 
 typedef struct
 {
+    char *id;      // NULL until it is on the server
+    char *name;
+    gint64 size;
+    GBytes *data;  // of a file to be sent
+} post_file_t;
+
+typedef struct
+{
     char *id;
     char *user_id;
     char *channel_id;
@@ -26,8 +34,12 @@ typedef struct
     gint64 time_ms;
     char *author;
     char *text;
+    GPtrArray *files;  // post_file_t, NULL for none
     post_delivery_t delivery;
 } post_t;
+
+post_file_t *post_file_new (const char *id, const char *name, gint64 size);
+void post_file_free (gpointer file);
 
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);

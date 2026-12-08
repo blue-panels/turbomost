@@ -19,6 +19,9 @@ enum
     CK_ChatLog,
     CK_ChatNotifications,
     CK_ChatSearchAll,
+    CK_ChatAttach,
+    CK_ChatPaste,
+    CK_ChatOpenFile,
 };
 
 extern const global_keymap_t *chat_map;

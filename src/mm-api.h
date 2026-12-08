@@ -13,6 +13,9 @@ char *mm_api_read_token (const char *token_file, GError **error);
 http_request_t *mm_api_request_new (const char *host, const char *token_file, const char *method,
                                     const char *path, const char *json, GError **error);
 
+/* Send a file, or with no data get one. It may take minutes. */
+http_request_t *mm_api_file_request (const char *host, const char *token_file, const char *path,
+                                     GBytes *data, GError **error);
 http_request_t *mm_api_oauth_request (const char *host, const char *form, GError **error);
 http_request_t *mm_api_desktop_request (const char *host, const char *json, GError **error);
 http_request_t *mm_api_password_request (const char *host, const char *json, GError **error);

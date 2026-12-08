@@ -919,6 +919,88 @@ def exercise_menu(executable, skins):
             chat.close()
 
 
+def exercise_files(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        # The clipboard is a directory with a file for each target.
+        clip = Path(home) / "clip"
+        clip.mkdir()
+        xclip = Path(home) / "bin" / "xclip"
+        xclip.parent.mkdir()
+        xclip.write_text('#!/bin/sh\n'
+                         'if [ "$5" = TARGETS ]; then ls "$HOME/clip" | tr + /\n'
+                         'else exec cat "$HOME/clip/$(echo "$5" | tr / +)"; fi\n', encoding="utf-8")
+        xclip.chmod(0o700)
+        chat = Chat(executable, skins, 80, 24, home)
+        screen = lambda: "\n".join(chat.screen.display)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in screen()) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def clipboard(targets):
+            for old in clip.iterdir():
+                old.unlink()
+            for target, data in targets.items():
+                (clip / target).write_bytes(data)
+
+        try:
+            chat.header("# general")
+            # A picture becomes a file, for this channel only.
+            clipboard({"image+png": b"\x89PNG\r\n\x1a\n" + bytes(2000)})
+            chat.send("look\x16")
+            shown("screenshot-")
+            chat.expect("input", "look")
+            chat.click(4, 5)
+            chat.header("# dev")
+            shown("screenshot-", False)
+            chat.click(4, 4)
+            chat.header("# general")
+            shown("screenshot-")
+            chat.click(30, 21)
+            chat.send("\x1b")
+            shown("screenshot-", False)
+            chat.expect("input", "look")
+            chat.send("\x16")
+            shown("screenshot-")
+            chat.send("\r")
+            chat.expect("feed", "look", "screenshot-", ".png (2.0")
+            shown("Esc: remove", False)
+
+            # A file copied in a file manager, with no text
+            document = Path(home) / "a document.pdf"
+            document.write_bytes(b"%PDF-1.4\n" + bytes(100))
+            clipboard({"text+uri-list": document.as_uri().encode() + b"\r\n", "text+plain": b"path"})
+            chat.send("\x16")
+            shown("a document.pdf  Esc: remove")
+            chat.send("\r")
+            chat.expect("feed", "a document.pdf (109")
+
+            # Cells of a spreadsheet are text and a picture.
+            clipboard({"image+png": b"\x89PNG", "UTF8_STRING": "ячейка".encode()})
+            chat.send("\x16")
+            chat.expect("input", "ячейка")
+            clipboard({"text+uri-list": b"file:///nonexistent\r\n"})
+            chat.send("\x16")
+            shown("nonexistent is not a file")
+            chat.send("\r")
+            shown("nonexistent is not a file", False)
+
+            chat.send("\x1ba")
+            shown("Attach file")
+            chat.send("\x1b")
+            shown("Attach file", False)
+
+            row = next(y for y, line in enumerate(chat.screen.display) if "a document.pdf" in line)
+            assert chat.screen.buffer[row][chat.cell_column(row, "document")].underscore
+            chat.click(chat.cell_column(row, "document") + 1, row + 1)
+            shown("There are no files in the demo")
+            chat.send("\r")
+            shown("There are no files in the demo", False)
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_private_token(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -987,6 +1069,8 @@ if __name__ == "__main__":
         exercise_private_token(program, sys.argv[2])
     elif sys.argv[3] == "--custom":
         exercise_custom(program, sys.argv[2])
+    elif sys.argv[3] == "--files":
+        exercise_files(program, sys.argv[2])
     elif sys.argv[3] == "--menu":
         exercise_menu(program, sys.argv[2])
     elif sys.argv[3] == "--login":

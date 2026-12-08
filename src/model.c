@@ -6,6 +6,32 @@
 
 /* --------------------------------------------------------------------------------------------- */
 
+post_file_t *
+post_file_new (const char *id, const char *name, gint64 size)
+{
+    post_file_t *file = g_new0 (post_file_t, 1);
+
+    file->id = g_strdup (id);
+    file->name = g_strdup (name);
+    file->size = size;
+    return file;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+post_file_free (gpointer data)
+{
+    post_file_t *file = data;
+
+    g_free (file->id);
+    g_free (file->name);
+    g_clear_pointer (&file->data, g_bytes_unref);
+    g_free (file);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_t *
 post_new (gint64 time_ms, const char *author, const char *text)
 {
@@ -32,6 +58,7 @@ post_free (gpointer data)
     g_free (p->root_id);
     g_free (p->author);
     g_free (p->text);
+    g_clear_pointer (&p->files, g_ptr_array_unref);
     g_free (p);
 }
 

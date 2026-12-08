@@ -20,6 +20,9 @@
 #include "keymap.h"
 #include "skin-color.h"
 
+/* No link of a message begins so: those have http and https only. */
+#define FEED_FILE_PREFIX "file-id:"
+
 typedef enum
 {
     ROW_BLANK,
@@ -76,6 +79,7 @@ struct WFeed
     int reply_hover_color;
     char *selected_char;
     char *bullet_char;
+    char *file_char;
     GString *search;
     char search_ch[MB_LEN_MAX];
     int search_len;
@@ -396,6 +400,34 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+feed_post_files (WFeed *f, const post_t *post, int width, int *text_row)
+{
+    for (guint i = 0; post->files != NULL && i < post->files->len; i++)
+    {
+        const post_file_t *file = g_ptr_array_index (post->files, i);
+        g_autofree char *name = model_label (file->name);
+        g_autofree char *size = file->size > 0 ? g_format_size ((guint64) file->size) : NULL;
+        g_autofree char *label = size != NULL ? g_strdup_printf ("%s %s (%s)", f->file_char, name, size)
+                                              : g_strdup_printf ("%s %s", f->file_char, name);
+        const gsize len = strlen (label);
+        g_autofree guint8 *styles = g_malloc (len);
+        g_autoptr (GArray) links = feed_links_new ();
+
+        memset (styles, file->id != NULL ? FEED_LINK : FEED_PLAIN, len);
+        if (file->id != NULL)
+        {
+            g_autofree char *target = g_strconcat (FEED_FILE_PREFIX, file->id, (char *) NULL);
+            feed_link_t link = { 0, len, g_ref_string_new (target) };
+
+            g_array_append_val (links, link);
+        }
+        feed_wrap_styled (f, label, styles, links, FALSE, width, post, text_row);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 feed_post_text (WFeed *f, const post_t *post, int width, int *text_row)
 {
     g_autofree char *text = feed_clean (post->text);
@@ -485,7 +517,9 @@ feed_layout (WFeed *f)
             heading->post = p;
             heading->text_row = -1;
         }
-        feed_post_text (f, p, width, &text_row);
+        if (*p->text != '\0' || p->files == NULL)
+            feed_post_text (f, p, width, &text_row);
+        feed_post_files (f, p, width, &text_row);
         if (replies != NULL && p->id != NULL)
         {
             gpointer value = g_hash_table_lookup (replies, p->id);
@@ -838,6 +872,7 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         g_free (f->selected_id);
         g_free (f->selected_char);
         g_free (f->bullet_char);
+        g_free (f->file_char);
         g_clear_pointer (&f->preview, post_free);
         g_regex_unref (f->markdown_inline);
         return MSG_HANDLED;
@@ -937,7 +972,13 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 
         const char *target = feed_link_at (f, event->x, event->y);
 
-        if (target != NULL)
+        if (target != NULL && g_str_has_prefix (target, FEED_FILE_PREFIX))
+        {
+            feed_select_post (f, row->post);
+            send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_FILE,
+                          (void *) (target + strlen (FEED_FILE_PREFIX)));
+        }
+        else if (target != NULL)
             browser_open (target);
         else if (row->post != NULL)
         {
@@ -983,6 +1024,8 @@ feed_apply_skin (WFeed *f)
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
     g_free (f->bullet_char);
     f->bullet_char = mc_skin_get ("widget-editor", "chat-bullet-char", "*");
+    g_free (f->file_char);
+    f->file_char = mc_skin_get ("widget-editor", "chat-file-char", "+");
     f->quote_char[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_VERT], f->quote_char)] = '\0';
     scrollbar_set_look (f->bar, &mc_skin_scrollbar_vert);
     feed_layout (f);

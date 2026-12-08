@@ -9,6 +9,10 @@
 
 #include "model.h"
 
+/* MSG_NOTIFY of the feed: with no parameter the data is a post to be opened, or NULL for older
+   posts to be loaded; with this one it is the ID of a file clicked. */
+#define FEED_NOTIFY_FILE 1
+
 /* The feed of a channel: posts of any height, wrapped to the width, the newest at the bottom */
 typedef struct WFeed WFeed;
 

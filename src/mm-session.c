@@ -47,6 +47,23 @@ typedef struct
     gint64 mentions;
 } mm_job_t;
 
+/* A message whose files are being sent */
+typedef struct
+{
+    channel_t *channel;
+    post_t *post;
+    GPtrArray *files;  // post_file_t
+    GPtrArray *ids;    // of those on the server
+} mm_upload_t;
+
+/* Files have a lane of their own, for a long transfer not to hold the messages. */
+typedef struct
+{
+    mm_upload_t *upload;  // NULL for a download
+    char *file_id;
+    char *path;
+} mm_file_job_t;
+
 struct mm_session_t
 {
     char *host;
@@ -59,6 +76,10 @@ struct mm_session_t
     guint ws_epoch; // Counts WebSocket connections.
     GQueue queue;
     mm_job_t *active;
+    GQueue file_queue;
+    mm_file_job_t *file_active;
+    guint64 file_serial;
+    char *downloaded;
     guint64 serial;
     GPtrArray *channels;
     GPtrArray *trace;
@@ -79,6 +100,7 @@ struct mm_session_t
 };
 
 static void mm_start_next (mm_session_t *session);
+static void mm_start_file (mm_session_t *session);
 static gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post,
                                const char *edit_base);
 
@@ -206,9 +228,42 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+mm_file_job_free (mm_file_job_t *job)
+{
+    if (job->upload != NULL)
+    {
+        g_ptr_array_unref (job->upload->files);
+        g_ptr_array_unref (job->upload->ids);
+        g_free (job->upload);
+    }
+    g_free (job->file_id);
+    g_free (job->path);
+    g_free (job);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_file_job_failed (mm_session_t *session, mm_file_job_t *job)
+{
+    if (job->upload != NULL)
+    {
+        job->upload->post->delivery = POST_FAILED;
+        session->notify (MM_POST, job->upload->channel, session->notify_data);
+    }
+    mm_file_job_free (job);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 mm_clear_queue (mm_session_t *session)
 {
+    mm_file_job_t *file;
     mm_job_t *job;
+
+    while ((file = g_queue_pop_head (&session->file_queue)) != NULL)
+        mm_file_job_failed (session, file);
 
     while ((job = g_queue_pop_head (&session->queue)) != NULL)
     {
@@ -584,6 +639,11 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         }
         if (pending || post->update_ms >= existing->update_ms)
             existing->reply_count = post->reply_count;
+        if (post->files != NULL)
+        {
+            g_clear_pointer (&existing->files, g_ptr_array_unref);
+            existing->files = g_steal_pointer (&post->files);
+        }
         existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
         if (post->deleted)
             channel_delete_post (channel, existing);
@@ -1035,6 +1095,11 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
                 job->pending->id = g_steal_pointer (&post->id);
                 g_free (job->pending->text);
                 job->pending->text = g_steal_pointer (&post->text);
+                if (post->files != NULL)
+                {
+                    g_clear_pointer (&job->pending->files, g_ptr_array_unref);
+                    job->pending->files = g_steal_pointer (&post->files);
+                }
                 job->pending->update_ms = post->update_ms;
                 job->pending->edit_ms = post->edit_ms;
                 job->pending->deleted = post->deleted;
@@ -1073,11 +1138,65 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-mm_done (GPtrArray *done, void *data)
+mm_file_done (mm_session_t *session, const http_response_t *response)
 {
-    mm_session_t *session = data;
-    const http_done_t *result = g_ptr_array_index (done, 0);
-    http_response_t *response = result->response;
+    mm_file_job_t *job = g_steal_pointer (&session->file_active);
+    mm_upload_t *upload = job->upload;
+    const gboolean complete = response->state == HTTP_STATE_COMPLETE && response->status >= 200
+        && response->status < 300;
+    gboolean ok = FALSE;
+
+    if (upload != NULL)
+    {
+        g_autoptr (JsonParser) parser = complete ? mm_json_response (response, NULL) : NULL;
+        JsonNode *root = parser != NULL ? json_parser_get_root (parser) : NULL;
+        char *id = root != NULL && JSON_NODE_HOLDS_OBJECT (root)
+            ? mm_json_uploaded_id (json_node_get_object (root)) : NULL;
+
+        ok = id != NULL;
+        if (ok)
+            g_ptr_array_add (upload->ids, id);
+        if (ok && upload->ids->len < upload->files->len)
+            g_queue_push_head (&session->file_queue, g_steal_pointer (&job));
+        else if (ok)
+        {
+            const post_t *post = upload->post;
+            mm_job_t *send = mm_queue (session, MM_SEND, g_strdup ("/posts"),
+                                       mm_json_post_body (upload->channel->id, post->text,
+                                                          post->pending_id, post->root_id,
+                                                          upload->ids), FALSE);
+
+            send->pending = upload->post;
+            send->channel = upload->channel;
+        }
+    }
+    else if (complete && http_body_save (response->body, job->path, FALSE, NULL))
+    {
+        ok = TRUE;
+        g_free (session->downloaded);
+        session->downloaded = g_strdup (job->path);
+        session->notify (MM_FILE, NULL, session->notify_data);
+    }
+
+    if (!ok)
+    {
+        if (response->status == 429)
+            session->retry_at = g_get_monotonic_time ()
+                + mm_retry_after (session, response) * G_USEC_PER_SEC;
+        mm_file_job_failed (session, g_steal_pointer (&job));
+        mm_status (session, upload != NULL ? "File upload failed." : "File download failed.");
+    }
+    if (job != NULL)
+        mm_file_job_free (job);
+    mm_start_file (session);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_request_done (mm_session_t *session, http_response_t *response)
+{
     mm_job_t *job = session->active;
     g_autofree char *summary = mm_api_response_summary (response);
     g_autoptr (GError) error = NULL;
@@ -1140,8 +1259,26 @@ mm_done (GPtrArray *done, void *data)
     session->active = NULL;
     if (job != NULL)
         mm_job_free (job);
-    g_ptr_array_free (done, TRUE);
     mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_done (GPtrArray *done, void *data)
+{
+    mm_session_t *session = data;
+
+    for (guint i = 0; i < done->len; i++)
+    {
+        const http_done_t *result = g_ptr_array_index (done, i);
+
+        if (session->file_active != NULL && result->id == session->file_serial)
+            mm_file_done (session, result->response);
+        else
+            mm_request_done (session, result->response);
+    }
+    g_ptr_array_free (done, TRUE);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1190,6 +1327,47 @@ mm_start_next (mm_session_t *session)
         mm_trace (session, job, NULL);
         http_worker_start (session->worker, ++session->serial, request);
         return;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_start_file (mm_session_t *session)
+{
+    mm_file_job_t *job;
+
+    while (session->file_active == NULL && mm_available (session)
+           && (job = g_queue_pop_head (&session->file_queue)) != NULL)
+    {
+        g_autofree char *path = NULL;
+        http_request_t *request;
+        GBytes *data = NULL;
+
+        if (job->upload != NULL)
+        {
+            const post_file_t *file = g_ptr_array_index (job->upload->files, job->upload->ids->len);
+            g_autofree char *channel = mm_url_part (job->upload->channel->id);
+            g_autofree char *name = mm_url_part (file->name);
+
+            path = g_strdup_printf ("/files?channel_id=%s&filename=%s", channel, name);
+            data = file->data;
+        }
+        else
+        {
+            g_autofree char *id = mm_url_part (job->file_id);
+
+            path = g_strdup_printf ("/files/%s", id);
+        }
+        request = mm_api_file_request (session->host, session->token_file, path, data, NULL);
+        if (request == NULL)
+        {
+            mm_file_job_failed (session, job);
+            continue;
+        }
+        session->file_active = job;
+        session->file_serial = ++session->serial;
+        http_worker_start (session->worker, session->file_serial, request);
     }
 }
 
@@ -1248,6 +1426,9 @@ mm_session_free (mm_session_t *session)
     if (session->active != NULL)
         mm_job_free (session->active);
     g_queue_clear_full (&session->queue, (GDestroyNotify) mm_job_free);
+    g_clear_pointer (&session->file_active, mm_file_job_free);
+    g_queue_clear_full (&session->file_queue, (GDestroyNotify) mm_file_job_free);
+    g_free (session->downloaded);
     g_ptr_array_unref (session->channels);
     g_ptr_array_unref (session->trace);
     g_ptr_array_unref (session->found);
@@ -1401,6 +1582,7 @@ mm_session_resume (mm_session_t *session)
         return;
 
     session->retry_at = 0;
+    mm_start_file (session);
     mm_status (session, session->ready ? "REST connected" : "Connecting to Mattermost...");
     mm_start_next (session);
 }
@@ -1529,8 +1711,42 @@ mm_session_delete (mm_session_t *session, channel_t *channel, const char *post_i
 /* --------------------------------------------------------------------------------------------- */
 
 gboolean
+mm_session_download (mm_session_t *session, const char *file_id, const char *path)
+{
+    mm_file_job_t *job;
+
+    if (!session->ready || !mm_available (session))
+        return FALSE;
+    job = g_new0 (mm_file_job_t, 1);
+    job->file_id = g_strdup (file_id);
+    job->path = g_strdup (path);
+    g_queue_push_tail (&session->file_queue, job);
+    mm_start_file (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const char *
+mm_session_downloaded (const mm_session_t *session)
+{
+    return session->downloaded;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
 mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
                  const char *root_id)
+{
+    return mm_session_send_files (session, channel, message, root_id, NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_send_files (mm_session_t *session, channel_t *channel, const char *message,
+                       const char *root_id, const GPtrArray *files)
 {
     g_autofree char *pending_id = NULL;
     post_t *post;
@@ -1547,11 +1763,37 @@ mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
     post->pending_id = g_strdup (pending_id);
     post->root_id = g_strdup (root_id);
     post->delivery = POST_PENDING;
-    job = mm_queue (session, MM_SEND, g_strdup ("/posts"),
-                    mm_json_post_body (channel->id, message, pending_id, root_id), FALSE);
-    job->pending = post;
-    job->channel = channel;
+    if (files != NULL && files->len != 0)
+    {
+        mm_file_job_t *file_job = g_new0 (mm_file_job_t, 1);
+        mm_upload_t *upload = g_new0 (mm_upload_t, 1);
+
+        upload->channel = channel;
+        upload->post = post;
+        upload->files = g_ptr_array_new_with_free_func (post_file_free);
+        upload->ids = g_ptr_array_new_with_free_func (g_free);
+        post->files = g_ptr_array_new_with_free_func (post_file_free);
+        for (guint i = 0; i < files->len; i++)
+        {
+            const post_file_t *file = g_ptr_array_index ((GPtrArray *) files, i);
+            post_file_t *copy = post_file_new (NULL, file->name, file->size);
+
+            copy->data = g_bytes_ref (file->data);
+            g_ptr_array_add (upload->files, copy);
+            g_ptr_array_add (post->files, post_file_new (NULL, file->name, file->size));
+        }
+        file_job->upload = upload;
+        g_queue_push_tail (&session->file_queue, file_job);
+    }
+    else
+    {
+        job = mm_queue (session, MM_SEND, g_strdup ("/posts"),
+                        mm_json_post_body (channel->id, message, pending_id, root_id, NULL), FALSE);
+        job->pending = post;
+        job->channel = channel;
+    }
     g_ptr_array_add (channel->posts, post);
+    mm_start_file (session);
     session->notify (MM_POST, channel, session->notify_data);
     mm_start_next (session);
     return TRUE;

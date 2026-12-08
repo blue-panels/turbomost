@@ -86,6 +86,53 @@ mm_json_integer (JsonObject *object, const char *member)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static JsonArray *
+mm_json_array (JsonObject *object, const char *member)
+{
+    JsonNode *node = json_object_get_member (object, member);
+
+    return node != NULL && JSON_NODE_HOLDS_ARRAY (node) ? json_node_get_array (node) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static GPtrArray *
+mm_json_post_files (JsonObject *object)
+{
+    JsonNode *metadata = json_object_get_member (object, "metadata");
+    JsonArray *infos = metadata != NULL && JSON_NODE_HOLDS_OBJECT (metadata)
+        ? mm_json_array (json_node_get_object (metadata), "files") : NULL;
+    JsonArray *ids = mm_json_array (object, "file_ids");
+    GPtrArray *files = g_ptr_array_new_with_free_func (post_file_free);
+
+    for (guint i = 0; infos != NULL && i < json_array_get_length (infos); i++)
+    {
+        JsonNode *node = json_array_get_element (infos, i);
+        JsonObject *info = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        const char *id = info != NULL ? mm_json_string (info, "id") : NULL;
+        const char *name = info != NULL ? mm_json_string (info, "name") : NULL;
+
+        if (id != NULL && *id != '\0')
+            g_ptr_array_add (files, post_file_new (id, name != NULL && *name != '\0' ? name : "file",
+                                                   MAX (0, mm_json_integer (info, "size"))));
+    }
+    // An event may come without the names.
+    if (files->len != 0)
+        ids = NULL;
+    for (guint i = 0; ids != NULL && i < json_array_get_length (ids); i++)
+    {
+        JsonNode *node = json_array_get_element (ids, i);
+
+        if (json_node_get_value_type (node) == G_TYPE_STRING)
+            g_ptr_array_add (files, post_file_new (json_node_get_string (node), "file", 0));
+    }
+    if (files->len == 0)
+        g_clear_pointer (&files, g_ptr_array_unref);
+    return files;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_t *
 mm_json_post (JsonObject *object)
 {
@@ -113,6 +160,7 @@ mm_json_post (JsonObject *object)
     post->edit_ms = mm_json_integer (object, "edit_at");
     post->update_ms = MAX (MAX (created, deleted), MAX (post->edit_ms, mm_json_integer (object, "update_at")));
     post->deleted = deleted > 0;
+    post->files = mm_json_post_files (object);
     return post;
 }
 
@@ -247,7 +295,7 @@ mm_json_body (JsonObject *object)
 
 char *
 mm_json_post_body (const char *channel_id, const char *message, const char *pending_id,
-                   const char *root_id)
+                   const char *root_id, const GPtrArray *file_ids)
 {
     JsonObject *object = json_object_new ();
 
@@ -255,6 +303,14 @@ mm_json_post_body (const char *channel_id, const char *message, const char *pend
     json_object_set_string_member (object, "message", message);
     json_object_set_string_member (object, "root_id", root_id != NULL ? root_id : "");
     json_object_set_string_member (object, "pending_post_id", pending_id);
+    if (file_ids != NULL)
+    {
+        JsonArray *ids = json_array_new ();
+
+        for (guint i = 0; i < file_ids->len; i++)
+            json_array_add_string_element (ids, g_ptr_array_index ((GPtrArray *) file_ids, i));
+        json_object_set_array_member (object, "file_ids", ids);
+    }
     return mm_json_body (object);
 }
 
@@ -267,6 +323,19 @@ mm_json_edit_body (const char *message)
 
     json_object_set_string_member (object, "message", message);
     return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_uploaded_id (JsonObject *object)
+{
+    JsonArray *infos = mm_json_array (object, "file_infos");
+    JsonNode *node = infos != NULL && json_array_get_length (infos) != 0
+        ? json_array_get_element (infos, 0) : NULL;
+
+    return node != NULL && JSON_NODE_HOLDS_OBJECT (node)
+        ? g_strdup (mm_json_string (json_node_get_object (node), "id")) : NULL;
 }
 
 /* --------------------------------------------------------------------------------------------- */

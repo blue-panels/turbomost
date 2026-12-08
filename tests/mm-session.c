@@ -43,6 +43,8 @@ struct http_worker_t
     void *data;
     http_request_t *request;
     guint64 id;
+    http_request_t *file;  // goes along with the request
+    guint64 file_id;
 };
 
 static http_worker_t *worker;
@@ -68,6 +70,7 @@ http_worker_free (http_worker_t *w)
 {
     g_assert_true (w == worker);
     http_request_free (w->request);
+    http_request_free (w->file);
     g_free (w);
     worker = NULL;
 }
@@ -75,6 +78,13 @@ http_worker_free (http_worker_t *w)
 void
 http_worker_start (http_worker_t *w, guint64 id, http_request_t *request)
 {
+    if (strstr (request->url, "/api/v4/files") != NULL)
+    {
+        g_assert_null (w->file);
+        w->file = request;
+        w->file_id = id;
+        return;
+    }
     g_assert_null (w->request);
     w->request = request;
     w->id = id;
@@ -101,16 +111,18 @@ static void
 respond (const char *method, const char *path, int status, const char *body)
 {
     g_autofree char *url = g_strconcat ("https://mattermost.invalid/api/v4", path, (char *) NULL);
+    const gboolean file = g_str_has_prefix (path, "/files");
+    http_request_t **request = file ? &worker->file : &worker->request;
     GPtrArray *done = g_ptr_array_new_with_free_func (done_free);
     http_body_kept_t *quota = http_body_kept_new (1024 * 1024);
     http_done_t *result = g_new0 (http_done_t, 1);
 
-    g_assert_nonnull (worker->request);
-    g_assert_cmpstr (worker->request->method, ==, method);
-    g_assert_cmpstr (worker->request->url, ==, url);
-    g_clear_pointer (&worker->request, http_request_free);
+    g_assert_nonnull (*request);
+    g_assert_cmpstr ((*request)->method, ==, method);
+    g_assert_cmpstr ((*request)->url, ==, url);
+    g_clear_pointer (request, http_request_free);
 
-    result->id = worker->id;
+    result->id = file ? worker->file_id : worker->id;
     result->response = http_response_new (quota);
     result->response->state = HTTP_STATE_COMPLETE;
     result->response->status = status;
@@ -461,6 +473,89 @@ test_delete (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+static void
+test_files (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autofree char *path = g_build_filename (dir, "got", NULL);
+    g_autofree char *got = NULL;
+    const post_file_t *file;
+    const post_t *post;
+    const char *body;
+    gsize len;
+
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, "{\"order\":[]}");
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+
+    // The files go first, one by one, and messages do not wait for them.
+    g_ptr_array_add (files, post_file_new (NULL, "a b&c.png", 3));
+    g_ptr_array_add (files, post_file_new (NULL, "two.txt", 4));
+    ((post_file_t *) g_ptr_array_index (files, 0))->data = g_bytes_new_static ("\0\1\2", 3);
+    ((post_file_t *) g_ptr_array_index (files, 1))->data = g_bytes_new_static ("text", 4);
+    g_assert_true (mm_session_send_files (session, general, "", "root", files));
+    post = g_ptr_array_index (general->posts, 0);
+    g_assert_cmpint (post->delivery, ==, POST_PENDING);
+    g_assert_cmpuint (post->files->len, ==, 2);
+    g_assert_null (worker->request);
+    body = g_bytes_get_data (worker->file->body, &len);
+    g_assert_cmpmem (body, len, "\0\1\2", 3);
+    g_assert_true (mm_session_send (session, general, "meanwhile", NULL));
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"m\",\"user_id\":\"me\",\"create_at\":1700000001000,\"message\":\"meanwhile\"}");
+    respond ("POST", "/files?channel_id=general&filename=a%20b%26c.png", 201,
+             "{\"file_infos\":[{\"id\":\"f1\"}],\"client_ids\":[]}");
+    g_assert_null (worker->request);
+    respond ("POST", "/files?channel_id=general&filename=two.txt", 201,
+             "{\"file_infos\":[{\"id\":\"f2\"}],\"client_ids\":[]}");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"file_ids\":[\"f1\",\"f2\"]"));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"root_id\":\"root\""));
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"p\",\"root_id\":\"root\",\"user_id\":\"me\",\"create_at\":1700000002000,"
+             "\"message\":\"\",\"file_ids\":[\"f1\",\"f2\"],\"metadata\":{\"files\":["
+             "{\"id\":\"f1\",\"name\":\"a b&c.png\",\"size\":3},"
+             "{\"id\":\"f2\",\"name\":\"two.txt\",\"size\":4}]}}");
+    g_assert_cmpint (post->delivery, ==, POST_DELIVERED);
+    g_assert_cmpuint (post->files->len, ==, 2);
+    file = g_ptr_array_index (post->files, 1);
+    g_assert_cmpstr (file->id, ==, "f2");
+    g_assert_cmpstr (file->name, ==, "two.txt");
+
+    // A file that cannot be sent fails the message, not the session.
+    g_assert_true (mm_session_send_files (session, general, "lost", NULL, files));
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    respond ("POST", "/files?channel_id=general&filename=a%20b%26c.png", 403, "{}");
+    g_assert_cmpint (post->delivery, ==, POST_FAILED);
+    g_assert_null (worker->request);
+    g_assert_null (worker->file);
+    g_assert_cmpstr (mm_session_status (session), ==, "File upload failed.");
+
+    // An event without the names still shows the files.
+    ws_notify (WS_TEXT, "{\"event\":\"posted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"w\\\",\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000003000,\\\"message\\\":\\\"\\\",\\\"file_ids\\\":[\\\"x\\\",\\\"y\\\"]}\"}}",
+               ws_data);
+    post = g_ptr_array_index (general->posts, 2);
+    g_assert_cmpstr (post->id, ==, "w");
+    g_assert_cmpuint (post->files->len, ==, 2);
+
+    g_assert_true (mm_session_download (session, "f2", path));
+    respond ("GET", "/files/f2", 404, "no");
+    g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
+    g_assert_cmpuint (events[MM_FILE], ==, 0);
+    g_assert_true (mm_session_download (session, "f2", path));
+    respond ("GET", "/files/f2", 200, "text");
+    g_assert_cmpuint (events[MM_FILE], ==, 1);
+    g_assert_cmpstr (mm_session_downloaded (session), ==, path);
+    g_assert_true (g_file_get_contents (path, &got, NULL, NULL));
+    g_assert_cmpstr (got, ==, "text");
+    g_assert_cmpint (g_unlink (path), ==, 0);
+    mm_session_free (session);
+}
+
 int
 main (void)
 {
@@ -659,6 +754,7 @@ main (void)
     test_reconnect (dir, token, page);
     test_search (dir, token);
     test_delete (dir, token);
+    test_files (dir, token);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

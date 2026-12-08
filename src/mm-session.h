@@ -17,6 +17,7 @@ typedef enum
     MM_EDITED,
     MM_EDIT_FAILED,
     MM_FOUND,
+    MM_FILE,
     MM_POST,
 } mm_event_t;
 
@@ -48,6 +49,13 @@ void mm_session_thread (mm_session_t *session, channel_t *channel, const char *r
 gboolean mm_session_owns_post (const mm_session_t *session, const post_t *post);
 gboolean mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id,
                           const char *message);
+/* Send a message with files (post_file_t with data), which it copies. */
+gboolean mm_session_send_files (mm_session_t *session, channel_t *channel, const char *message,
+                                const char *root_id, const GPtrArray *files);
+/* Get a file into a new file at the path. MM_FILE tells that it is there. */
+gboolean mm_session_download (mm_session_t *session, const char *file_id, const char *path);
+/* The path of the download MM_FILE tells of */
+const char *mm_session_downloaded (const mm_session_t *session);
 gboolean mm_session_delete (mm_session_t *session, channel_t *channel, const char *post_id);
 gboolean mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
                           const char *root_id);

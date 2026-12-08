@@ -15,8 +15,11 @@
 #include "lib/tty/key.h"
 #include "lib/tty/tty.h"
 #include "lib/widget.h"
+#include "lib/widget/filechooser.h"
 #include "lib/widget/textarea.h"
 
+#include "attachment.h"
+#include "browser.h"
 #include "chat.h"
 #include "chat-menu.h"
 #include "emoji-picker.h"
@@ -77,6 +80,7 @@ static struct
     char *edit_id;
     char *edit_draft;
     char *saving_id;
+    GHashTable *attached; // Of each composer: GPtrArray of post_file_t.
     GHashTable *edits; // Unfinished edits of the inactive composers.
     GPtrArray *channels;
     mm_session_t *session;
@@ -92,11 +96,13 @@ static struct
     char *glyph_group;
     char *glyph_public;
     char *glyph_private;
+    char *glyph_file;
 } chat;
 
 /* --------------------------------------------------------------------------------------------- */
 
 static void chat_layout (void);
+static const char *chat_composer_key (void);
 static void chat_leave_deleted_thread (void);
 static lcback_ret_t chat_channel_action (WListbox *list);
 
@@ -308,12 +314,24 @@ chat_save_edit (const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The files of the message being written, NULL for none */
+static GPtrArray *
+chat_attached (void)
+{
+    const char *key = chat_composer_key ();
+
+    return key != NULL ? g_hash_table_lookup (chat.attached, key) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_send (void)
 {
     g_autofree char *text = g_strchomp (textarea_get_text (chat.area));
+    GPtrArray *files = chat.edit_id == NULL ? chat_attached () : NULL;
 
-    if (*text != '\0' && chat.channel != NULL)
+    if ((*text != '\0' || files != NULL) && chat.channel != NULL)
     {
         if (chat.edit_id != NULL)
         {
@@ -322,8 +340,9 @@ chat_send (void)
         }
         if (chat.session != NULL)
         {
-            if (!chat.channel->loaded || !mm_session_send (chat.session, chat.channel, text,
-                                                         chat.thread_active ? chat.thread_id : NULL))
+            if (!chat.channel->loaded
+                || !mm_session_send_files (chat.session, chat.channel, text,
+                                           chat.thread_active ? chat.thread_id : NULL, files))
                 return;
         }
         else
@@ -333,8 +352,13 @@ chat_send (void)
             post->id = g_uuid_string_random ();
             post->user_id = g_strdup (g_get_user_name ());
             post->root_id = chat.thread_active ? g_strdup (chat.thread_id) : NULL;
+            post->files = files != NULL ? g_ptr_array_ref (files) : NULL;
+            for (guint i = 0; files != NULL && i < files->len; i++)
+                ((post_file_t *) g_ptr_array_index (files, i))->id = g_strdup_printf ("demo%u", i);
             g_ptr_array_add (chat.channel->posts, post);
         }
+        if (files != NULL)
+            g_hash_table_remove (chat.attached, chat_composer_key ());
         textarea_set_text (chat.area, "");
         chat_layout ();
         feed_changed (chat.feed);
@@ -720,6 +744,15 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     }
     if (event == MM_FOUND)
         search_window_update ();
+    if (event == MM_FILE)
+    {
+        g_autofree char *cache = g_build_filename (mc_config_get_cache_path (), "files", NULL);
+        const char *path = mm_session_downloaded (chat.session);
+
+        // What was saved elsewhere is not to be opened.
+        if (g_str_has_prefix (path, cache) && attachment_viewable_file (path))
+            browser_open (path);
+    }
     // Not the chat alone: a window may be open over it.
     do_refresh ();
 }
@@ -791,6 +824,29 @@ chat_composer_title (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The names of the files on the bottom of the composer's frame */
+static void
+chat_draw_attached (const WRect *area)
+{
+    const GPtrArray *files = chat_attached ();
+    g_autoptr (GString) line = g_string_new (" ");
+    g_autofree char *remove = keymap_hint (chat_map, CK_Cancel, ": ", _ ("remove"));
+
+    for (guint i = 0; i < files->len; i++)
+    {
+        g_autofree char *name =
+            model_label (((const post_file_t *) g_ptr_array_index ((GPtrArray *) files, i))->name);
+
+        g_string_append_printf (line, "%s%s %s", i != 0 ? ", " : "", chat.glyph_file, name);
+    }
+    g_string_append_printf (line, "  %s ", remove);
+    tty_setcolor (chat.title_color);
+    tty_gotoyx (area->y + area->lines, area->x);
+    tty_print_string (str_trunc (line->str, area->cols));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_lines (void)
 {
@@ -819,6 +875,8 @@ chat_lines (void)
             chat_frame (WIDGET (chat.thread_feed), thread, thread_active);
         }
         chat_frame (WIDGET (chat.area), chat_composer_title (), !tree_active);
+        if (chat_attached () != NULL && chat.edit_id == NULL)
+            chat_draw_attached (area);
         if (chat.split_thread)
         {
             const WRect *other = &WIDGET (chat.thread_active ? chat.feed : chat.thread_feed)->rect;
@@ -1211,6 +1269,7 @@ chat_free_glyphs (void)
     g_free (chat.glyph_group);
     g_free (chat.glyph_public);
     g_free (chat.glyph_private);
+    g_free (chat.glyph_file);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1225,6 +1284,7 @@ chat_load_glyphs (void)
     chat.glyph_group = mc_skin_get ("widget-editor", "chat-group-char", "&");
     chat.glyph_public = mc_skin_get ("widget-editor", "chat-public-char", "#");
     chat.glyph_private = mc_skin_get ("widget-editor", "chat-private-char", "*");
+    chat.glyph_file = mc_skin_get ("widget-editor", "chat-file-char", "+");
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1686,6 +1746,11 @@ chat_cancel (void)
     }
     else if (chat.showing_log)
         chat_toggle_log ();
+    else if (chat_attached () != NULL)
+    {
+        g_hash_table_remove (chat.attached, chat_composer_key ());
+        widget_draw (WIDGET (chat.dlg));
+    }
     else if (chat.thread_id != NULL)
         chat_set_thread (NULL);
 }
@@ -1720,14 +1785,13 @@ chat_help (void)
         { CK_Up, N_ ("Edit the last message if the input is empty") },
         { CK_ChatThread, N_ ("Open the thread of the message") },
         { CK_ChatReply, N_ ("Reply to the selected message") },
-        { CK_Copy, N_ ("Copy the selected message") },
-        { CK_Delete, N_ ("Delete the selected message") },
+        { CK_ChatPaste, N_ ("Paste a picture, files or text") },
+        { CK_ChatAttach, N_ ("Attach a file") },
         { CK_ChatEmoji, N_ ("Insert an emoji") },
         { CK_ChatPreview, N_ ("Preview Markdown") },
         { CK_Search, N_ ("Search this channel") },
         { CK_ChatSearchAll, N_ ("Search all channels") },
-        { CK_ChatNextUnread, N_ ("Go to the next unread channel") },
-        { CK_Menu, N_ ("Open the menu") },
+        { CK_Menu, N_ ("Open the menu with all commands") },
         { CK_Tab, N_ ("Switch panes") },
         { CK_Cancel, N_ ("Close the current view") },
         { CK_Quit, N_ ("Quit") },
@@ -1736,6 +1800,194 @@ chat_help (void)
     g_autofree char *text = keymap_help (chat_map, items);
 
     message (0, _("Help"), "%s", text);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Takes the files. */
+static void
+chat_attach (GPtrArray *files)
+{
+    const char *key = chat_composer_key ();
+    GPtrArray *attached = chat_attached ();
+
+    if (key == NULL || files->len == 0)
+        return;
+    if (attached == NULL)
+    {
+        attached = g_ptr_array_new_with_free_func (post_file_free);
+        g_hash_table_insert (chat.attached, g_strdup (key), attached);
+    }
+    while (files->len != 0)
+        g_ptr_array_add (attached, g_ptr_array_steal_index (files, 0));
+    if (chat.showing_md)
+        chat_toggle_md ();
+    widget_select (WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_can_attach (void)
+{
+    if (chat.edit_id != NULL)
+        message (0, _ ("Attach file"), "%s", _ ("Files cannot be added to a message sent already."));
+    return chat.channel != NULL && chat.edit_id == NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_attach_file (void)
+{
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autoptr (GError) error = NULL;
+    g_autofree char *path = NULL;
+    post_file_t *file;
+
+    if (!chat_can_attach ())
+        return;
+    path = file_chooser_dialog (_ ("Attach file"), g_get_home_dir (), "turbomost-attach",
+                                FILE_CHOOSER_OPEN, 0);
+    if (path == NULL)
+        return;
+    file = attachment_read (path, &error);
+    if (file == NULL)
+        message (D_ERROR, _ ("Attach file"), "%s", error->message);
+    else
+    {
+        g_ptr_array_add (files, file);
+        chat_attach (files);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Paste whatever the clipboard of the desktop holds. */
+static void
+chat_paste (void)
+{
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autoptr (GError) error = NULL;
+    g_autofree char *text = NULL;
+
+    switch (attachment_paste (&text, files, &error))
+    {
+    case CLIPBOARD_FILES:
+        if (!chat_can_attach ())
+            break;
+        if (error != NULL)
+            message (D_ERROR, _ ("Attach file"), "%s", error->message);
+        chat_attach (files);
+        break;
+    case CLIPBOARD_TEXT:
+    {
+        g_autoptr (GString) paste = g_string_new (text);
+
+        widget_select (WIDGET (chat.area));
+        send_message (chat.area, NULL, MSG_PASTE, 0, paste);
+        break;
+    }
+    default:
+        // The clipboard of the program
+        send_message (chat.area, NULL, MSG_KEY, KEY_M_SHIFT | KEY_IC, NULL);
+        break;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const post_file_t *
+chat_find_file (const char *id)
+{
+    for (guint i = 0; chat.channel != NULL && i < chat.channel->posts->len; i++)
+    {
+        const post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        for (guint j = 0; post->files != NULL && j < post->files->len; j++)
+        {
+            const post_file_t *file = g_ptr_array_index (post->files, j);
+
+            if (g_strcmp0 (file->id, id) == 0)
+                return file;
+        }
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Show a file that nothing can run. Offer to save any other. */
+static void
+chat_open_file (const char *file_id)
+{
+    const post_file_t *file = chat_find_file (file_id);
+    g_autofree char *id = g_strdup (file_id);
+    g_autofree char *path = NULL;
+
+    if (file == NULL)
+        return;
+    if (chat.session == NULL)
+    {
+        message (0, _ ("Open file"), "%s", _ ("There are no files in the demo."));
+        return;
+    }
+    if (attachment_viewable_name (file->name))
+    {
+        path = attachment_cache_path (file);
+        if (path != NULL && g_file_test (path, G_FILE_TEST_EXISTS))
+        {
+            if (attachment_viewable_file (path))
+                browser_open (path);
+            else
+                message (D_ERROR, _ ("Open file"), "%s", _ ("The file is not what its name says."));
+            return;
+        }
+    }
+    else
+    {
+        g_autofree char *question = NULL;
+
+        path = attachment_download_path (file);
+        question = g_strdup_printf (_ ("Save the file?\n\n%s"), str_trunc (path, MAX (10, COLS - 10)));
+        if (query_dialog (_ ("Save file"), question, 0, 2, _ ("&Save"), _ ("&Cancel")) != 0)
+            return;
+    }
+    if (path != NULL)
+        (void) mm_session_download (chat.session, id, path);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_open_selected_file (void)
+{
+    const post_t *post = feed_selected_post (chat_active_feed ());
+    const guint count = post != NULL && post->files != NULL ? post->files->len : 0;
+    g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
+    Listbox *list;
+    int index = 0;
+
+    if (count == 0)
+    {
+        message (0, _ ("Open attachment"), "%s", _ ("Select a message with a file first."));
+        return;
+    }
+    list = count > 1 ? listbox_window_new ((int) count, 40, _ ("Open attachment"), NULL) : NULL;
+    for (guint i = 0; i < count; i++)
+    {
+        const post_file_t *file = g_ptr_array_index (post->files, i);
+        g_autofree char *name = model_label (file->name);
+
+        g_ptr_array_add (ids, g_strdup (file->id));
+        if (list != NULL)
+            LISTBOX_APPEND_TEXT (list, 0, name, NULL, FALSE);
+    }
+    if (list != NULL)
+        index = listbox_run (list);
+    if (index >= 0)
+        chat_open_file (g_ptr_array_index (ids, index));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1774,6 +2026,18 @@ chat_execute (long command)
 
     case CK_Copy:
         chat_copy ();
+        return MSG_HANDLED;
+
+    case CK_ChatAttach:
+        chat_attach_file ();
+        return MSG_HANDLED;
+
+    case CK_ChatPaste:
+        chat_paste ();
+        return MSG_HANDLED;
+
+    case CK_ChatOpenFile:
+        chat_open_selected_file ();
         return MSG_HANDLED;
 
     case CK_Delete:
@@ -1915,6 +2179,12 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             }
             if (parm == CK_Enter)
                 (void) chat_channel_action (chat.list);
+            return MSG_HANDLED;
+        }
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
+            && parm == FEED_NOTIFY_FILE)
+        {
+            chat_open_file (data);
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.feed))
@@ -2077,6 +2347,9 @@ chat_run (void)
         mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications", TRUE);
     chat.channels = g_ptr_array_new_with_free_func (channel_free);
     chat.found = g_ptr_array_new_with_free_func (g_free);
+    chat.attached = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                           (GDestroyNotify) g_ptr_array_unref);
+    attachment_clean_cache ();
     chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
     chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     if (*host == '\0')
@@ -2160,6 +2433,7 @@ chat_run (void)
     g_free (chat.goto_id);
     g_ptr_array_unref (chat.found);
     g_hash_table_unref (chat.edits);
+    g_hash_table_unref (chat.attached);
     g_hash_table_unref (chat.thread_drafts);
     chat_free_glyphs ();
 }

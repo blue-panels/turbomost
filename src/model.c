@@ -68,6 +68,27 @@ channel_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+void
+channel_delete_post (channel_t *channel, post_t *post)
+{
+    if (post->deleted)
+        return;
+
+    post->deleted = TRUE;
+    for (guint i = 0; post->id != NULL && i < channel->posts->len; i++)
+    {
+        post_t *other = g_ptr_array_index (channel->posts, i);
+
+        if (post->root_id == NULL && g_strcmp0 (other->root_id, post->id) == 0)
+            other->deleted = TRUE;
+        else if (post->root_id != NULL && g_strcmp0 (other->id, post->root_id) == 0
+                 && other->reply_count > 0)
+            other->reply_count--;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 char *
 model_label (const char *text)
 {

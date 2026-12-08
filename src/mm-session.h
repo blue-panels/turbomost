@@ -48,6 +48,7 @@ void mm_session_thread (mm_session_t *session, channel_t *channel, const char *r
 gboolean mm_session_owns_post (const mm_session_t *session, const post_t *post);
 gboolean mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id,
                           const char *message);
+gboolean mm_session_delete (mm_session_t *session, channel_t *channel, const char *post_id);
 gboolean mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
                           const char *root_id);
 

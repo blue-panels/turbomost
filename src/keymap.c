@@ -56,7 +56,7 @@ static const binding_t chat_keys[] = {
     { "Tab", "tab; shift-tab; ctrl-tab; ctrl-shift-tab; backtab" },
     { "Left", "left" },        { "Right", "right" },   { "PageUp", "pgup" },
     { "PageDown", "pgdn" },    { "Menu", "f2" },       { "Search", "f7" },
-    { "Copy", "f8" },          { "NextUnread", "alt-n" },
+    { "Copy", "f8" },          { "Delete", "delete" }, { "NextUnread", "alt-n" },
     { "SearchAll", "shift-f7; f17; f19" }, { NULL, NULL },
 };
 static const binding_t feed_keys[] = {

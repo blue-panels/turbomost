@@ -57,6 +57,8 @@ typedef struct
 
 channel_t *channel_new (const char *name);
 void channel_free (gpointer channel);
+/* The replies go with the post that starts a thread. */
+void channel_delete_post (channel_t *channel, post_t *post);
 char *model_label (const char *text);
 
 #endif

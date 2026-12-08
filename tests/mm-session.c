@@ -400,6 +400,67 @@ test_search (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+static void
+test_delete (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    post_t *root, *reply;
+
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200,
+             "{\"order\":[\"reply\",\"root\",\"bobs\"],\"posts\":{"
+             "\"bobs\":{\"id\":\"bobs\",\"user_id\":\"bob\",\"create_at\":1700000000000,\"message\":\"b\"},"
+             "\"root\":{\"id\":\"root\",\"user_id\":\"me\",\"create_at\":1700000001000,"
+             "\"reply_count\":1,\"message\":\"r\"},"
+             "\"reply\":{\"id\":\"reply\",\"root_id\":\"root\",\"user_id\":\"me\","
+             "\"create_at\":1700000002000,\"message\":\"a\"}}}");
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    root = g_ptr_array_index (general->posts, 1);
+    reply = g_ptr_array_index (general->posts, 2);
+
+    g_assert_false (mm_session_delete (session, general, "bobs"));
+    g_assert_null (worker->request);
+
+    // Refused: the post stays, and so does the session.
+    g_assert_true (mm_session_delete (session, general, "reply"));
+    respond ("DELETE", "/posts/reply", 403, "{}");
+    g_assert_false (reply->deleted);
+    g_assert_cmpstr (mm_session_status (session), ==, "Message deletion failed.");
+
+    g_assert_true (mm_session_delete (session, general, "reply"));
+    g_assert_null (worker->request->body);
+    respond ("DELETE", "/posts/reply", 200, "{\"status\":\"OK\"}");
+    g_assert_true (reply->deleted);
+    g_assert_false (root->deleted);
+    g_assert_cmpuint (root->reply_count, ==, 0);
+    g_assert_false (mm_session_delete (session, general, "reply"));
+
+    // The event of the server tells it again.
+    ws_notify (WS_TEXT, "{\"event\":\"post_deleted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"reply\\\",\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000002000,\\\"message\\\":\\\"a\\\"}\"}}", ws_data);
+    g_assert_cmpuint (root->reply_count, ==, 0);
+
+    // The replies go with the post that starts the thread.
+    reply->deleted = FALSE;
+    g_assert_true (mm_session_delete (session, general, "root"));
+    respond ("DELETE", "/posts/root", 200, "{\"status\":\"OK\"}");
+    g_assert_true (root->deleted);
+    g_assert_true (reply->deleted);
+
+    // A deletion is not repeated after a rate limit.
+    root->deleted = FALSE;
+    retry_after = "Retry-After: 1";
+    g_assert_true (mm_session_delete (session, general, "root"));
+    respond ("DELETE", "/posts/root", 429, "{}");
+    g_usleep (1100000);
+    mm_session_resume (session);
+    g_assert_null (worker->request);
+    retry_after = "Retry-After: 120";
+    mm_session_free (session);
+}
+
 int
 main (void)
 {
@@ -597,6 +658,7 @@ main (void)
     test_history_order (dir, token, page);
     test_reconnect (dir, token, page);
     test_search (dir, token);
+    test_delete (dir, token);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

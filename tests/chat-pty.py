@@ -866,6 +866,41 @@ def exercise_menu(executable, skins):
             chat.until(lambda: clip.exists() and "ломал" in clip.read_text(encoding="utf-8"),
                        "F8 did not copy the selected message")
 
+            # Delete asks first, and Cancel is the answer offered.
+            chat.send("\x1b[3~")
+            shown("You can only delete your own")
+            chat.send("\r")
+            shown("You can only delete your own", False)
+            chat.click(30, 21)
+            chat.send("\x05" + "\x7f" * 20 + "doomed\r")
+            chat.expect("feed", "doomed")
+            chat.expect("input", "Message")
+            row = next(y for y, line in enumerate(chat.screen.display) if "doomed" in line)
+            chat.click(27, row + 1)
+            chat.send("\x1bOR")
+            shown("Thread |")
+            chat.send("answer\r")
+            chat.until(lambda: "answer" in screen(), "The reply was not sent")
+            # The first click moves the composer to the channel, the next one selects.
+            chat.click(27, row + 1)
+            shown("Compose")
+            time.sleep(0.6)
+            chat.click(27, row + 1)
+            chat.send("\x1b[3~")
+            shown("Its replies will be deleted too.")
+            chat.send("\r")
+            shown("Its replies", False)
+            chat.expect("feed", "doomed")
+            chat.send("\x1b[3~")
+            shown("Its replies will be deleted too.")
+            chat.send("d")
+            shown("doomed", False)
+            shown("Thread |", False)
+            # In the composer the key deletes text.
+            chat.send("ab\x1bOD\x1b[3~c")
+            chat.expect("input", "ac")
+            chat.send("\x05" + "\x7f" * 2)
+
             # Every size of the window has room for the menu or goes without it.
             chat.size(40, 10)
             chat.until(lambda: chat.screen.display[0].startswith("  File"), "The menu is lost")

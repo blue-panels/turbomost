@@ -94,6 +94,7 @@ static struct
 /* --------------------------------------------------------------------------------------------- */
 
 static void chat_layout (void);
+static void chat_leave_deleted_thread (void);
 static lcback_ret_t chat_channel_action (WListbox *list);
 
 /* --------------------------------------------------------------------------------------------- */
@@ -213,12 +214,20 @@ chat_finish_edit (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static gboolean
-chat_can_edit (const post_t *post)
+chat_own_post (const post_t *post)
 {
     return post->id != NULL && !post->deleted && post->delivery == POST_DELIVERED
-        && g_strcmp0 (post->root_id, chat.thread_active ? chat.thread_id : NULL) == 0
         && (chat.session != NULL ? mm_session_owns_post (chat.session, post)
                                  : g_strcmp0 (post->user_id, g_get_user_name ()) == 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_can_edit (const post_t *post)
+{
+    return chat_own_post (post)
+        && g_strcmp0 (post->root_id, chat.thread_active ? chat.thread_id : NULL) == 0;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -688,6 +697,7 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
             feed_changed (chat.feed);
         if (chat.thread_id != NULL)
             feed_changed (chat.thread_feed);
+        chat_leave_deleted_thread ();
         if (chat.goto_id != NULL && feed_show_post (chat.thread_feed, chat.goto_id))
             g_clear_pointer (&chat.goto_id, g_free);
     }
@@ -1282,6 +1292,99 @@ chat_copy (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static post_t *
+chat_find_post (const char *id)
+{
+    for (guint i = 0; chat.channel != NULL && i < chat.channel->posts->len; i++)
+    {
+        post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        if (g_strcmp0 (post->id, id) == 0)
+            return post;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_has_replies (const post_t *post)
+{
+    for (guint i = 0; i < chat.channel->posts->len; i++)
+    {
+        const post_t *other = g_ptr_array_index (chat.channel->posts, i);
+
+        if (!other->deleted && g_strcmp0 (other->root_id, post->id) == 0)
+            return TRUE;
+    }
+    return post->reply_count != 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The first post of the open thread may be deleted here or by someone else. */
+static void
+chat_leave_deleted_thread (void)
+{
+    const post_t *root = chat.thread_id != NULL ? chat_find_post (chat.thread_id) : NULL;
+
+    if (root != NULL && root->deleted)
+        chat_set_thread (NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_delete (void)
+{
+    const post_t *post = feed_selected_post (chat_active_feed ());
+    g_autofree char *id = NULL;
+    g_autofree char *line = NULL;
+    g_autofree char *label = NULL;
+    g_autofree char *question = NULL;
+    channel_t *channel = chat.channel;
+
+    if (post == NULL)
+    {
+        message (0, _ ("Delete message"), "%s", _ ("Select a message first."));
+        return;
+    }
+    if (!chat_own_post (post))
+    {
+        message (0, _ ("Delete message"), "%s", _ ("You can only delete your own messages."));
+        return;
+    }
+
+    id = g_strdup (post->id);
+    line = g_strdelimit (g_strdup (post->text), "\n\t", ' ');
+    label = model_label (line);
+    question = g_strdup_printf ("%s\n\n%s%s", _ ("Delete this message for everyone?"),
+                                str_trunc (label, MAX (10, COLS - 20)),
+                                chat_has_replies (post) ? _ ("\n\nIts replies will be deleted too.") : "");
+    query_set_sel (1);
+    if (query_dialog (_ ("Delete message"), question, D_ERROR, 2, _ ("&Delete"), _ ("&Cancel")) != 0)
+        return;
+
+    // The network goes on while the question is asked.
+    if (chat.channel != channel)
+        return;
+    if (chat.edit_id != NULL && strcmp (chat.edit_id, id) == 0 && !chat_saving_edit ())
+        chat_finish_edit ();
+    g_hash_table_foreach_remove (chat.edits, chat_edit_has_id, id);
+    if (chat.session != NULL)
+        (void) mm_session_delete (chat.session, channel, id);
+    else
+    {
+        channel_delete_post (channel, chat_find_post (id));
+        feed_changed (chat.feed);
+        feed_changed (chat.thread_feed);
+        chat_leave_deleted_thread ();
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The channels under a node, in the order of the tree */
 static void
 chat_tree_collect (mctree_node_t *node, gboolean expand, GPtrArray *nodes)
@@ -1593,6 +1696,7 @@ chat_help (void)
         { CK_ChatThread, N_ ("Open the thread of the message") },
         { CK_ChatReply, N_ ("Reply to the selected message") },
         { CK_Copy, N_ ("Copy the selected message") },
+        { CK_Delete, N_ ("Delete the selected message") },
         { CK_ChatEmoji, N_ ("Insert an emoji") },
         { CK_ChatPreview, N_ ("Preview Markdown") },
         { CK_Search, N_ ("Search this channel") },
@@ -1645,6 +1749,10 @@ chat_execute (long command)
 
     case CK_Copy:
         chat_copy ();
+        return MSG_HANDLED;
+
+    case CK_Delete:
+        chat_delete ();
         return MSG_HANDLED;
 
     case CK_Search:
@@ -1831,6 +1939,9 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
                     group_select_prev_widget (GROUP (w));
                 return MSG_HANDLED;
             }
+            // The key deletes text in the composer.
+            if (command == CK_Delete && !widget_get_state (WIDGET (chat_active_feed ()), WST_FOCUSED))
+                return MSG_NOT_HANDLED;
             // Typing in the tree looks for a channel.
             if (command == CK_IgnoreKey && parm > ' ' && parm < 256
                 && widget_get_state (WIDGET (chat.list), WST_FOCUSED))

@@ -24,6 +24,7 @@ typedef enum
     MM_THREAD,
     MM_SEND,
     MM_EDIT,
+    MM_DELETE,
     MM_VIEW,
     MM_SEARCH,
 } mm_operation_t;
@@ -86,7 +87,8 @@ static gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t
 static const char *
 mm_job_method (const mm_job_t *job)
 {
-    return job->operation == MM_EDIT ? "PUT" : job->body != NULL ? "POST" : "GET";
+    return job->operation == MM_EDIT ? "PUT" : job->operation == MM_DELETE ? "DELETE"
+        : job->body != NULL ? "POST" : "GET";
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -95,7 +97,8 @@ mm_job_method (const mm_job_t *job)
 static gboolean
 mm_job_is_read (const mm_job_t *job)
 {
-    return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_VIEW;
+    return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
+        && job->operation != MM_VIEW;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -582,7 +585,8 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         if (pending || post->update_ms >= existing->update_ms)
             existing->reply_count = post->reply_count;
         existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
-        existing->deleted |= post->deleted;
+        if (post->deleted)
+            channel_delete_post (channel, existing);
         existing->delivery = POST_DELIVERED;
         post_free (post);
         return FALSE;
@@ -986,6 +990,17 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             }
         }
         return FALSE;
+    case MM_DELETE:
+    {
+        post_t *post = mm_find_post (job->channel, job->post_id, NULL);
+
+        if (object == NULL)
+            return FALSE;
+        if (post != NULL)
+            channel_delete_post (job->channel, post);
+        session->notify (MM_POST, job->channel, session->notify_data);
+        return TRUE;
+    }
     case MM_SEND:
         if (object != NULL)
         {
@@ -1078,8 +1093,11 @@ mm_done (GPtrArray *done, void *data)
     {
         const long status = response->status;
 
-        // A server may forbid the search alone.
-        session->stopped |= status == 401 || (status == 403 && job->operation != MM_SEARCH)
+        // A server may forbid to write to a channel, to change an old post or to search, and
+        // allow the rest.
+        session->stopped |= status == 401
+            || (status == 403 && job->operation != MM_SEND && job->operation != MM_EDIT
+                && job->operation != MM_DELETE && job->operation != MM_SEARCH)
             || (status != 429 && !session->ready);
         if (status == 429)
         {
@@ -1101,11 +1119,12 @@ mm_done (GPtrArray *done, void *data)
 
         // Never expose an error string supplied by the server or curl on the screen.
         mm_status (session, status == 401 ? "Session expired. Restart with turbomost --login."
-                    : status != 429 && job != NULL && job->operation == MM_SEARCH ? "Search failed."
-                    : status == 403 ? "Access denied. Check permissions and restart."
                     : status == 429 ? "Rate limited. Wait before trying again."
+                    : status == 403 && session->stopped ? "Access denied. Check permissions and restart."
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
+                    : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
+                    : job != NULL && job->operation == MM_SEARCH ? "Search failed."
                     : "Mattermost request failed.");
     }
     else if (g_queue_is_empty (&session->queue) && !session->ready && !session->stopped)
@@ -1478,6 +1497,30 @@ mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id,
                     mm_json_edit_body (message), FALSE);
     job->post_id = g_strdup (post_id);
     job->edit_base = g_strdup (post->text);
+    job->channel = channel;
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_delete (mm_session_t *session, channel_t *channel, const char *post_id)
+{
+    g_autofree char *id = NULL;
+    const post_t *post;
+    mm_job_t *job;
+
+    if (channel == NULL || post_id == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    post = mm_find_post (channel, post_id, NULL);
+    if (post == NULL || post->deleted || post->delivery != POST_DELIVERED
+        || !mm_session_owns_post (session, post))
+        return FALSE;
+
+    id = mm_url_part (post_id);
+    job = mm_queue (session, MM_DELETE, g_strdup_printf ("/posts/%s", id), NULL, FALSE);
+    job->post_id = g_strdup (post_id);
     job->channel = channel;
     mm_start_next (session);
     return TRUE;

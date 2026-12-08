@@ -378,7 +378,25 @@ test_search (const char *dir, const char *token)
     g_assert_false (busy);
     g_assert_cmpuint (results->len, ==, 0);
     mm_session_select (session, general);
-    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, "{\"order\":[]}");
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200,
+             "{\"order\":[\"p\"],\"posts\":{\"p\":{\"id\":\"p\",\"user_id\":\"bob\","
+             "\"create_at\":1700000002000,\"message\":\"the needles\"}}}");
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+
+    // The server is asked for the beginnings of words, what is loaded for similar ones.
+    mm_session_search (session, "neelde from:bob in");
+    results = mm_session_found (session, &busy);
+    g_assert_cmpuint (results->len, ==, 0);
+    body = g_bytes_get_data (worker->request->body, &body_len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) body_len, "\"neelde* from:bob in\""));
+    respond ("POST", "/teams/core/posts/search", 200, "{\"order\":[]}");
+    mm_session_search (session, "neelde");
+    respond ("POST", "/teams/core/posts/search", 200, "{\"order\":[]}");
+    results = mm_session_found (session, &busy);
+    g_assert_cmpuint (results->len, ==, 1);
+    first = g_ptr_array_index ((GPtrArray *) results, 0);
+    g_assert_true (first->channel == general);
+    g_assert_cmpstr (first->post->id, ==, "p");
     mm_session_free (session);
 }
 

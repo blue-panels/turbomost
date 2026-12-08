@@ -11,10 +11,12 @@
 #include "lib/tty/key.h"
 #include "lib/tty/tty.h"
 #include "lib/widget.h"
+#include "lib/widget/quicksearch.h"
 #include "lib/widget/scrollbar.h"
 
 #include "browser.h"
 #include "feed.h"
+#include "fuzzy.h"
 #include "keymap.h"
 
 typedef enum
@@ -71,7 +73,9 @@ struct WFeed
     char *bullet_char;
     GString *search;
     char search_ch[MB_LEN_MAX];
-    size_t search_len;
+    int search_len;
+    fuzzy_t *fuzzy;
+    gboolean search_exact;
     guint search_match, search_count;  // from 1, the newest first; 0 for none
     int search_top;
     char *search_selected;
@@ -561,33 +565,24 @@ feed_row_selected (const WFeed *f, const row_t *row)
 static void
 feed_draw_matches (const WFeed *f, const row_t *row, int y, int width)
 {
-    const char *match = row->text;
-    glong length;
-    char *needle;
+    const char *start, *end = row->text;
 
-    if (f->search == NULL || f->search->len == 0)
+    if (f->search == NULL || f->search->len == 0 || row->post == NULL
+        || fuzzy_match (f->fuzzy, row->post->text) == FUZZY_NONE)
         return;
 
-    length = g_utf8_strlen (f->search->str, -1);
-    needle = str_create_search_needle (f->search->str, FALSE);
     tty_setcolor (EDITOR_MARKED_COLOR);
-    while (*match != '\0' && (match = str_search_first (match, needle, FALSE)) != NULL)
+    while (*end != '\0' && fuzzy_next (f->fuzzy, &start, &end))
     {
-        g_autofree char *before = g_strndup (row->text, (gsize) (match - row->text));
-        const char *end = match;
+        g_autofree char *before = g_strndup (row->text, (gsize) (start - row->text));
+        g_autofree char *text = g_strndup (start, (gsize) (end - start));
         const int x = str_term_width1 (before);
-
-        for (glong i = 0; i < length && *end != '\0'; i++)
-            end = g_utf8_next_char (end);
-        g_autofree char *text = g_strndup (match, (gsize) (end - match));
 
         if (x + str_term_width1 (text) > width)
             break;
         widget_gotoyx (f, y, 1 + x);
         tty_print_string (text);
-        match = end;
     }
-    str_release_search_needle (needle, FALSE);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -600,7 +595,7 @@ feed_draw_search (const WFeed *f)
     g_autofree char *text = g_strconcat ("/", f->search->str, (char *) NULL);
     g_autofree char *state = f->search->len == 0 ? g_strdup ("")
         : f->search_count == 0 ? g_strdup (_ ("Not found. Enter: all channels"))
-        : g_strdup_printf ("%u/%u", f->search_match, f->search_count);
+        : g_strdup_printf ("%s%u/%u", f->search_exact ? "" : "~", f->search_match, f->search_count);
     const int width = str_term_width1 (state);
 
     tty_setcolor (CORE_INPUT_COLOR);
@@ -831,6 +826,7 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_DESTROY:
         if (f->search != NULL)
             g_string_free (f->search, TRUE);
+        fuzzy_free (f->fuzzy);
         g_free (f->search_selected);
         g_ptr_array_free (f->rows, TRUE);
         g_free (f->root_id);
@@ -1090,18 +1086,14 @@ feed_show_post (WFeed *f, const char *id)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The matches in the order of the feed, the newest last */
+/* The matches, the similar ones first, then the exact ones; the newest of each last */
 static GPtrArray *
 feed_search_matches (const WFeed *f)
 {
     GPtrArray *matches = g_ptr_array_new ();
     const post_t *previous = NULL;
-    char *needle;
+    gint similar = 0;
 
-    if (f->search->len == 0)
-        return matches;
-
-    needle = str_create_search_needle (f->search->str, FALSE);
     for (guint i = 0; i < f->rows->len; i++)
     {
         const post_t *post = ((const row_t *) g_ptr_array_index (f->rows, i))->post;
@@ -1109,10 +1101,18 @@ feed_search_matches (const WFeed *f)
         if (post == NULL || post == previous || post->id == NULL)
             continue;
         previous = post;
-        if (str_search_first (post->text, needle, FALSE) != NULL)
+        switch (fuzzy_match (f->fuzzy, post->text))
+        {
+        case FUZZY_EXACT:
             g_ptr_array_add (matches, (void *) post);
+            break;
+        case FUZZY_SIMILAR:
+            g_ptr_array_insert (matches, similar++, (void *) post);
+            break;
+        default:
+            break;
+        }
     }
-    str_release_search_needle (needle, FALSE);
     return matches;
 }
 
@@ -1122,9 +1122,14 @@ feed_search_matches (const WFeed *f)
 static void
 feed_search_go (WFeed *f, int step)
 {
-    g_autoptr (GPtrArray) matches = feed_search_matches (f);
-    const int count = (int) matches->len;
+    g_autoptr (GPtrArray) matches = NULL;
+    int count;
     int index = -1;
+
+    fuzzy_free (f->fuzzy);
+    f->fuzzy = fuzzy_new (f->search->str);
+    matches = feed_search_matches (f);
+    count = (int) matches->len;
 
     for (int i = 0; i < count; i++)
         if (g_strcmp0 (((const post_t *) g_ptr_array_index (matches, i))->id, f->selected_id) == 0)
@@ -1134,7 +1139,12 @@ feed_search_go (WFeed *f, int step)
     f->search_count = (guint) count;
     f->search_match = count != 0 ? (guint) (count - index) : 0;
     if (count != 0)
-        (void) feed_show_post (f, ((const post_t *) g_ptr_array_index (matches, index))->id);
+    {
+        const post_t *post = g_ptr_array_index (matches, index);
+
+        f->search_exact = fuzzy_match (f->fuzzy, post->text) == FUZZY_EXACT;
+        (void) feed_show_post (f, post->id);
+    }
     widget_draw (WIDGET (f));
 }
 
@@ -1181,34 +1191,12 @@ feed_search_stop (WFeed *f, gboolean restore)
 void
 feed_search_key (WFeed *f, int key)
 {
-    if (key == KEY_BACKSPACE)
+    if (quick_search_take_key (f->search, f->search_ch, sizeof (f->search_ch), &f->search_len, key))
     {
-        char *end = f->search->str + f->search->len;
-
-        f->search_len = 0;
-        if (f->search->len == 0)
-            return;
-        str_prev_noncomb_char (&end, f->search->str);
-        g_string_set_size (f->search, (gsize) (end - f->search->str));
+        // Another text has another best match.
+        g_clear_pointer (&f->selected_id, g_free);
+        feed_search_go (f, 0);
     }
-    else
-    {
-        if (f->search_len < sizeof (f->search_ch))
-            f->search_ch[f->search_len++] = (char) key;
-        switch (str_is_valid_char (f->search_ch, f->search_len))
-        {
-        case -2:
-            return;
-        case -1:
-            f->search_len = 0;
-            return;
-        default:
-            g_string_append_len (f->search, f->search_ch, (gssize) f->search_len);
-            f->search_len = 0;
-            break;
-        }
-    }
-    feed_search_go (f, 0);
 }
 
 /* --------------------------------------------------------------------------------------------- */

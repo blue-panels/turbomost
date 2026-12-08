@@ -55,6 +55,7 @@ typedef struct WListbox
     lcback_fn callback;         // The callback function
     int cursor_x, cursor_y;     // Cache the values
     gboolean quick_search;      // Ctrl-s search is enabled
+    gboolean fuzzy_search;      // It takes the letters in their order, and skips the groups
     GString *search;            // Quick search text, NULL when not searching
     char search_ch[MB_LEN_MAX + 1];
     int search_chpoint;

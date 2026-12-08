@@ -21,6 +21,7 @@
 #include "chat-menu.h"
 #include "emoji-picker.h"
 #include "feed.h"
+#include "fuzzy.h"
 #include "keymap.h"
 #include "mm-session.h"
 #include "search-window.h"
@@ -1306,6 +1307,7 @@ chat_find_channel (void)
     chat_tree_collect (chat.tree->root, TRUE, nodes);
     chat_tree_refresh (chat_tree_current ());
     chat.list->quick_search = TRUE;
+    chat.list->fuzzy_search = TRUE;
     widget_select (WIDGET (chat.list));
     send_message (chat.list, NULL, MSG_ACTION, CK_Search, NULL);
     widget_draw (WIDGET (chat.dlg));
@@ -1349,10 +1351,10 @@ chat_open_node (mctree_node_t *node)
 static void
 chat_demo_search (const char *terms)
 {
-    char *needle = str_create_search_needle (terms, FALSE);
+    g_autoptr (fuzzy_t) fuzzy = fuzzy_new (terms);
 
     g_ptr_array_set_size (chat.found, 0);
-    for (guint i = 0; i < chat.channels->len && *terms != '\0'; i++)
+    for (guint i = 0; i < chat.channels->len; i++)
     {
         channel_t *channel = g_ptr_array_index (chat.channels, i);
 
@@ -1360,7 +1362,7 @@ chat_demo_search (const char *terms)
         {
             post_t *post = g_ptr_array_index (channel->posts, j);
 
-            if (str_search_first (post->text, needle, FALSE) != NULL)
+            if (fuzzy_match (fuzzy, post->text) != FUZZY_NONE)
             {
                 mm_found_t *found = g_new (mm_found_t, 1);
 
@@ -1370,7 +1372,6 @@ chat_demo_search (const char *terms)
             }
         }
     }
-    str_release_search_needle (needle, FALSE);
 }
 
 /* --------------------------------------------------------------------------------------------- */

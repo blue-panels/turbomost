@@ -31,8 +31,10 @@ mm_request_test = executable('mm-request-test', 'mm-request.c', '../src/mm-api.c
 )
 test('mm-request', mm_request_test)
 
+test('fuzzy', executable('fuzzy-test', 'fuzzy.c', '../src/fuzzy.c', dependencies: libmc_dep))
+
 mm_session_test = executable('mm-session-test', 'mm-session.c',
-  '../src/mm-api.c', '../src/mm-json.c', '../src/mm-session.c', '../src/model.c',
+  '../src/mm-api.c', '../src/mm-json.c', '../src/mm-session.c', '../src/model.c', '../src/fuzzy.c',
   dependencies: [libmc_dep, json_glib],
   link_with: http_transport,
 )

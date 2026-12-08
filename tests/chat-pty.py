@@ -805,8 +805,8 @@ def exercise_menu(executable, skins):
             chat.header("# general")
             chat.send("?")
             chat.expect("input", "draft!?")
-            chat.send("\tdev")
-            shown("/dev")
+            chat.send("\tdv")
+            shown("/dv")
             chat.send("\r")
             chat.header("# dev")
             chat.send("to dev")
@@ -838,6 +838,11 @@ def exercise_menu(executable, skins):
             assert chat.text("feed") == bottom
             chat.expect("input", "draft!?")
 
+            # A typo and letters left out
+            chat.send("\x1b[18~\u0434\u043b\u0438\u043d\u043e\u0435")
+            shown("~1/1")
+            chat.send("\x1b")
+            shown("~1/1", False)
             # What is not in this channel is looked for in all of them.
             chat.send("\x1b[18~сломал")
             shown("Not found. Enter: all channels")

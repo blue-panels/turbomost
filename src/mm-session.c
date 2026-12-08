@@ -4,6 +4,7 @@
 
 #include <string.h>
 
+#include "fuzzy.h"
 #include "mm-api.h"
 #include "mm-json.h"
 #include "mm-session.h"
@@ -1266,9 +1267,71 @@ mm_session_status (const mm_session_t *session)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The server finds whole words: ask it for the words that begin so. */
+static char *
+mm_search_terms (const char *terms)
+{
+    g_auto (GStrv) words = NULL;
+    GString *result;
+
+    // A phrase is meant as it is.
+    if (strchr (terms, '"') != NULL)
+        return g_strdup (terms);
+
+    words = g_strsplit_set (terms, " \t", -1);
+    result = g_string_new (NULL);
+    for (char **word = words; *word != NULL; word++)
+    {
+        const char *p = *word;
+
+        if (*p == '\0')
+            continue;
+        while (*p != '\0' && g_unichar_isalnum (g_utf8_get_char (p)))
+            p = g_utf8_next_char (p);
+        // "from:" and the like take whole names.
+        g_string_append_printf (result, "%s%s%s", result->len != 0 ? " " : "", *word,
+                                *p == '\0' && g_utf8_strlen (*word, -1) >= 3 ? "*" : "");
+    }
+    return g_string_free (result, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The posts that are loaded can be searched better than the server does. */
+static void
+mm_search_loaded (mm_session_t *session, const char *terms)
+{
+    g_autoptr (fuzzy_t) fuzzy = fuzzy_new (terms);
+    g_autoptr (GPtrArray) posts = g_ptr_array_new_with_free_func (post_free);
+
+    for (guint i = 0; i < session->channels->len; i++)
+    {
+        const channel_t *channel = g_ptr_array_index (session->channels, i);
+
+        for (guint j = 0; j < channel->posts->len; j++)
+        {
+            const post_t *post = g_ptr_array_index (channel->posts, j);
+            post_t *copy;
+
+            if (post->id == NULL || post->deleted || fuzzy_match (fuzzy, post->text) == FUZZY_NONE)
+                continue;
+            copy = post_new (post->time_ms, post->author, post->text);
+            copy->id = g_strdup (post->id);
+            copy->user_id = g_strdup (post->user_id);
+            copy->root_id = g_strdup (post->root_id);
+            copy->channel_id = g_strdup (channel->id);
+            g_ptr_array_add (posts, copy);
+        }
+    }
+    mm_add_found (session, posts);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 mm_session_search (mm_session_t *session, const char *terms)
 {
+    g_autofree char *query = NULL;
     GHashTableIter iter;
     gpointer team;
 
@@ -1278,12 +1341,14 @@ mm_session_search (mm_session_t *session, const char *terms)
     if (*terms == '\0' || !session->ready || !mm_available (session))
         return;
 
+    mm_search_loaded (session, terms);
+    query = mm_search_terms (terms);
     g_hash_table_iter_init (&iter, session->teams);
     while (g_hash_table_iter_next (&iter, &team, NULL))
     {
         g_autofree char *id = mm_url_part (team);
         mm_job_t *job = mm_queue (session, MM_SEARCH, g_strdup_printf ("/teams/%s/posts/search", id),
-                                  mm_json_search_body (terms), TRUE);
+                                  mm_json_search_body (query), TRUE);
 
         job->search = session->search;
         session->search_left++;

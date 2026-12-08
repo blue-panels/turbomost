@@ -8,6 +8,7 @@
 #include "lib/tty/tty.h"
 #include "lib/widget.h"
 
+#include "fuzzy.h"
 #include "search-window.h"
 
 enum
@@ -71,11 +72,10 @@ search_label (const mm_found_t *found)
 
     if (str_term_width1 (whole) > width && window.terms != NULL)
     {
-        char *needle = str_create_search_needle (window.terms, FALSE);
-        const char *match = str_search_first (text, needle, FALSE);
+        g_autoptr (fuzzy_t) fuzzy = fuzzy_new (window.terms);
+        const char *match, *end = text;
 
-        str_release_search_needle (needle, FALSE);
-        if (match != NULL && g_utf8_pointer_to_offset (text, match) > SEARCH_CONTEXT)
+        if (fuzzy_next (fuzzy, &match, &end) && g_utf8_pointer_to_offset (text, match) > SEARCH_CONTEXT)
             shown = g_utf8_offset_to_pointer (match, -SEARCH_CONTEXT);
     }
 

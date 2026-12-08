@@ -44,6 +44,7 @@
 #include "lib/strutil.h"
 #include "lib/util.h"  // Q_()
 #include "lib/widget.h"
+#include "lib/widget/quicksearch.h"
 
 /*** global variables ****************************************************************************/
 
@@ -218,6 +219,37 @@ listbox_search_start (WListbox *l)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The item that matches the search text best, or with @next the first one that matches from
+   @from on, wrapping around. */
+static int
+listbox_search_find_fuzzy (WListbox *l, int from, gboolean next)
+{
+    const int length = listbox_get_length (l);
+    int best = 0;
+    int found = -1;
+    int i;
+
+    for (i = 0; i < length; i++)
+    {
+        const int pos = (from + i) % length;
+        const WLEntry *e = listbox_get_nth_entry (l, pos);
+        const int score =
+            e->emphasis ? 0 : quick_search_fuzzy_score (e->text, l->search->str, FALSE);
+
+        if (score > best)
+        {
+            best = score;
+            found = pos;
+            if (next)
+                break;
+        }
+    }
+
+    return found;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* First item containing the search text, starting at @from and wrapping around. */
 static int
 listbox_search_find (WListbox *l, int from)
@@ -233,6 +265,8 @@ listbox_search_find (WListbox *l, int from)
         return -1;
     if (l->search->len == 0)
         return l->current;
+    if (l->fuzzy_search)
+        return listbox_search_find_fuzzy (l, from, from != l->current);
 
     needle = str_create_search_needle (l->search->str, FALSE);
 
@@ -767,6 +801,7 @@ listbox_new (int y, int x, int height, int width, gboolean deletable, lcback_fn 
     l->search = NULL;
     l->search_chpoint = 0;
     l->quick_search = FALSE;
+    l->fuzzy_search = FALSE;
 
     return l;
 }

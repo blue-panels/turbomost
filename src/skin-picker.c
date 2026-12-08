@@ -81,6 +81,7 @@ skin_picker_run (void (*apply) (void))
     dialog->data.p = &picker;
     picker.list = listbox_new (1, 1, lines, cols, FALSE, NULL);
     picker.list->quick_search = TRUE;
+    picker.list->fuzzy_search = TRUE;
     for (guint i = 0; i < names->len; i++)
     {
         const char *name = g_ptr_array_index (names, i);

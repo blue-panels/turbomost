@@ -13,6 +13,8 @@ const char *mm_json_string (JsonObject *object, const char *member);
 gint64 mm_json_integer (JsonObject *object, const char *member);
 GPtrArray *mm_json_posts (JsonNode *root, GError **error);
 GPtrArray *mm_json_channels (JsonNode *root, GError **error);
+/* NULL if it is not a channel */
+channel_t *mm_json_channel (JsonObject *object);
 post_t *mm_json_post (JsonObject *object);
 char *mm_json_post_body (const char *channel_id, const char *message, const char *pending_id,
                          const char *root_id, const GPtrArray *file_ids);
@@ -20,6 +22,11 @@ char *mm_json_uploaded_id (JsonObject *object);
 char *mm_json_edit_body (const char *message);
 char *mm_json_view_body (const char *channel_id);
 char *mm_json_search_body (const char *terms);
+char *mm_json_term_body (const char *term);
+char *mm_json_member_body (const char *user_id);
+char *mm_json_direct_body (const char *user_id, const char *other_id);
+char *mm_json_channel_body (const char *team_id, const char *handle, const char *name,
+                            gboolean private_channel);
 
 char *mm_json_password_body (const char *id, const char *password, const char *mfa);
 

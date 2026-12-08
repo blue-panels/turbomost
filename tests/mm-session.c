@@ -179,6 +179,168 @@ session_finish (mm_session_t *session)
 }
 
 static void
+ws_reconnect (void)
+{
+    ws_notify (WS_RETRYING, NULL, ws_data);
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+}
+
+/* The same channels after a break of the connection */
+static void
+relist (void)
+{
+    respond ("GET", "/users/me/teams/core/channels", 200,
+             "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\"},"
+             "{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"}]");
+}
+
+static void
+test_membership (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const GPtrArray *channels = mm_session_channels (session);
+    const GPtrArray *choices;
+    const channel_t *channel;
+    const guint version = mm_session_version (session);
+    gboolean busy;
+    gsize len;
+    const char *body;
+
+    mm_session_set_notifications (session, FALSE);
+    memset (events, 0, sizeof (events));
+
+    // The first message of someone new brings the channel.
+    ws_notify (WS_TEXT, "{\"event\":\"posted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"hi\\\",\\\"channel_id\\\":\\\"new\\\",\\\"user_id\\\":\\\"eve\\\","
+               "\\\"create_at\\\":1700000001000,\\\"message\\\":\\\"hi\\\"}\"}}", ws_data);
+    // The event of the channel itself asks for nothing more.
+    ws_notify (WS_TEXT, "{\"event\":\"direct_added\",\"data\":{},\"broadcast\":{\"channel_id\":\"new\"}}",
+               ws_data);
+    respond ("GET", "/channels/new/members/me", 200,
+             "{\"channel_id\":\"new\",\"msg_count\":0,\"mention_count\":1}");
+    respond ("GET", "/channels/new", 200,
+             "{\"id\":\"new\",\"team_id\":\"\",\"type\":\"D\",\"name\":\"eve__me\",\"total_msg_count\":1}");
+    respond ("POST", "/users/ids", 200, "[{\"id\":\"eve\",\"username\":\"eva\"}]");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (channels->len, ==, 3);
+    channel = g_ptr_array_index ((GPtrArray *) channels, 2);
+    g_assert_cmpstr (channel->name, ==, "eva");
+    g_assert_cmpstr (channel->team_id, ==, "core");
+    g_assert_cmpint (channel->unread, ==, 1);
+    g_assert_cmpint (channel->mentions, ==, 1);
+    g_assert_cmpuint (mm_session_version (session), !=, version);
+    g_assert_cmpuint (events[MM_OPENED], ==, 0);
+
+    // Others come and go.
+    ws_notify (WS_TEXT, "{\"event\":\"user_added\",\"data\":{\"user_id\":\"bob\"},"
+               "\"broadcast\":{\"channel_id\":\"other\"}}", ws_data);
+    ws_notify (WS_TEXT, "{\"event\":\"user_removed\",\"data\":{\"user_id\":\"bob\"},"
+               "\"broadcast\":{\"channel_id\":\"general\"}}", ws_data);
+    g_assert_null (worker->request);
+    g_assert_cmpuint (channels->len, ==, 3);
+
+    // A channel the user is not in is not added, and the refusal is no end of the session.
+    ws_notify (WS_TEXT, "{\"event\":\"user_added\",\"data\":{\"user_id\":\"me\"},"
+               "\"broadcast\":{\"channel_id\":\"other\"}}", ws_data);
+    respond ("GET", "/channels/other/members/me", 403, "{}");
+    g_assert_cmpuint (channels->len, ==, 3);
+    g_assert_true (mm_session_ready (session));
+
+    // Every letter is a search, and only the last one waits for its turn.
+    mm_session_find (session, FALSE, "d");
+    mm_session_find (session, FALSE, "de");
+    mm_session_find (session, FALSE, "dev");
+    respond ("POST", "/teams/core/channels/search", 200, "[{\"id\":\"d\",\"type\":\"O\",\"name\":\"d\"}]");
+    choices = mm_session_choices (session, &busy);
+    g_assert_true (busy);
+    g_assert_cmpuint (choices->len, ==, 0);
+    respond ("POST", "/teams/core/channels/search", 200,
+             "[{\"id\":\"dev\",\"type\":\"O\",\"name\":\"dev\",\"display_name\":\"Dev\"},"
+             "{\"id\":\"old\",\"type\":\"O\",\"name\":\"old\",\"delete_at\":5}]");
+    g_assert_null (worker->request);
+    choices = mm_session_choices (session, &busy);
+    g_assert_false (busy);
+    g_assert_cmpuint (choices->len, ==, 1);
+    g_assert_cmpstr (((const mm_choice_t *) g_ptr_array_index ((GPtrArray *) choices, 0))->label, ==, "Dev");
+
+    mm_session_join (session, "dev");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_cmpmem (body, len, "{\"user_id\":\"me\"}", strlen ("{\"user_id\":\"me\"}"));
+    respond ("POST", "/channels/dev/members", 201, "{\"channel_id\":\"dev\"}");
+    ws_notify (WS_TEXT, "{\"event\":\"user_added\",\"data\":{\"user_id\":\"me\"},"
+               "\"broadcast\":{\"channel_id\":\"dev\"}}", ws_data);
+    respond ("GET", "/channels/dev/members/me", 200, "{\"channel_id\":\"dev\",\"msg_count\":7}");
+    respond ("GET", "/channels/dev", 200,
+             "{\"id\":\"dev\",\"team_id\":\"core\",\"type\":\"O\",\"name\":\"dev\",\"total_msg_count\":7}");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_OPENED], ==, 1);
+    g_assert_cmpuint (channels->len, ==, 4);
+    // One that is in the list is only opened.
+    mm_session_join (session, "dev");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_OPENED], ==, 2);
+
+    // A name with no Latin letters gets an address all the same.
+    mm_session_create (session, "core", "\320\237\320\273\320\260\320\275", TRUE);
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"name\":\"channel-"));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"type\":\"P\""));
+    respond ("POST", "/channels", 400, "{}");
+    g_assert_cmpuint (events[MM_CHANNEL_FAILED], ==, 1);
+    mm_session_create (session, "core", "Big  Plan!", FALSE);
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"name\":\"big-plan\""));
+    respond ("POST", "/channels", 201, "{\"id\":\"plan\",\"team_id\":\"core\",\"type\":\"O\",\"name\":\"big-plan\"}");
+    g_assert_cmpuint (events[MM_OPENED], ==, 3);
+
+    mm_session_find (session, TRUE, "");
+    g_assert_null (worker->request);
+    mm_session_find (session, TRUE, "al");
+    respond ("POST", "/users/search", 200,
+             "[{\"id\":\"al\",\"username\":\"alex\",\"first_name\":\"Alex\",\"last_name\":\"Li\",\"nickname\":\"A\"}]");
+    choices = mm_session_choices (session, &busy);
+    g_assert_cmpstr (((const mm_choice_t *) g_ptr_array_index ((GPtrArray *) choices, 0))->label, ==,
+                     "alex  Alex Li (A)");
+    mm_session_direct (session, "al");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_cmpmem (body, len, "[\"me\",\"al\"]", strlen ("[\"me\",\"al\"]"));
+    respond ("POST", "/channels/direct", 201, "{\"id\":\"dm\",\"team_id\":\"\",\"type\":\"D\",\"name\":\"al__me\"}");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_OPENED], ==, 4);
+    channel = g_ptr_array_index ((GPtrArray *) channels, channels->len - 1);
+    g_assert_cmpstr (channel->name, ==, "alex");
+
+    // Left with a request for the channel waiting behind
+    mm_session_leave (session, general);
+    mm_session_thread (session, general, "p1");
+    respond ("DELETE", "/channels/general/members/me", 200, "{}");
+    g_assert_true (general->gone);
+    g_assert_null (worker->request);
+    g_assert_cmpuint (channels->len, ==, 5);
+    ws_notify (WS_TEXT, "{\"event\":\"user_removed\",\"data\":{\"channel_id\":\"general\",\"remover_id\":\"me\"}}",
+               ws_data);
+    ws_notify (WS_TEXT, "{\"event\":\"user_removed\",\"data\":{\"channel_id\":\"dev\",\"remover_id\":\"bob\"}}",
+               ws_data);
+    g_assert_cmpuint (channels->len, ==, 4);
+    ws_notify (WS_TEXT, "{\"event\":\"channel_deleted\",\"data\":{\"channel_id\":\"plan\"}}", ws_data);
+    g_assert_cmpuint (channels->len, ==, 3);
+
+    // What came and went while there was no connection
+    ws_reconnect ();
+    respond ("GET", "/users/me/teams/core/channels", 200,
+             "[{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"},{\"id\":\"late\",\"type\":\"P\",\"name\":\"late\"}]");
+    g_assert_cmpuint (channels->len, ==, 1);
+    respond ("GET", "/channels/late/members/me", 200, "{\"channel_id\":\"late\",\"msg_count\":2}");
+    respond ("GET", "/channels/late", 200,
+             "{\"id\":\"late\",\"team_id\":\"core\",\"type\":\"P\",\"name\":\"late\",\"total_msg_count\":5}");
+    channel = g_ptr_array_index ((GPtrArray *) channels, 1);
+    g_assert_cmpint (channel->unread, ==, 3);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
+static void
 test_rate_limit (const char *dir, const char *token)
 {
     mm_session_t *session = session_begin (dir, token);
@@ -286,13 +448,6 @@ test_history_order (const char *dir, const char *token, const char *page)
 }
 
 static void
-ws_reconnect (void)
-{
-    ws_notify (WS_RETRYING, NULL, ws_data);
-    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
-}
-
-static void
 test_reconnect (const char *dir, const char *token, const char *page)
 {
     mm_session_t *session = session_begin (dir, token);
@@ -316,15 +471,18 @@ test_reconnect (const char *dir, const char *token, const char *page)
     // A live event does not close the gap if the request for it fails.
     ws_posted ("live", "me", G_GINT64_CONSTANT (1700000020000));
     respond ("GET", "/channels/general/posts?since=1700000000999", 500, "{}");
+    relist ();
     ws_reconnect ();
     respond ("GET", "/channels/general/posts?since=1700000000999", 200,
              "{\"order\":[\"missed\"],\"posts\":{\"missed\":{\"id\":\"missed\",\"user_id\":\"bob\","
              "\"create_at\":1700000021000,\"message\":\"missed\"}}}");
+    relist ();
 
     // With the gap closed, live events move the mark again.
     ws_posted ("live2", "me", G_GINT64_CONSTANT (1700000030000));
     ws_reconnect ();
     respond ("GET", "/channels/general/posts?since=1700000030000", 200, "{\"order\":[]}");
+    relist ();
     mm_session_free (session);
 
     // The connection drops and returns while the first page is on its way.
@@ -333,6 +491,7 @@ test_reconnect (const char *dir, const char *token, const char *page)
     mm_session_select (session, general);
     ws_reconnect ();
     respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    relist ();
     respond ("GET", "/channels/general/posts?since=1700000000999", 200, "{\"order\":[]}");
     mm_session_free (session);
 }
@@ -664,6 +823,7 @@ main (void)
     respond ("GET", sync_path, 200,
              "{\"order\":[\"missed\"],\"posts\":{\"missed\":{\"id\":\"missed\",\"user_id\":\"bob\","
              "\"create_at\":1700000010000,\"message\":\"while offline\"}}}");
+    relist ();
     post = g_ptr_array_index (general->posts, general->posts->len - 1);
     g_assert_cmpstr (post->id, ==, "missed");
 
@@ -757,6 +917,7 @@ main (void)
     test_search (dir, token);
     test_delete (dir, token);
     test_files (dir, token);
+    test_membership (dir, token);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

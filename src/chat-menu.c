@@ -39,6 +39,11 @@ static const item_t message_items[] = {
 static const item_t channel_items[] = {
     { N_ ("&Find by name"), CK_Find },
     { N_ ("Next &unread"), CK_ChatNextUnread },
+    { NULL, CK_IgnoreKey },
+    { N_ ("&Join channel..."), CK_ChatJoin },
+    { N_ ("&Direct message..."), CK_ChatDirect },
+    { N_ ("&New channel..."), CK_ChatNewChannel },
+    { N_ ("&Leave channel..."), CK_ChatLeave },
 };
 static const item_t help_items[] = {
     { N_ ("&Keys"), CK_Help },

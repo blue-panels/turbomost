@@ -27,6 +27,15 @@ typedef enum
     MM_DELETE,
     MM_VIEW,
     MM_SEARCH,
+    MM_RELIST,         // the channels after a break of the connection
+    MM_MEMBER,         // whether the user is in a channel
+    MM_CHANNEL,
+    MM_FIND_CHANNELS,
+    MM_FIND_PEOPLE,
+    MM_JOIN,
+    MM_CREATE,
+    MM_DIRECT,
+    MM_LEAVE,
 } mm_operation_t;
 
 typedef struct
@@ -36,6 +45,9 @@ typedef struct
     char *body;
     char *team_id;
     char *post_id;
+    char *channel_id;  // of a channel not in the list
+    gboolean open;     // it when it is
+    gboolean announce; // it for what was posted there
     char *edit_base;
     char *team;
     channel_t *channel;
@@ -86,6 +98,12 @@ struct mm_session_t
     GPtrArray *found;
     guint search;        // the last search
     guint search_left;   // its requests to be answered
+    GPtrArray *choices;  // mm_choice_t
+    guint find;
+    guint find_left;
+    gboolean find_first; // The choices are those of the search before.
+    GPtrArray *left;     // Channels left, which requests may still refer to.
+    guint version;
     GHashTable *teams;
     GHashTable *users;
     char *me;
@@ -101,6 +119,7 @@ struct mm_session_t
 
 static void mm_start_next (mm_session_t *session);
 static void mm_start_file (mm_session_t *session);
+static gboolean mm_available (mm_session_t *session);
 static gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post,
                                const char *edit_base);
 
@@ -109,7 +128,8 @@ static gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t
 static const char *
 mm_job_method (const mm_job_t *job)
 {
-    return job->operation == MM_EDIT ? "PUT" : job->operation == MM_DELETE ? "DELETE"
+    return job->operation == MM_EDIT ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+        ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
 }
 
@@ -120,7 +140,37 @@ static gboolean
 mm_job_is_read (const mm_job_t *job)
 {
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
-        && job->operation != MM_VIEW;
+        && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
+        && job->operation != MM_DIRECT && job->operation != MM_LEAVE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+mm_job_is_find (const mm_job_t *job)
+{
+    return job->operation == MM_FIND_CHANNELS || job->operation == MM_FIND_PEOPLE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+mm_job_is_of_channel (const mm_job_t *job)
+{
+    return job->operation == MM_JOIN || job->operation == MM_CREATE || job->operation == MM_DIRECT
+        || job->operation == MM_LEAVE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A server may forbid this and allow the rest. */
+static gboolean
+mm_job_may_be_denied (const mm_job_t *job)
+{
+    return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
+        || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
+        || mm_job_is_find (job) || mm_job_is_of_channel (job)
+        || (job->channel != NULL && job->channel->gone);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -156,6 +206,7 @@ mm_job_free (mm_job_t *job)
     g_free (job->body);
     g_free (job->team_id);
     g_free (job->post_id);
+    g_free (job->channel_id);
     g_free (job->edit_base);
     g_free (job->team);
     g_free (job);
@@ -214,6 +265,13 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         session->search_left--;
         session->notify (MM_FOUND, NULL, session->notify_data);
     }
+    if (mm_job_is_find (job) && job->search == session->find)
+    {
+        session->find_left--;
+        session->notify (MM_CHOICES, NULL, session->notify_data);
+    }
+    if (mm_job_is_of_channel (job) || job->open)
+        session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
     if (job->operation == MM_POSTS || job->operation == MM_BEFORE)
         job->channel->loading = FALSE;
     if (job->operation == MM_EDIT)
@@ -430,7 +488,7 @@ mm_refresh_names (mm_session_t *session)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-mm_add_channels (mm_session_t *session, const mm_job_t *job, GPtrArray *channels)
+mm_add_channels (mm_session_t *session, const char *team_id, const char *team, GPtrArray *channels)
 {
     g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
 
@@ -443,8 +501,8 @@ mm_add_channels (mm_session_t *session, const mm_job_t *job, GPtrArray *channels
             channel_free (channel);
             continue;
         }
-        channel->team = g_strdup (job->team);
-        channel->team_id = g_strdup (job->team_id);
+        channel->team = g_strdup (team);
+        channel->team_id = g_strdup (team_id);
         if (channel->type == 'D')
         {
             g_auto (GStrv) peers = g_strsplit (channel->handle, "__", 2);
@@ -459,10 +517,233 @@ mm_add_channels (mm_session_t *session, const mm_job_t *job, GPtrArray *channels
             }
         }
         g_ptr_array_add (session->channels, channel);
+        session->version++;
     }
 
     mm_refresh_names (session);
     mm_queue_users (session, ids);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Add one channel. It may be in the list already. */
+static channel_t *
+mm_add_channel (mm_session_t *session, JsonObject *object)
+{
+    g_autoptr (GPtrArray) channels = g_ptr_array_new_with_free_func (channel_free);
+    channel_t *channel = mm_json_channel (object);
+    const char *team_id = mm_json_string (object, "team_id");
+    const char *team;
+    g_autofree char *id = NULL;
+
+    if (channel == NULL)
+        return NULL;
+    id = g_strdup (channel->id);
+    // Direct messages belong to no team and are shown in the first one.
+    if ((team_id == NULL || *team_id == '\0') && session->channels->len != 0)
+        team_id = ((const channel_t *) g_ptr_array_index (session->channels, 0))->team_id;
+    team = team_id != NULL ? g_hash_table_lookup (session->teams, team_id) : NULL;
+    g_ptr_array_add (channels, channel);
+    mm_add_channels (session, team_id, team, channels);
+    return mm_find_channel (session, id);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_drop_channel (mm_session_t *session, channel_t *channel)
+{
+    gboolean found = FALSE;
+    guint index;
+
+    if (!g_ptr_array_find (session->channels, channel, &index))
+        return;
+
+    g_ptr_array_add (session->left, g_ptr_array_steal_index (session->channels, index));
+    channel->gone = TRUE;
+    session->version++;
+    if (session->selected == channel)
+        session->selected = NULL;
+    for (guint i = session->found->len; i > 0; i--)
+        if (((const mm_found_t *) g_ptr_array_index (session->found, i - 1))->channel == channel)
+        {
+            g_ptr_array_remove_index (session->found, i - 1);
+            found = TRUE;
+        }
+    if (found)
+        session->notify (MM_FOUND, NULL, session->notify_data);
+    session->notify (MM_CHANNELS, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A request that is under way for a channel not in the list */
+static mm_job_t *
+mm_fetching (mm_session_t *session, const char *id)
+{
+    if (session->active != NULL && g_strcmp0 (session->active->channel_id, id) == 0
+        && (session->active->operation == MM_MEMBER || session->active->operation == MM_CHANNEL))
+        return session->active;
+    for (GList *l = session->queue.head; l != NULL; l = l->next)
+    {
+        mm_job_t *job = l->data;
+
+        if (g_strcmp0 (job->channel_id, id) == 0
+            && (job->operation == MM_MEMBER || job->operation == MM_CHANNEL))
+            return job;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Get a channel that the user is in, which is to be made sure of first: anyone may get a public
+   one. */
+static void
+mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gboolean announce)
+{
+    channel_t *channel = mm_find_channel (session, id);
+    mm_job_t *job;
+
+    if (channel != NULL)
+    {
+        if (open)
+            session->notify (MM_OPENED, channel, session->notify_data);
+        return;
+    }
+
+    job = mm_fetching (session, id);
+    if (job == NULL)
+    {
+        g_autofree char *part = mm_url_part (id);
+
+        job = mm_queue (session, MM_MEMBER, g_strdup_printf ("/channels/%s/members/me", part), NULL,
+                        FALSE);
+        job->channel_id = g_strdup (id);
+    }
+    job->open |= open;
+    job->announce |= announce;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The channels that came and went while there was no connection */
+static void
+mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *channels)
+{
+    g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
+    for (guint i = 0; i < channels->len; i++)
+    {
+        const channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, i);
+
+        g_hash_table_add (ids, channel->id);
+        mm_fetch_channel (session, channel->id, FALSE, FALSE);
+    }
+    for (guint i = session->channels->len; i > 0; i--)
+    {
+        channel_t *channel = g_ptr_array_index (session->channels, i - 1);
+
+        if (g_strcmp0 (channel->team_id, team_id) == 0 && !g_hash_table_contains (ids, channel->id))
+            mm_drop_channel (session, channel);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_choice_free (gpointer data)
+{
+    mm_choice_t *choice = data;
+
+    g_free (choice->id);
+    g_free (choice->label);
+    g_free (choice);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+mm_person_label (JsonObject *object)
+{
+    static const char *const members[] = { "first_name", "last_name", "nickname" };
+    GString *label = g_string_new (mm_json_string (object, "username"));
+    g_autofree char *line = NULL;
+
+    for (guint i = 0; i < G_N_ELEMENTS (members); i++)
+    {
+        const char *name = mm_json_string (object, members[i]);
+
+        if (name != NULL && *name != '\0')
+            g_string_append_printf (label, i == 0 ? "  %s" : i == 1 ? " %s" : " (%s)", name);
+    }
+    line = g_string_free (label, FALSE);
+    return model_label (line);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array)
+{
+    const gboolean people = job->operation == MM_FIND_PEOPLE;
+
+    if (array == NULL)
+        return FALSE;
+    if (job->search != session->find)
+        return TRUE;
+
+    session->find_left--;
+    if (session->find_first)
+        g_ptr_array_set_size (session->choices, 0);
+    session->find_first = FALSE;
+    for (guint i = 0; i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *object = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        const char *id = object != NULL ? mm_json_string (object, "id") : NULL;
+        const char *handle = object != NULL ? mm_json_string (object, people ? "username" : "name") : NULL;
+        mm_choice_t *choice;
+
+        if (id == NULL || *id == '\0' || handle == NULL || mm_json_integer (object, "delete_at") != 0
+            || (!people && g_strcmp0 (mm_json_string (object, "type"), "O") != 0))
+            continue;
+
+        choice = g_new0 (mm_choice_t, 1);
+        choice->id = g_strdup (id);
+        if (people)
+        {
+            choice->label = mm_person_label (object);
+            g_hash_table_replace (session->users, g_strdup (id), model_label (handle));
+        }
+        else
+        {
+            const char *display = mm_json_string (object, "display_name");
+            g_autofree char *name = model_label (display != NULL && *display != '\0' ? display : handle);
+
+            choice->label = g_hash_table_size (session->teams) > 1
+                ? g_strdup_printf ("%s  (%s)", name, job->team) : g_strdup (name);
+        }
+        g_ptr_array_add (session->choices, choice);
+    }
+    session->notify (MM_CHOICES, NULL, session->notify_data);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_desktop_notify (const mm_session_t *session, const channel_t *channel)
+{
+    char command[] = "notify-send";
+    char separator[] = "--";
+    char message[] = "New Mattermost message";
+    char *argv[] = { command, separator, channel->name, message, NULL };
+
+    if (session->notifications)
+        g_spawn_async (NULL, argv, NULL,
+                       G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                       NULL, NULL, NULL, NULL);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -691,6 +972,22 @@ mm_ws_sync (mm_session_t *session)
         if (channel->loaded)
             mm_sync_channel (session, channel);
     }
+    if (session->ws_epoch > 1)
+    {
+        GHashTableIter iter;
+        gpointer team;
+
+        g_hash_table_iter_init (&iter, session->teams);
+        while (g_hash_table_iter_next (&iter, &team, NULL))
+        {
+            g_autofree char *part = mm_url_part (team);
+            mm_job_t *job = mm_queue (session, MM_RELIST,
+                                      g_strdup_printf ("/users/me/teams/%s/channels", part), NULL,
+                                      FALSE);
+
+            job->team_id = g_strdup (team);
+        }
+    }
     mm_start_next (session);
 }
 
@@ -725,6 +1022,47 @@ mm_active_view (mm_session_t *session, const channel_t *channel)
     mm_job_t *job = session->active;
 
     return job != NULL && job->operation == MM_VIEW && job->channel == channel ? job : NULL;
+}
+
+/* The user came to a channel or went from one. FALSE for another event */
+static gboolean
+mm_ws_membership (mm_session_t *session, const char *event, JsonObject *root, JsonObject *data)
+{
+    JsonNode *node = json_object_get_member (root, "broadcast");
+    JsonObject *broadcast = node != NULL && JSON_NODE_HOLDS_OBJECT (node)
+        ? json_node_get_object (node) : NULL;
+    const char *user = mm_json_string (data, "user_id");
+    const char *id = mm_json_string (data, "channel_id");
+    const gboolean added = strcmp (event, "user_added") == 0;
+    const gboolean removed = strcmp (event, "user_removed") == 0;
+    channel_t *channel;
+
+    if (id == NULL && broadcast != NULL)
+        id = mm_json_string (broadcast, "channel_id");
+
+    if (added || removed || strcmp (event, "channel_deleted") == 0)
+    {
+        // Others come and go too. The one removed is told of the channel and not of the user.
+        if (id == NULL || *id == '\0' || (added && g_strcmp0 (user, session->me) != 0)
+            || (removed && user != NULL && strcmp (user, session->me) != 0))
+            return TRUE;
+    }
+    else if (strcmp (event, "channel_created") != 0 && strcmp (event, "direct_added") != 0
+             && strcmp (event, "group_added") != 0)
+        return FALSE;
+
+    channel = id != NULL && *id != '\0' ? mm_find_channel (session, id) : NULL;
+    if (removed || strcmp (event, "channel_deleted") == 0)
+    {
+        if (channel != NULL)
+            mm_drop_channel (session, channel);
+    }
+    else if (id != NULL && *id != '\0' && channel == NULL)
+    {
+        mm_fetch_channel (session, id, FALSE, FALSE);
+        mm_start_next (session);
+    }
+    return TRUE;
 }
 
 static void
@@ -786,6 +1124,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
         }
         return;
     }
+    if (mm_ws_membership (session, event, root, data))
+        return;
     if (strcmp (event, "posted") != 0 && strcmp (event, "post_edited") != 0
         && strcmp (event, "post_deleted") != 0)
         return;
@@ -794,6 +1134,13 @@ mm_ws_message (mm_session_t *session, const char *payload)
     object = mm_ws_object (post_parser, mm_json_string (data, "post"));
     id = object != NULL ? mm_json_string (object, "channel_id") : NULL;
     channel = id != NULL ? mm_find_channel (session, id) : NULL;
+    if (channel == NULL && id != NULL && *id != '\0' && strcmp (event, "posted") == 0)
+    {
+        // The first message of someone new
+        mm_fetch_channel (session, id, FALSE,
+                          g_strcmp0 (mm_json_string (object, "user_id"), session->me) != 0);
+        mm_start_next (session);
+    }
     if (channel == NULL || (post = mm_json_post (object)) == NULL)
         return;
     post->deleted |= strcmp (event, "post_deleted") == 0;
@@ -820,18 +1167,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
                 view->unread++;
                 view->mentions += mentioned ? 1 : 0;
             }
-            if (session->notifications
-                && (mentioned || channel->type == 'D' || channel->type == 'G'))
-            {
-                char command[] = "notify-send";
-                char separator[] = "--";
-                char message[] = "New Mattermost message";
-                char *argv[] = { command, separator, channel->name, message, NULL };
-
-                g_spawn_async (NULL, argv, NULL,
-                               G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
-                               | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
-            }
+            if (mentioned || channel->type == 'D' || channel->type == 'G')
+                mm_desktop_notify (session, channel);
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         }
     }
@@ -980,7 +1317,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
 
         if (channels == NULL)
             return FALSE;
-        mm_add_channels (session, job, channels);
+        mm_add_channels (session, job->team_id, job->team, channels);
         return TRUE;
     }
     case MM_MEMBERS:
@@ -1125,6 +1462,65 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         }
         return TRUE;
     }
+    case MM_RELIST:
+    {
+        g_autoptr (GPtrArray) channels = mm_json_channels (root, NULL);
+
+        if (channels == NULL)
+            return FALSE;
+        mm_relist (session, job->team_id, channels);
+        return TRUE;
+    }
+    case MM_JOIN:
+        // Joined: the rest is as with a channel someone else added the user to.
+        mm_fetch_channel (session, job->channel_id, TRUE, FALSE);
+        return object != NULL;
+    case MM_MEMBER:
+        if (object != NULL && g_strcmp0 (mm_json_string (object, "channel_id"), job->channel_id) == 0)
+        {
+            g_autofree char *part = mm_url_part (job->channel_id);
+            mm_job_t *next = mm_queue (session, MM_CHANNEL, g_strdup_printf ("/channels/%s", part),
+                                       NULL, TRUE);
+
+            next->channel_id = g_strdup (job->channel_id);
+            next->open = job->open;
+            next->announce = job->announce;
+            next->unread = MAX (0, mm_json_integer (object, "msg_count"));  // read so far
+            next->mentions = MAX (0, mm_json_integer (object, "mention_count"));
+            return TRUE;
+        }
+        return FALSE;
+    case MM_CHANNEL:
+    case MM_CREATE:
+    case MM_DIRECT:
+    {
+        const gboolean known = object != NULL && mm_json_string (object, "id") != NULL
+            && mm_find_channel (session, mm_json_string (object, "id")) != NULL;
+        channel_t *channel = object != NULL && mm_json_integer (object, "delete_at") == 0
+            ? mm_add_channel (session, object) : NULL;
+
+        if (channel == NULL)
+            return FALSE;
+        if (job->operation == MM_CHANNEL && !known)
+        {
+            channel->unread = MAX (0, channel->total_posts - job->unread);
+            channel->mentions = job->mentions;
+        }
+        if (job->operation != MM_CHANNEL || job->open)
+            session->notify (MM_OPENED, channel, session->notify_data);
+        else
+            session->notify (MM_CHANNELS, NULL, session->notify_data);
+        if (job->announce && !known
+            && (channel->mentions > 0 || channel->type == 'D' || channel->type == 'G'))
+            mm_desktop_notify (session, channel);
+        return TRUE;
+    }
+    case MM_FIND_CHANNELS:
+    case MM_FIND_PEOPLE:
+        return mm_add_choices (session, job, array);
+    case MM_LEAVE:
+        mm_drop_channel (session, job->channel);
+        return TRUE;
     case MM_VIEW:
         job->channel->unread = job->unread;
         job->channel->mentions = job->mentions;
@@ -1212,11 +1608,8 @@ mm_request_done (mm_session_t *session, http_response_t *response)
     {
         const long status = response->status;
 
-        // A server may forbid to write to a channel, to change an old post or to search, and
-        // allow the rest.
         session->stopped |= status == 401
-            || (status == 403 && job->operation != MM_SEND && job->operation != MM_EDIT
-                && job->operation != MM_DELETE && job->operation != MM_SEARCH)
+            || (status == 403 && !mm_job_may_be_denied (job))
             || (status != 429 && !session->ready);
         if (status == 429)
         {
@@ -1244,6 +1637,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
                     : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
                     : job != NULL && job->operation == MM_SEARCH ? "Search failed."
+                    : job != NULL && mm_job_is_of_channel (job) ? "Channel request failed."
                     : "Mattermost request failed.");
     }
     else if (g_queue_is_empty (&session->queue) && !session->ready && !session->stopped)
@@ -1303,6 +1697,11 @@ mm_start_next (mm_session_t *session)
         g_autoptr (GError) error = NULL;
         http_request_t *request;
 
+        if ((job->operation == MM_SYNC || job->operation == MM_THREAD) && job->channel->gone)
+        {
+            mm_job_free (job);
+            continue;
+        }
         if ((job->operation == MM_VIEW || job->operation == MM_POSTS || job->operation == MM_BEFORE)
             && session->selected != job->channel)
         {
@@ -1402,6 +1801,8 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->channels = g_ptr_array_new_with_free_func (channel_free);
     session->trace = g_ptr_array_new_with_free_func (post_free);
     session->found = g_ptr_array_new_with_free_func (mm_found_free);
+    session->choices = g_ptr_array_new_with_free_func (mm_choice_free);
+    session->left = g_ptr_array_new_with_free_func (channel_free);
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->notifications = TRUE;
@@ -1432,6 +1833,8 @@ mm_session_free (mm_session_t *session)
     g_ptr_array_unref (session->channels);
     g_ptr_array_unref (session->trace);
     g_ptr_array_unref (session->found);
+    g_ptr_array_unref (session->choices);
+    g_ptr_array_unref (session->left);
     g_hash_table_unref (session->teams);
     g_hash_table_unref (session->users);
     g_free (session->token_file);
@@ -1471,6 +1874,198 @@ gboolean
 mm_session_online (const mm_session_t *session)
 {
     return session->ready && !session->stopped && session->ws_online;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_ready (mm_session_t *session)
+{
+    return session->ready && mm_available (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+guint
+mm_session_version (const mm_session_t *session)
+{
+    return session->version;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+GHashTable *
+mm_session_teams (const mm_session_t *session)
+{
+    return session->teams;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mm_job_t *
+mm_queue_find (mm_session_t *session, mm_operation_t operation, char *path, char *body)
+{
+    mm_job_t *job = mm_queue (session, operation, path, body, TRUE);
+
+    job->search = session->find;
+    session->find_left++;
+    return job;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_find (mm_session_t *session, gboolean people, const char *term)
+{
+    GHashTableIter iter;
+    gpointer team, name;
+
+    session->find++;
+    session->find_left = 0;
+    session->find_first = TRUE;
+    // Every letter typed is a search: those not begun are of no use.
+    for (GList *l = session->queue.head; l != NULL;)
+    {
+        GList *next = l->next;
+
+        if (mm_job_is_find (l->data))
+        {
+            mm_job_free (l->data);
+            g_queue_delete_link (&session->queue, l);
+        }
+        l = next;
+    }
+    if (!mm_session_ready (session) || (people && *term == '\0'))
+    {
+        g_ptr_array_set_size (session->choices, 0);
+        return;
+    }
+
+    if (people)
+        (void) mm_queue_find (session, MM_FIND_PEOPLE, g_strdup ("/users/search"),
+                              mm_json_term_body (term));
+    g_hash_table_iter_init (&iter, session->teams);
+    while (!people && g_hash_table_iter_next (&iter, &team, &name))
+    {
+        g_autofree char *id = mm_url_part (team);
+        mm_job_t *job = *term != '\0'
+            ? mm_queue_find (session, MM_FIND_CHANNELS,
+                             g_strdup_printf ("/teams/%s/channels/search", id),
+                             mm_json_term_body (term))
+            : mm_queue_find (session, MM_FIND_CHANNELS,
+                             g_strdup_printf ("/teams/%s/channels?page=0&per_page=100", id), NULL);
+
+        job->team = g_strdup (name);
+    }
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const GPtrArray *
+mm_session_choices (const mm_session_t *session, gboolean *busy)
+{
+    *busy = session->find_left != 0;
+    return session->choices;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_join (mm_session_t *session, const char *channel_id)
+{
+    g_autofree char *id = mm_url_part (channel_id);
+    mm_job_t *job;
+
+    if (!mm_session_ready (session))
+        session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
+    else if (mm_find_channel (session, channel_id) != NULL)
+        mm_fetch_channel (session, channel_id, TRUE, FALSE);
+    else
+    {
+        job = mm_queue (session, MM_JOIN, g_strdup_printf ("/channels/%s/members", id),
+                        mm_json_member_body (session->me), FALSE);
+        job->channel_id = g_strdup (channel_id);
+        mm_start_next (session);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_direct (mm_session_t *session, const char *user_id)
+{
+    if (!mm_session_ready (session))
+    {
+        session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
+        return;
+    }
+    (void) mm_queue (session, MM_DIRECT, g_strdup ("/channels/direct"),
+                     mm_json_direct_body (session->me, user_id), FALSE);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The part of the address. A name of other letters than Latin gets a random one. */
+static char *
+mm_channel_handle (const char *name)
+{
+    GString *handle = g_string_new (NULL);
+
+    for (const char *p = name; *p != '\0'; p++)
+        if (g_ascii_isalnum (*p))
+            g_string_append_c (handle, g_ascii_tolower (*p));
+        else if (handle->len != 0 && handle->str[handle->len - 1] != '-')
+            g_string_append_c (handle, '-');
+    while (handle->len != 0 && handle->str[handle->len - 1] == '-')
+        g_string_truncate (handle, handle->len - 1);
+    g_string_truncate (handle, MIN (handle->len, 64));
+    if (handle->len < 2 || !g_str_is_ascii (name))
+    {
+        g_autofree char *uuid = g_uuid_string_random ();
+
+        g_string_printf (handle, "channel-%.8s", uuid);
+    }
+    return g_string_free (handle, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_create (mm_session_t *session, const char *team_id, const char *name,
+                   gboolean private_channel)
+{
+    g_autofree char *handle = mm_channel_handle (name);
+
+    if (!mm_session_ready (session))
+    {
+        session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
+        return;
+    }
+    (void) mm_queue (session, MM_CREATE, g_strdup ("/channels"),
+                     mm_json_channel_body (team_id, handle, name, private_channel), FALSE);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_leave (mm_session_t *session, channel_t *channel)
+{
+    g_autofree char *id = mm_url_part (channel->id);
+    g_autofree char *me = NULL;
+    mm_job_t *job;
+
+    if (!mm_session_ready (session))
+    {
+        session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
+        return;
+    }
+    me = mm_url_part (session->me);
+    job = mm_queue (session, MM_LEAVE, g_strdup_printf ("/channels/%s/members/%s", id, me), NULL, FALSE);
+    job->channel = channel;
+    mm_start_next (session);
 }
 
 /* --------------------------------------------------------------------------------------------- */

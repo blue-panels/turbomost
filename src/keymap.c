@@ -105,7 +105,7 @@ keymap_register_commands (void)
         "Thread", "Reply", "Emoji", "Preview", "NewLine",
         "NextUnread", "Skin", "ConnectionLog", "Notifications", "SearchAll",
         "Attach", "PasteAny", "OpenFile", "Files",
-        "SignIn", "RemoveServer",
+        "SignIn", "RemoveServer", "JoinChannel", "NewChannel", "DirectMessage", "LeaveChannel",
     };
     guint i;
 

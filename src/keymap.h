@@ -25,6 +25,10 @@ enum
     CK_ChatFiles,
     CK_ChatSignIn,
     CK_ChatRemoveServer,
+    CK_ChatJoin,
+    CK_ChatNewChannel,
+    CK_ChatDirect,
+    CK_ChatLeave,
 };
 
 extern const global_keymap_t *chat_map;

@@ -225,6 +225,31 @@ invalid:
 
 /* --------------------------------------------------------------------------------------------- */
 
+channel_t *
+mm_json_channel (JsonObject *object)
+{
+    const char *id = mm_json_string (object, "id");
+    const char *name = mm_json_string (object, "name");
+    const char *display = mm_json_string (object, "display_name");
+    const char *type = mm_json_string (object, "type");
+    g_autofree char *label = NULL;
+    channel_t *channel;
+
+    if (id == NULL || *id == '\0' || name == NULL || *name == '\0'
+        || type == NULL || type[0] == '\0' || type[1] != '\0')
+        return NULL;
+
+    label = model_label (display != NULL && *display != '\0' ? display : name);
+    channel = channel_new (label);
+    channel->id = g_strdup (id);
+    channel->handle = g_strdup (name);
+    channel->type = type[0];
+    channel->total_posts = MAX (0, mm_json_integer (object, "total_msg_count"));
+    return channel;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 GPtrArray *
 mm_json_channels (JsonNode *root, GError **error)
 {
@@ -240,29 +265,18 @@ mm_json_channels (JsonNode *root, GError **error)
     {
         JsonNode *node = json_array_get_element (array, i);
         JsonObject *object = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
-        const char *id = object != NULL ? mm_json_string (object, "id") : NULL;
-        const char *name = object != NULL ? mm_json_string (object, "name") : NULL;
-        const char *display = object != NULL ? mm_json_string (object, "display_name") : NULL;
-        const char *type = object != NULL ? mm_json_string (object, "type") : NULL;
-        channel_t *channel;
+        channel_t *channel = object != NULL ? mm_json_channel (object) : NULL;
 
-        if (id == NULL || *id == '\0' || name == NULL || *name == '\0'
-            || type == NULL || type[0] == '\0' || type[1] != '\0')
+        if (channel == NULL)
         {
             g_ptr_array_unref (channels);
             goto invalid;
         }
         if (mm_json_integer (object, "delete_at") != 0)
-            continue;
         {
-            g_autofree char *label = model_label (display != NULL && *display != '\0' ? display : name);
-
-            channel = channel_new (label);
+            channel_free (channel);
+            continue;
         }
-        channel->id = g_strdup (id);
-        channel->handle = g_strdup (name);
-        channel->type = type[0];
-        channel->total_posts = MAX (0, mm_json_integer (object, "total_msg_count"));
         g_ptr_array_add (channels, channel);
     }
 
@@ -347,6 +361,62 @@ mm_json_search_body (const char *terms)
 
     json_object_set_string_member (object, "terms", terms);
     json_object_set_boolean_member (object, "is_or_search", FALSE);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_term_body (const char *term)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "term", term);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_member_body (const char *user_id)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "user_id", user_id);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_direct_body (const char *user_id, const char *other_id)
+{
+    g_autoptr (JsonGenerator) generator = json_generator_new ();
+    JsonNode *root = json_node_new (JSON_NODE_ARRAY);
+    JsonArray *array = json_array_new ();
+    char *data;
+
+    json_array_add_string_element (array, user_id);
+    json_array_add_string_element (array, other_id);
+    json_node_take_array (root, array);
+    json_generator_set_root (generator, root);
+    data = json_generator_to_data (generator, NULL);
+    json_node_unref (root);
+    return data;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_channel_body (const char *team_id, const char *handle, const char *name,
+                      gboolean private_channel)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "team_id", team_id);
+    json_object_set_string_member (object, "name", handle);
+    json_object_set_string_member (object, "display_name", name);
+    json_object_set_string_member (object, "type", private_channel ? "P" : "O");
     return mm_json_body (object);
 }
 

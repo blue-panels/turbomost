@@ -29,6 +29,7 @@
 #include "keymap.h"
 #include "login.h"
 #include "mm-session.h"
+#include "pick-window.h"
 #include "picture-window.h"
 #include "search-window.h"
 #include "servers.h"
@@ -59,6 +60,7 @@ typedef struct
     const char *name;  // the host with no "https://"
     mm_session_t *session;
     gboolean listed;   // its channels are in the tree
+    guint version;     // of the channels in the tree
     gboolean online;
 } chat_server_t;
 
@@ -95,6 +97,9 @@ static struct
     int files_pages;
     GPtrArray *found;  // mm_found_t of the demo
     char *open_path;   // a file to be opened when it comes
+    const char *notice; // to be shown when the dialog is idle
+    mm_session_t *pick; // where a channel or a person is looked for
+    gboolean pick_people;
     char *show_path;   // a picture to be shown when the dialog is idle
     char *goto_id;     // a post to select when its thread is loaded
     gboolean notifications;
@@ -126,6 +131,8 @@ static struct
 /* --------------------------------------------------------------------------------------------- */
 
 static void chat_layout (void);
+static void chat_servers_changed (void);
+static void chat_open_node (mctree_node_t *node);
 static void chat_show_files (gboolean show);
 static void chat_files_update (void);
 static void chat_files_older (void);
@@ -919,15 +926,38 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     else if (event == MM_CHANNELS)
     {
         const GPtrArray *channels = mm_session_channels (server->session);
-        const gboolean listed = server->listed;
+        const gboolean gone = chat.channel != NULL && chat.channel->gone;
+        const gboolean changed = server->version != mm_session_version (server->session);
 
         server->listed = channels->len != 0;
-        if (chat.channel == NULL && channels->len != 0)
+        server->version = mm_session_version (server->session);
+        if ((chat.channel == NULL || gone) && channels->len != 0)
             chat_select_channel (g_ptr_array_index ((GPtrArray *) channels, 0));
-        if (listed != server->listed)
+        else if (gone)
+            chat_select_channel (NULL);
+        if (gone)
+            chat_servers_changed ();
+        else if (changed)
             chat_tree_build ();
         else
             chat_tree_refresh (chat_tree_current ());
+    }
+    else if (event == MM_OPENED)
+    {
+        mctree_node_t *node;
+
+        if (server->version != mm_session_version (server->session))
+        {
+            server->listed = TRUE;
+            server->version = mm_session_version (server->session);
+            chat_tree_build ();
+        }
+        node = chat_tree_find (chat.tree->root, channel);
+        if (node != NULL)
+        {
+            chat_open_node (node);
+            widget_select (WIDGET (chat.area));
+        }
     }
     else if (channel != NULL && channel == chat.channel)
     {
@@ -946,6 +976,14 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         if (chat.goto_id != NULL && feed_show_post (chat.thread_feed, chat.goto_id))
             g_clear_pointer (&chat.goto_id, g_free);
     }
+    if (event == MM_CHANNEL_FAILED)
+    {
+        // Not from here, as with the files below.
+        chat.notice = _ ("The server did not allow it, or there is no connection.");
+        widget_idle (WIDGET (chat.dlg), TRUE);
+    }
+    if (event == MM_CHOICES)
+        pick_window_update ();
     if (event == MM_FOUND)
         search_window_update ();
     if (event == MM_FILE)
@@ -2587,6 +2625,7 @@ chat_server_disconnect (chat_server_t *server)
     mm_session_t *session = g_steal_pointer (&server->session);
 
     server->listed = server->online = FALSE;
+    server->version = 0;
     if (session == NULL)
         return;
 
@@ -2730,6 +2769,160 @@ chat_remove_server (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The session to ask for a channel; NULL if there is none. */
+static mm_session_t *
+chat_channel_session (const char *title)
+{
+    chat_server_t *server;
+
+    if (chat.servers->len == 0)
+    {
+        message (0, title, "%s", _ ("There is no connection in the demo."));
+        return NULL;
+    }
+    server = chat_many_servers () ? chat_pick_server (title) : g_ptr_array_index (chat.servers, 0);
+    if (server == NULL)
+        return NULL;
+    if (server->session == NULL || !mm_session_ready (server->session))
+    {
+        message (D_ERROR, title, "%s", _ ("The server is not connected."));
+        return NULL;
+    }
+    return server->session;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_pick_start (const char *term)
+{
+    mm_session_find (chat.pick, chat.pick_people, term);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const GPtrArray *
+chat_pick_found (gboolean *busy)
+{
+    return mm_session_choices (chat.pick, busy);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_join (gboolean people)
+{
+    static const pick_source_t source = { chat_pick_start, chat_pick_found };
+    const char *title = people ? _ ("Direct message") : _ ("Join channel");
+    g_autofree char *id = NULL;
+
+    chat.pick = chat_channel_session (title);
+    if (chat.pick == NULL)
+        return;
+    chat.pick_people = people;
+    id = pick_window_run (title, people ? _ ("Enter opens the messages") : _ ("Enter joins the channel"),
+                          &source);
+    if (id == NULL)
+        return;
+    if (people)
+        mm_session_direct (chat.pick, id);
+    else
+        mm_session_join (chat.pick, id);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The team of a new channel; NULL if cancelled */
+static char *
+chat_pick_team (const mm_session_t *session)
+{
+    g_autoptr (GPtrArray) ids = g_ptr_array_new ();
+    GHashTable *teams = mm_session_teams (session);
+    GHashTableIter iter;
+    gpointer id, name;
+    Listbox *list;
+    int index;
+
+    g_hash_table_iter_init (&iter, teams);
+    if (g_hash_table_size (teams) == 1 && g_hash_table_iter_next (&iter, &id, &name))
+        return g_strdup (id);
+    if (g_hash_table_size (teams) == 0)
+        return NULL;
+
+    list = listbox_window_new ((int) g_hash_table_size (teams), 40, _ ("Team"), NULL);
+    while (g_hash_table_iter_next (&iter, &id, &name))
+    {
+        g_ptr_array_add (ids, id);
+        LISTBOX_APPEND_TEXT (list, 0, name, NULL, FALSE);
+    }
+    index = listbox_run (list);
+    return index >= 0 ? g_strdup (g_ptr_array_index (ids, index)) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_new_channel (void)
+{
+    mm_session_t *session = chat_channel_session (_ ("New channel"));
+    g_autofree char *team = session != NULL ? chat_pick_team (session) : NULL;
+    g_autofree char *name = NULL;
+    gboolean private_channel = FALSE;
+    quick_widget_t widgets[] = {
+        QUICK_LABELED_INPUT (_ ("Name"), input_label_above, "", NULL, &name, NULL, FALSE, FALSE,
+                             INPUT_COMPLETE_NONE),
+        QUICK_CHECKBOX (_ ("&Private: only those invited"), &private_channel, NULL),
+        QUICK_START_BUTTONS (TRUE, TRUE),
+        QUICK_BUTTON (_ ("C&reate"), B_ENTER, NULL, NULL),
+        QUICK_BUTTON (_ ("&Cancel"), B_CANCEL, NULL, NULL),
+        QUICK_END,
+    };
+    quick_dialog_t dialog = {
+        .rect = { -1, -1, 0, MIN (COLS, 50) },
+        .title = _ ("New channel"),
+        .widgets = widgets,
+    };
+
+    if (team == NULL || quick_dialog (&dialog) != B_ENTER)
+        return;
+    g_strstrip (name);
+    if (*name == '\0' || g_utf8_strlen (name, -1) > 64)
+        message (D_ERROR, _ ("New channel"), "%s", _ ("The name must have 1 to 64 letters."));
+    else
+        mm_session_create (session, team, name, private_channel);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_leave (void)
+{
+    channel_t *channel = chat.channel;
+    g_autofree char *question = NULL;
+
+    if (chat.session == NULL || channel == NULL)
+    {
+        message (0, _ ("Leave channel"), "%s", _ ("There is no channel to leave."));
+        return;
+    }
+    if (channel->type == 'D' || channel->type == 'G')
+    {
+        message (0, _ ("Leave channel"), "%s", _ ("Direct messages cannot be left."));
+        return;
+    }
+    question = g_strdup_printf ("%s\n\n%s%s", _ ("Leave this channel?"), channel->name,
+                                channel->type == 'P'
+                                ? _ ("\n\nIt is private: to come back you must be invited.") : "");
+    query_set_sel (1);
+    if (query_dialog (_ ("Leave channel"), question, D_ERROR, 2, _ ("&Leave"), _ ("&Cancel")) != 0)
+        return;
+    // The network goes on while the question is asked.
+    if (chat.channel == channel && chat.session != NULL)
+        mm_session_leave (chat.session, channel);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_execute (long command)
 {
@@ -2800,6 +2993,22 @@ chat_execute (long command)
 
     case CK_ChatSkin:
         skin_picker_run (chat_apply_skin);
+        return MSG_HANDLED;
+
+    case CK_ChatJoin:
+        chat_join (FALSE);
+        return MSG_HANDLED;
+
+    case CK_ChatDirect:
+        chat_join (TRUE);
+        return MSG_HANDLED;
+
+    case CK_ChatNewChannel:
+        chat_new_channel ();
+        return MSG_HANDLED;
+
+    case CK_ChatLeave:
+        chat_leave ();
         return MSG_HANDLED;
 
     case CK_ChatSignIn:
@@ -2916,6 +3125,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         g_autofree char *path = g_steal_pointer (&chat.show_path);
 
         widget_idle (w, FALSE);
+        if (chat.notice != NULL)
+        {
+            const char *notice = chat.notice;
+
+            chat.notice = NULL;
+            message (D_ERROR, _ ("Channel"), "%s", notice);
+        }
         if (path != NULL)
             chat_view_file (path);
         return MSG_HANDLED;

@@ -65,6 +65,7 @@ typedef struct
     gboolean loaded;
     gboolean loading;
     gboolean older;
+    gboolean gone;   // The user is not in the channel any more.
 } channel_t;
 
 channel_t *channel_new (const char *name);

@@ -18,6 +18,9 @@ typedef enum
     MM_EDIT_FAILED,
     MM_FOUND,
     MM_FILE,
+    MM_CHOICES,
+    MM_OPENED,         // a channel joined, made or asked for
+    MM_CHANNEL_FAILED, // one that could not be joined, made or left
     MM_POST,
 } mm_event_t;
 
@@ -27,6 +30,13 @@ typedef struct
     post_t *post;
 } mm_found_t;
 
+/* A public channel or a user found */
+typedef struct
+{
+    char *id;
+    char *label;
+} mm_choice_t;
+
 // Called by the UI thread through the HTTP worker's select channel.
 typedef void (*mm_event_fn) (mm_event_t event, channel_t *channel, void *data);
 
@@ -35,10 +45,29 @@ mm_session_t *mm_session_new (const char *host, const char *token_file, const ch
 void mm_session_free (mm_session_t *session);
 
 const GPtrArray *mm_session_channels (const mm_session_t *session);
+/* Changes when channels come or go. MM_CHANNELS tells of that. */
+guint mm_session_version (const mm_session_t *session);
+/* The names of the teams by their IDs */
+GHashTable *mm_session_teams (const mm_session_t *session);
 const GPtrArray *mm_session_trace (const mm_session_t *session);
 const char *mm_session_status (const mm_session_t *session);
 /* Whether new messages come */
 gboolean mm_session_online (const mm_session_t *session);
+/* Whether it can be asked for anything */
+gboolean mm_session_ready (mm_session_t *session);
+
+/* Look for people, or for public channels, which with no term are all there. MM_CHOICES tells of
+   the results. */
+void mm_session_find (mm_session_t *session, gboolean people, const char *term);
+/* mm_choice_t; busy while more may come */
+const GPtrArray *mm_session_choices (const mm_session_t *session, gboolean *busy);
+/* MM_OPENED or MM_CHANNEL_FAILED tells how these end. */
+void mm_session_join (mm_session_t *session, const char *channel_id);
+void mm_session_direct (mm_session_t *session, const char *user_id);
+void mm_session_create (mm_session_t *session, const char *team_id, const char *name,
+                        gboolean private_channel);
+/* The channel goes from the list, MM_CHANNEL_FAILED tells that it does not. */
+void mm_session_leave (mm_session_t *session, channel_t *channel);
 /* Search all teams. Empty terms drop what was found. MM_FOUND tells of the results. */
 void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */

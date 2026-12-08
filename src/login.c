@@ -11,6 +11,7 @@
 #include "lib/tty/tty.h"
 #include "lib/widget.h"
 
+#include "browser.h"
 #include "login.h"
 #include "desktop-login.h"
 #include "mm-api.h"
@@ -30,7 +31,6 @@ login_open_browser (WButton *button, int action)
     Widget *field = widget_find_by_id (WIDGET (dialog), host_id);
     g_autofree char *host = g_strstrip (input_get_text (INPUT (field)));
     g_autofree char *url = NULL;
-    g_autoptr (GError) error = NULL;
 
     (void) action;
     if (!mm_api_host_valid (host))
@@ -40,7 +40,7 @@ login_open_browser (WButton *button, int action)
     }
 
     url = g_strconcat (host, g_str_has_suffix (host, "/") ? "login" : "/login", (char *) NULL);
-    if (!g_app_info_launch_default_for_uri (url, NULL, &error))
+    if (!browser_open (url))
         message (D_ERROR, _ ("Sign in"), "%s", _ ("Could not open the browser. Open the server in your browser."));
     return 0;
 }

@@ -159,10 +159,6 @@ emoji_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *dat
                        "Use the arrow keys to select an emoji. Enter or a click inserts it.\n"
                        "Esc or a click outside closes the picker."));
             return MSG_HANDLED;
-        case ESC_CHAR:
-            DIALOG (w)->ret_value = B_CANCEL;
-            dlg_close (DIALOG (w));
-            return MSG_HANDLED;
         case KEY_LEFT:
             if (widget_get_state (WIDGET (picker->search), WST_FOCUSED))
                 return MSG_NOT_HANDLED;

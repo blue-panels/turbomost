@@ -12,6 +12,7 @@
 #include "lib/widget.h"
 #include "lib/widget/scrollbar.h"
 
+#include "browser.h"
 #include "feed.h"
 
 typedef enum
@@ -59,7 +60,6 @@ struct WFeed
     char *root_id;
     char *selected_id;
     int selection_color;
-    int frame_color;
     GPtrArray *rows;  // row_t, made for the width
     int top;
     WScrollBar *bar;
@@ -126,14 +126,6 @@ feed_clean (const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static int
-feed_char_width (gunichar c)
-{
-    return g_unichar_iszerowidth (c) ? 0 : g_unichar_iswide (c) ? 2 : 1;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
 static void
 feed_link_free (gpointer data)
 {
@@ -172,9 +164,9 @@ feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const GArray
         {
             const gunichar c = g_utf8_get_char (p);
 
-            if (cells + feed_char_width (c) > width && p != start)
+            if (cells + str_term_char_width (p) > width && p != start)
                 break;
-            cells += feed_char_width (c);
+            cells += str_term_char_width (p);
             if (!code && c == ' ' && p != start)
                 space = p;
             p = g_utf8_next_char (p);
@@ -628,12 +620,6 @@ feed_draw (WFeed *f)
     }
     else
         scrollbar_set_range (f->bar, 0, 0, 0);
-
-    if (f->framed)
-    {
-        tty_setcolor (f->frame_color);
-        tty_draw_vline (r->y, r->x + r->cols, mc_tty_frm[MC_TTY_FRM_VERT], r->lines);
-    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -824,7 +810,7 @@ feed_link_at (const WFeed *f, int x, int y)
         return NULL;
     while (*p != '\0')
     {
-        const int width = feed_char_width (g_utf8_get_char (p));
+        const int width = str_term_char_width (p);
 
         if (x < cell + width)
             break;
@@ -872,14 +858,7 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
         const char *target = feed_link_at (f, event->x, event->y);
 
         if (target != NULL)
-        {
-            char command[] = "xdg-open";
-            g_autofree char *url = g_strdup (target);
-            char *argv[] = { command, url, NULL };
-
-            g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
-                          | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
-        }
+            browser_open (target);
         else if (row->post != NULL)
         {
             feed_select_post (f, row->post);
@@ -941,7 +920,6 @@ feed_new (int y, int x, int lines, int cols)
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
     f->bullet_char = mc_skin_get ("widget-editor", "chat-bullet-char", "*");
     f->quote_char[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_VERT], f->quote_char)] = '\0';
-    f->frame_color = EDITOR_FRAME_COLOR;
     f->bar = scrollbar_new (y, x + cols - 1, lines, SCROLLBAR_VERTICAL);
     scrollbar_set_client (f->bar, WIDGET (f));
     return f;
@@ -1019,14 +997,6 @@ feed_select_last_visible (WFeed *f)
         return FALSE;
     feed_select_post (f, post);
     return TRUE;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-feed_set_frame_color (WFeed *f, int color)
-{
-    f->frame_color = color;
 }
 
 /* --------------------------------------------------------------------------------------------- */

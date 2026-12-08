@@ -738,8 +738,6 @@ chat_lines (void)
     const char *title = chat_showing_trace () ? " Connection "
         : channel_title != NULL ? channel_title : " Messages ";
 
-    feed_set_frame_color (chat.feed, channel_active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
-    feed_set_frame_color (chat.thread_feed, thread_active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
     if (chat_has_frames ())
     {
         chat_frame (WIDGET (chat.list), chat.session != NULL ? " Channels " : " Core Team ", tree_active);

@@ -15,7 +15,6 @@ typedef struct WFeed WFeed;
 WFeed *feed_new (int y, int x, int lines, int cols);
 WScrollBar *feed_frame_scrollbar (WFeed *f);
 void feed_set_framed (WFeed *f, gboolean framed);
-void feed_set_frame_color (WFeed *f, int color);
 const post_t *feed_selected_post (const WFeed *f);
 void feed_select_at (WFeed *f, int y);
 gboolean feed_select_last_visible (WFeed *f);

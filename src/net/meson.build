@@ -1,0 +1,11 @@
+http_transport = static_library('turbomost-http',
+  'http-body.c',
+  'http-curl.c',
+  'http-file.c',
+  'http-redirect.c',
+  'http-request.c',
+  'http-worker.c',
+  'ws-worker.c',
+  dependencies: libmc_dep,
+  build_by_default: true,
+)

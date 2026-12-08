@@ -17,7 +17,8 @@
 enum
 {
     NOTIFY_MIN_LINES = 10,
-    NOTIFY_MIN_COLS = 46,
+    NOTIFY_MIN_COLS = 60,
+    NOTIFY_LINES = 20,
     NOTIFY_COLS = 100,
 
     // The rows before those of the conversations
@@ -30,15 +31,17 @@ enum
     COL_ON = 0,
     COL_NAME,
     COL_WHAT,
-    COL_RULE,
     COL_SERVER,
+    COLUMNS_ALL,
 };
 
 static struct
 {
     WDialog *dialog;
     WTable *table;
-    GPtrArray *entries;
+    GPtrArray *all;
+    GPtrArray *entries;  // those shown, of the above
+    const channel_t *current;
     const notify_actions_t *actions;
     gboolean enabled;
     notify_t common;
@@ -85,21 +88,19 @@ notify_entry (int row)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Whether the user wants to hear of the conversation */
 static gboolean
-notify_is_direct (const notify_entry_t *entry)
+notify_is_marked (const notify_entry_t *entry)
 {
-    return entry->channel != NULL && (entry->channel->type == 'D' || entry->channel->type == 'G');
+    return entry->rule == NOTIFY_ALL || entry->rule == NOTIFY_MENTIONS;
 }
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* What a conversation notifies of in the end, never NOTIFY_DEFAULT */
-static notify_t
-notify_effective (const notify_entry_t *entry)
+static gboolean
+notify_is_direct (const notify_entry_t *entry)
 {
-    const notify_t rule = entry->rule != NOTIFY_DEFAULT ? entry->rule : window.common;
-
-    return rule != NOTIFY_DEFAULT ? rule : notify_is_direct (entry) ? NOTIFY_ALL : NOTIFY_MENTIONS;
+    return entry->channel != NULL && (entry->channel->type == 'D' || entry->channel->type == 'G');
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -142,7 +143,7 @@ notify_get_text (const void *data, int row, int col)
     case COL_NAME:
         g_free (window.name);
         window.name = row == ROW_ENABLED ? g_strdup (_ ("ALL NOTIFICATIONS"))
-            : row == ROW_COMMON ? g_strdup (_ ("COMMON RULE"))
+            : row == ROW_COMMON ? g_strdup (_ ("ALL THE OTHERS"))
             : row == ROW_SOUND ? g_strdup (_ ("SOUND"))
             : entry->channel != NULL ? g_strdup (entry->channel->name)
             : g_strdup_printf (_ ("(not loaded) %s"), entry->id);
@@ -150,9 +151,8 @@ notify_get_text (const void *data, int row, int col)
     case COL_WHAT:
         return row == ROW_ENABLED ? (window.enabled ? _ ("On") : _ ("Off"))
             : row == ROW_SOUND ? window.sound_name
-            : notify_rule_name (row == ROW_COMMON ? window.common : notify_effective (entry));
-    case COL_RULE:
-        return entry == NULL ? "" : entry->rule != NOTIFY_DEFAULT ? _ ("own") : _ ("common");
+            : row == ROW_COMMON ? notify_rule_name (window.common)
+            : entry->rule == NOTIFY_DEFAULT ? _ ("As the others") : notify_rule_name (entry->rule);
     case COL_SERVER:
         return entry != NULL && entry->server != NULL ? entry->server : "";
     default:
@@ -182,7 +182,9 @@ notify_get_checked (const void *data, int row, int col)
         return window.enabled;
     if (row == ROW_SOUND)
         return strcmp (window.sound, SOUND_NONE) != 0;
-    return (row == ROW_COMMON ? window.common : notify_effective (notify_entry (row))) != NOTIFY_NONE;
+    if (row == ROW_COMMON)
+        return window.common != NOTIFY_NONE;
+    return notify_is_marked (notify_entry (row));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -222,12 +224,10 @@ notify_set_checked (void *data, int row, int col, gboolean value)
         window.actions->set_sound (value ? "" : SOUND_NONE);
         notify_load_sound ();
     }
-    else if (!value)
-        notify_set_rule (row, NOTIFY_NONE);
+    else if (row == ROW_COMMON)
+        notify_set_rule (row, value ? NOTIFY_MENTIONS : NOTIFY_NONE);
     else
-        // Under a common rule of nothing only a rule of its own turns a conversation on.
-        notify_set_rule (row, row != ROW_COMMON && window.common == NOTIFY_NONE ? NOTIFY_ALL
-                                                                                : NOTIFY_DEFAULT);
+        notify_set_rule (row, value ? NOTIFY_ALL : NOTIFY_DEFAULT);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -246,7 +246,7 @@ notify_toggle (void)
 static void
 notify_change (void)
 {
-    static const notify_t rules[] = { NOTIFY_DEFAULT, NOTIFY_ALL, NOTIFY_MENTIONS, NOTIFY_NONE };
+    static const notify_t rules[] = { NOTIFY_ALL, NOTIFY_MENTIONS, NOTIFY_NONE, NOTIFY_DEFAULT };
     const int row = table_get_current (window.table);
     const notify_entry_t *entry = notify_entry (row);
     g_autofree char *name = g_strdup (notify_get_text (NULL, row, COL_NAME));
@@ -278,13 +278,59 @@ notify_change (void)
         if (rules[i] == (entry != NULL ? entry->rule : window.common))
             current = count;
         LISTBOX_APPEND_TEXT (list, 0, entry != NULL && rules[i] == NOTIFY_DEFAULT
-                             ? _ ("By the common rule") : notify_rule_name (rules[i]), NULL, FALSE);
+                             ? _ ("As the others") : notify_rule_name (rules[i]), NULL, FALSE);
         shown[count++] = rules[i];
     }
     listbox_set_current (list->list, current);
     chosen = listbox_run (list);
     if (chosen >= 0)
         notify_set_rule (row, shown[chosen]);
+    widget_draw (WIDGET (window.dialog));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Mark one more conversation. */
+static void
+notify_add (void)
+{
+    Listbox *list;
+    notify_entry_t *entry;
+
+    if (window.all->len == 0)
+        return;
+    list = listbox_window_new (MIN ((int) window.all->len, MAX (3, LINES - 10)), 50,
+                               _ ("Notify of every message"), NULL);
+    list->list->quick_search = TRUE;
+    list->list->fuzzy_search = TRUE;
+    entry = NULL;
+    for (guint i = 0; i < window.all->len; i++)
+    {
+        notify_entry_t *each = g_ptr_array_index (window.all, i);
+        g_autofree char *label = NULL;
+
+        if (each->channel == NULL)
+            continue;
+        label = g_strdup_printf ("%s%s%s", each->channel->name, each->server != NULL ? "  " : "",
+                                 each->server != NULL ? each->server : "");
+        LISTBOX_APPEND_TEXT (list, 0, label, each, FALSE);
+        if (each->channel == window.current)
+            entry = each;
+    }
+    entry = listbox_run_with_data (list, entry);
+    if (entry != NULL)
+    {
+        guint index;
+
+        table_quick_search_stop (window.table);
+        if (!g_ptr_array_find (window.entries, entry, &index))
+        {
+            index = window.entries->len;
+            g_ptr_array_add (window.entries, entry);
+        }
+        notify_set_rule (ROW_FIRST + (int) index, NOTIFY_ALL);
+        table_set_current (window.table, ROW_FIRST + (int) index);
+    }
     widget_draw (WIDGET (window.dialog));
 }
 
@@ -317,6 +363,9 @@ notify_button (WButton *button, int action)
     case B_USER + 1:
         notify_change ();
         break;
+    case B_USER + 3:
+        notify_add ();
+        break;
     default:
         notify_go_to ();
         break;
@@ -340,6 +389,11 @@ notify_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
         return MSG_NOT_HANDLED;
 
     case MSG_KEY:
+        if (parm == KEY_IC)
+        {
+            notify_add ();
+            return MSG_HANDLED;
+        }
         if (parm == KEY_DC && widget_get_state (WIDGET (window.table), WST_FOCUSED)
             && table_get_current (window.table) != ROW_ENABLED)
         {
@@ -352,7 +406,8 @@ notify_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
     case MSG_RESIZE:
     {
         const int cols = CLAMP (COLS - 4, NOTIFY_MIN_COLS, NOTIFY_COLS);
-        WRect r = { 1, MAX (0, (COLS - cols) / 2), MAX (NOTIFY_MIN_LINES, LINES - 2), cols };
+        const int lines = CLAMP (LINES - 2, NOTIFY_MIN_LINES, NOTIFY_LINES);
+        WRect r = { MAX (0, (LINES - lines) / 2), MAX (0, (COLS - cols) / 2), lines, cols };
 
         return dlg_default_callback (w, sender, msg, parm, &r);
     }
@@ -364,17 +419,14 @@ notify_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Those with a rule of their own come first, then the people. */
+/* The people come first. */
 static gint
 notify_compare (gconstpointer a, gconstpointer b)
 {
     const notify_entry_t *one = *(const notify_entry_t *const *) a;
     const notify_entry_t *other = *(const notify_entry_t *const *) b;
-    const int by_rule = (other->rule != NOTIFY_DEFAULT) - (one->rule != NOTIFY_DEFAULT);
     const int by_kind = notify_is_direct (other) - notify_is_direct (one);
 
-    if (by_rule != 0)
-        return by_rule;
     if (by_kind != 0)
         return by_kind;
     if (one->channel == NULL || other->channel == NULL)
@@ -401,10 +453,9 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
         [COL_ON] = { 3, J_LEFT, TABLE_COL_CHECK },
         [COL_NAME] = { 0, J_LEFT_FIT, TABLE_COL_TEXT },
         [COL_WHAT] = { 25, J_LEFT_FIT, TABLE_COL_TEXT },
-        [COL_RULE] = { 6, J_LEFT_FIT, TABLE_COL_TEXT },
-        [COL_SERVER] = { 16, J_LEFT_FIT, TABLE_COL_TEXT },
+        [COL_SERVER] = { 28, J_LEFT_FIT, TABLE_COL_TEXT },
     };
-    const char *titles[] = { _ ("On"), _ ("Conversation"), _ ("Notifies of"), _ ("Rule"), _ ("Server") };
+    const char *titles[] = { _ ("On"), _ ("Conversation"), _ ("Notifies of"), _ ("Server") };
     const table_datasource_t source = {
         .get_nrows = notify_get_nrows,
         .get_text = notify_get_text,
@@ -416,12 +467,13 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
         const char *label;
         int action;
     } buttons[] = {
+        { _ ("&Add..."), B_USER + 3 },
         { _ ("&On/off"), B_USER },
         { _ ("C&hange..."), B_USER + 1 },
         { _ ("&Go to"), B_USER + 2 },
         { _ ("&Close"), B_CANCEL },
     };
-    const int lines = LINES - 2;
+    const int lines = MIN (LINES - 2, NOTIFY_LINES);
     const int cols = MIN (COLS - 4, NOTIFY_COLS);
     int x = 3;
 
@@ -432,18 +484,24 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
     }
 
     g_ptr_array_sort (entries, notify_compare);
-    window.entries = entries;
+    window.all = entries;
+    window.current = current;
+    // Only what notifies: there may be hundreds of others.
+    window.entries = g_ptr_array_new ();
+    for (guint i = 0; i < entries->len; i++)
+        if (notify_is_marked (g_ptr_array_index (entries, i)))
+            g_ptr_array_add (window.entries, g_ptr_array_index (entries, i));
     window.actions = actions;
     window.enabled = enabled;
     window.common = common;
     window.go_to = NULL;
     notify_load_sound ();
-    window.dialog = dlg_create (TRUE, 1, (COLS - cols) / 2, lines, cols, WPOS_KEEP_DEFAULT, TRUE,
+    window.dialog = dlg_create (TRUE, (LINES - lines) / 2, (COLS - cols) / 2, lines, cols, WPOS_KEEP_DEFAULT, TRUE,
                                 dialog_colors, notify_callback, NULL, NULL, _ ("Notifications"));
     frame_set_footer (FRAME (window.dialog->bg),
-                      _ ("Space: on/off  Enter: change  Letters: find"));
+                      _ ("Insert: add  Space: on/off  Enter: change"));
     window.table = table_new (1, 2, lines - 4, cols - 4,
-                              servers && cols >= 80 ? COL_SERVER + 1 : COL_SERVER, columns);
+                              servers && cols >= 80 ? COLUMNS_ALL : COL_SERVER, columns);
     table_set_datasource (window.table, source);
     table_set_header (window.table, titles);
     table_set_column_sizing (window.table, COL_NAME, 12, TRUE);
@@ -461,14 +519,15 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
         group_add_widget_autopos (GROUP (window.dialog), button, WPOS_KEEP_BOTTOM | WPOS_KEEP_LEFT,
                                   NULL);
     }
-    for (guint i = 0; i < entries->len; i++)
+    for (guint i = 0; i < window.entries->len; i++)
         if (current != NULL
-            && ((const notify_entry_t *) g_ptr_array_index (entries, i))->channel == current)
+            && ((const notify_entry_t *) g_ptr_array_index (window.entries, i))->channel == current)
             table_set_current (window.table, ROW_FIRST + (int) i);
     widget_select (WIDGET (window.table));
 
     (void) dlg_run (window.dialog);
     widget_destroy (WIDGET (window.dialog));
+    g_clear_pointer (&window.entries, g_ptr_array_unref);
     g_clear_pointer (&window.name, g_free);
     g_clear_pointer (&window.sound, g_free);
     g_clear_pointer (&window.sound_name, g_free);

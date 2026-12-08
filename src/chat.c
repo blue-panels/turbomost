@@ -59,7 +59,7 @@ typedef struct
 typedef struct
 {
     char *host;
-    const char *name;  // the host with no "https://"
+    char *name;        // the host with no "https://"
     mm_session_t *session;
     gboolean listed;   // its channels are in the tree
     guint version;     // of the channels in the tree
@@ -907,6 +907,16 @@ chat_notify_rule (const char *section, const char *key)
         if (strcmp (name, notify_names[i]) == 0)
             return (notify_t) i;
     return NOTIFY_DEFAULT;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The rule of the conversations that have none: only the mentions, until told otherwise */
+static notify_t
+chat_common_rule (void)
+{
+    return mc_config_has_param (mc_global.main_config, CONFIG_APP_SECTION, "notify")
+        ? chat_notify_rule (CONFIG_APP_SECTION, "notify") : NOTIFY_MENTIONS;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2679,7 +2689,7 @@ chat_server_connect (chat_server_t *server)
 
         mm_session_set_sound (server->session, sound);
         mm_session_set_notify_rule (server->session,
-                                    chat_notify_rule (CONFIG_APP_SECTION, "notify"));
+                                    chat_common_rule ());
     }
 }
 
@@ -2723,6 +2733,7 @@ chat_server_free (gpointer data)
 
     mm_session_free (server->session);
     g_free (server->host);
+    g_free (server->name);
     g_free (server);
 }
 
@@ -2734,8 +2745,9 @@ chat_server_add (const char *host)
     chat_server_t *server = g_new0 (chat_server_t, 1);
 
     server->host = g_strdup (host);
-    server->name =
-        g_str_has_prefix (server->host, "https://") ? server->host + strlen ("https://") : server->host;
+    server->name = g_strdup (g_str_has_prefix (host, "https://") ? host + strlen ("https://") : host);
+    if (g_str_has_suffix (server->name, "/"))
+        server->name[strlen (server->name) - 1] = '\0';
     g_ptr_array_add (chat.servers, server);
     return server;
 }
@@ -3001,7 +3013,7 @@ chat_save_config (void)
 static void
 chat_set_common_rule (notify_t rule)
 {
-    chat_set_notify_rule (CONFIG_APP_SECTION, "notify", rule);
+    mc_config_set_string (mc_global.main_config, CONFIG_APP_SECTION, "notify", notify_names[rule]);
     for (guint i = 0; i < chat.servers->len; i++)
     {
         const chat_server_t *server = g_ptr_array_index (chat.servers, i);
@@ -3081,7 +3093,7 @@ chat_notify_rules (void)
             channel_t *each = g_ptr_array_index ((GPtrArray *) channels, j);
 
             g_ptr_array_add (entries, notify_entry_new (each, each->id,
-                                                        server != NULL ? server->name : NULL,
+                                                        chat_many_servers () ? server->name : NULL,
                                                         each->notify));
             if (each->id != NULL)
                 g_hash_table_add (ids, each->id);
@@ -3097,7 +3109,7 @@ chat_notify_rules (void)
     }
 
     channel = notify_window_run (entries, chat_many_servers (), chat.notifications,
-                                 chat_notify_rule (CONFIG_APP_SECTION, "notify"), chat.channel,
+                                 chat_common_rule (), chat.channel,
                                  &actions);
     if (channel != NULL)
     {

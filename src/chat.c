@@ -1,0 +1,1349 @@
+/* turbomost: a Mattermost client on the widgets of bluerig.  GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include <stdint.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
+
+#include "lib/global.h"
+#include "lib/mcconfig.h"
+#include "lib/mctree/mctree-model.h"
+#include "lib/skin.h"
+#include "lib/strutil.h"
+#include "lib/tty/key.h"
+#include "lib/tty/tty.h"
+#include "lib/widget.h"
+#include "lib/widget/textarea.h"
+
+#include "chat.h"
+#include "emoji-picker.h"
+#include "feed.h"
+#include "mm-session.h"
+
+#define LIST_COLS  24
+#define AREA_LINES 3
+#define CHANNEL_LOAD_DELAY_MS 250
+
+typedef enum
+{
+    CHAT_RESIZE_NONE,
+    CHAT_RESIZE_COMPOSER,
+    CHAT_RESIZE_TREE,
+} chat_resize_t;
+
+static struct
+{
+    WDialog *dlg;
+    WButtonBar *keybar;
+    WListbox *list;
+    widget_mouse_cb_fn list_mouse;
+    dlg_colors_t tree_colors;
+    int channel_timer;
+    int composer_lines;
+    int tree_width;
+    int resize_start;
+    int resize_size;
+    chat_resize_t resize;
+    WScrollBar *drag_scrollbar;
+    WFeed *feed;
+    WFeed *thread_feed;
+    gboolean thread_active;
+    gboolean split_thread;
+    WTextArea *area;
+    WFeed *preview;
+    gboolean showing_md;
+    char *edit_id;
+    char *edit_draft;
+    gboolean edit_pending;
+    GPtrArray *channels;
+    mm_session_t *session;
+    const char *connection_error;
+    mctree_model_t *tree;
+    channel_t *channel;
+    char *thread_id;
+    GHashTable *thread_drafts;
+    char *glyph_closed;
+    char *glyph_open;
+} chat;
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void chat_layout (void);
+
+/* --------------------------------------------------------------------------------------------- */
+
+static WFeed *
+chat_active_feed (void)
+{
+    return chat.thread_active ? chat.thread_feed : chat.feed;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static channel_t *
+channel_add (const char *name)
+{
+    channel_t *c = channel_new (name);
+    g_ptr_array_add (chat.channels, c);
+    return c;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Made-up posts, until there is a server */
+static void
+chat_demo (void)
+{
+    const gint64 now = g_get_real_time () / 1000;
+    channel_t *c;
+    int i;
+
+    c = channel_add ("# general");
+    for (i = 0; i < 12; i++)
+    {
+        char *s = g_strdup_printf ("Старое сообщение %d, чтобы было что прокручивать.", i + 1);
+
+        g_ptr_array_add (c->posts, post_new (now - 86400000 + i * 400000, i % 3 ? "anna" : "boris", s));
+        g_free (s);
+    }
+    g_ptr_array_add (c->posts, post_new (now - 900000, "anna", "Всем привет!"));
+    g_ptr_array_add (
+        c->posts,
+        post_new (now - 880000, "anna",
+                  "Длинное сообщение проверяет перенос по словам: оно не помещается в одну строку "
+                  "ленты и должно аккуратно продолжиться на следующей, не разрывая слова."));
+    g_ptr_array_add (c->posts,
+                     post_new (now - 400000, "boris", "make -j8\nninja: build stopped\n日本語 тоже"));
+
+    c = channel_add ("# dev");
+    g_ptr_array_add (c->posts, post_new (now - 3000000, "boris", "Кто сломал сборку?"));
+    channel_add ("@ anna");
+
+    for (guint j = 0; j < chat.channels->len; j++)
+    {
+        const channel_t *channel = g_ptr_array_index (chat.channels, j);
+
+        for (guint k = 0; k < channel->posts->len; k++)
+        {
+            post_t *post = g_ptr_array_index (channel->posts, k);
+
+            post->id = g_uuid_string_random ();
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_leave_edit (void)
+{
+    g_clear_pointer (&chat.edit_id, g_free);
+    g_clear_pointer (&chat.edit_draft, g_free);
+    textarea_set_read_only (chat.area, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_finish_edit (void)
+{
+    g_autofree char *draft = g_steal_pointer (&chat.edit_draft);
+
+    chat_leave_edit ();
+    textarea_set_text (chat.area, draft);
+    textarea_move_end (chat.area);
+    chat_layout ();
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_can_edit (const post_t *post)
+{
+    return post->id != NULL && !post->deleted && post->delivery == POST_DELIVERED
+        && g_strcmp0 (post->root_id, chat.thread_active ? chat.thread_id : NULL) == 0
+        && (chat.session != NULL ? mm_session_owns_post (chat.session, post)
+                                 : g_strcmp0 (post->user_id, g_get_user_name ()) == 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_begin_edit (const post_t *selected, gboolean require_empty)
+{
+    const post_t *latest = selected;
+    g_autofree char *text = textarea_get_text (chat.area);
+
+    if ((require_empty && *text != '\0') || chat.channel == NULL
+        || chat.edit_id != NULL || chat.edit_pending)
+        return FALSE;
+
+    if (selected != NULL && !chat_can_edit (selected))
+    {
+        message (0, _("Edit message"), "%s", _("You can only edit your own sent messages."));
+        return FALSE;
+    }
+
+    if (latest == NULL)
+        for (guint i = chat.channel->posts->len; i > 0; i--)
+        {
+            const post_t *post = g_ptr_array_index (chat.channel->posts, i - 1);
+
+            if (chat_can_edit (post) && (latest == NULL || post->time_ms > latest->time_ms))
+                latest = post;
+        }
+    if (latest == NULL)
+        return FALSE;
+
+    chat.edit_id = g_strdup (latest->id);
+    chat.edit_draft = g_steal_pointer (&text);
+    textarea_set_text (chat.area, latest->text);
+    textarea_move_end (chat.area);
+    chat_layout ();
+    widget_draw (WIDGET (chat.dlg));
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_save_edit (const char *text)
+{
+    if (chat.edit_pending)
+        return;
+    if (chat.session != NULL)
+    {
+        chat.edit_pending = TRUE;
+        textarea_set_read_only (chat.area, TRUE);
+        if (!mm_session_edit (chat.session, chat.channel, chat.edit_id, text))
+        {
+            chat.edit_pending = FALSE;
+            textarea_set_read_only (chat.area, FALSE);
+        }
+        widget_draw (WIDGET (chat.dlg));
+        return;
+    }
+
+    for (guint i = 0; i < chat.channel->posts->len; i++)
+    {
+        post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        if (g_strcmp0 (post->id, chat.edit_id) == 0)
+        {
+            g_free (post->text);
+            post->text = g_strdup (text);
+            break;
+        }
+    }
+    feed_changed (chat_active_feed ());
+    chat_finish_edit ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_send (void)
+{
+    g_autofree char *text = g_strchomp (textarea_get_text (chat.area));
+
+    if (*text != '\0' && chat.channel != NULL)
+    {
+        if (chat.edit_id != NULL)
+        {
+            chat_save_edit (text);
+            return;
+        }
+        if (chat.session != NULL)
+        {
+            if (!chat.channel->loaded || !mm_session_send (chat.session, chat.channel, text,
+                                                         chat.thread_active ? chat.thread_id : NULL))
+                return;
+        }
+        else
+        {
+            post_t *post = post_new (g_get_real_time () / 1000, g_get_user_name (), text);
+
+            post->id = g_uuid_string_random ();
+            post->user_id = g_strdup (g_get_user_name ());
+            post->root_id = chat.thread_active ? g_strdup (chat.thread_id) : NULL;
+            g_ptr_array_add (chat.channel->posts, post);
+        }
+        textarea_set_text (chat.area, "");
+        chat_layout ();
+        feed_changed (chat.feed);
+        if (chat.thread_id != NULL)
+            feed_changed (chat.thread_feed);
+        (void) send_message (chat_active_feed (), NULL, MSG_KEY, KEY_END, NULL);
+        widget_draw (WIDGET (chat.dlg));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mctree_node_t *
+chat_tree_current (void)
+{
+    void *node = NULL;
+
+    listbox_get_current (chat.list, NULL, &node);
+    return node;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_refresh (const mctree_node_t *selected)
+{
+    GArray *rows = mctree_model_build_visible_rows (chat.tree);
+    int current = 0;
+    const int previous_top = chat.list->top;
+    const gboolean same_selection = selected == chat_tree_current ();
+    guint i;
+
+    listbox_remove_list (chat.list);
+    for (i = 0; i < rows->len; i++)
+    {
+        const mctree_visible_row_t *row = &g_array_index (rows, mctree_visible_row_t, i);
+        mctree_node_t *node = row->node;
+        const channel_t *channel = node->data;
+        const char *marker = "";
+        const char *name = channel != NULL ? channel->name
+            : node->value != NULL ? node->value : node->key;
+        g_autofree char *badge = NULL;
+        char *label;
+
+        if (mctree_node_expandable (node))
+            marker = node->expanded ? chat.glyph_open : chat.glyph_closed;
+        else if (channel != NULL && channel->type == 'D')
+            marker = "\xf0\x9f\x91\xa4"; /* Bust in silhouette */
+        else if (channel != NULL && channel->type == 'G')
+            marker = "\xf0\x9f\x91\xa5"; /* Busts in silhouette */
+        else if (channel != NULL && channel->type == 'O')
+            marker = "#";
+        else if (channel != NULL && channel->type == 'P')
+            marker = "\xf0\x9f\x94\x92"; /* Lock */
+
+        if (channel != NULL && channel->mentions > 0)
+            badge = g_strdup_printf (" [@%" G_GINT64_FORMAT "]", channel->mentions);
+        else if (channel != NULL && channel->unread > 0)
+            badge = g_strdup_printf (" [%" G_GINT64_FORMAT "]", channel->unread);
+
+        label = g_strdup_printf ("%*s%s%s%s%s", row->depth * 2, "", marker,
+                                 *marker != '\0' ? " " : "", name, badge != NULL ? badge : "");
+
+        listbox_add_item_take (chat.list, LISTBOX_APPEND_AT_END, 0, label, node, FALSE);
+        listbox_set_emphasis (chat.list, (int) i, node->data == NULL);
+        if (node == selected)
+            current = (int) i;
+    }
+    g_array_free (rows, TRUE);
+    listbox_set_current (chat.list, current);
+    listbox_scroll_to (chat.list, same_selection ? previous_top : chat.list->top);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mctree_node_t *
+chat_tree_branch (mctree_node_t *parent, const char *key, const char *name)
+{
+    guint i;
+
+    for (i = 0; i < mctree_node_child_count (parent); i++)
+    {
+        mctree_node_t *child = g_ptr_array_index (parent->children, i);
+
+        if (child->data == NULL && g_strcmp0 (child->key, key) == 0)
+            return child;
+    }
+
+    mctree_node_t *branch =
+        mctree_model_add_node (chat.tree, parent, MCTREE_NODE_OBJECT, key, name);
+    mctree_node_expand (chat.tree, branch);
+    return branch;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_build (const GPtrArray *channels)
+{
+    mctree_node_t *first = NULL;
+    guint i;
+
+    listbox_remove_list (chat.list);
+    mctree_model_free (chat.tree);
+    chat.tree = mctree_model_new (MCTREE_DEFAULT_SCALAR_PREVIEW_LIMIT);
+    mctree_node_expand (chat.tree,
+                        mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
+
+    for (i = 0; channels != NULL && i < channels->len; i++)
+    {
+        channel_t *c = g_ptr_array_index ((GPtrArray *) channels, i);
+        mctree_node_t *parent = chat.tree->root;
+        const char *category;
+        mctree_node_t *node;
+
+        if (c->type == 'D' || c->type == 'G' || (c->id == NULL && c->name[0] == '@'))
+            category = "Direct Messages";
+        else if (c->type == 'P')
+            category = "Private Channels";
+        else
+            category = "Public Channels";
+
+        if (c->team_id != NULL)
+            parent = chat_tree_branch (parent, c->team_id, c->team);
+        parent = chat_tree_branch (parent, category, NULL);
+        node = mctree_model_add_node (chat.tree, parent, MCTREE_NODE_SCALAR,
+                                      c->id != NULL ? c->id : c->name, NULL);
+        mctree_node_set_data (node, c, NULL);
+        if (c == chat.channel)
+            first = node;
+    }
+
+    chat_tree_refresh (first);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_showing_trace (void)
+{
+    return chat.session != NULL && (chat.channel == NULL || !chat.channel->loaded);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_load_channel (int fd, void *data)
+{
+    uint64_t expirations;
+
+    (void) data;
+    if (read (fd, &expirations, sizeof (expirations)) != sizeof (expirations))
+        return 0;
+
+    mm_session_select (chat.session, chat.channel);
+    return 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_save_draft (void)
+{
+    g_autofree char *draft = chat.edit_id != NULL ? g_strdup (chat.edit_draft)
+                                                 : textarea_get_text (chat.area);
+
+    if (chat.thread_active)
+        g_hash_table_replace (chat.thread_drafts, g_strdup (chat.thread_id), g_steal_pointer (&draft));
+    else if (chat.channel != NULL)
+    {
+        g_free (chat.channel->draft);
+        chat.channel->draft = g_steal_pointer (&draft);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_focus_composer (gboolean thread)
+{
+    chat_leave_edit ();
+    chat.thread_active = thread;
+    chat.showing_md = FALSE;
+    textarea_set_text (chat.area,
+                       thread ? g_hash_table_lookup (chat.thread_drafts, chat.thread_id)
+                              : chat.channel != NULL ? chat.channel->draft : NULL);
+    chat_layout ();
+    widget_select (WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_set_thread (const char *root_id)
+{
+    chat_save_draft ();
+    g_free (chat.thread_id);
+    chat.thread_id = g_strdup (root_id);
+    widget_want_tab (WIDGET (chat.dlg), root_id != NULL);
+    feed_set_thread (chat.thread_feed, chat.thread_id);
+    feed_set_posts (chat.thread_feed, root_id != NULL ? chat.channel->posts : NULL);
+    chat_focus_composer (root_id != NULL);
+    if (chat.session != NULL && root_id != NULL)
+        mm_session_thread (chat.session, chat.channel, root_id);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_open_thread (const post_t *post)
+{
+    if (chat.channel != NULL && !chat_showing_trace ()
+        && post != NULL && post->id != NULL && !post->deleted)
+    {
+        if (g_strcmp0 (chat.thread_id, post->id) != 0)
+            chat_set_thread (post->id);
+        else if (!chat.thread_active)
+        {
+            chat_save_draft ();
+            chat_focus_composer (TRUE);
+        }
+        else
+            widget_select (WIDGET (chat.area));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_select_channel (channel_t *channel)
+{
+    chat_save_draft ();
+    chat_leave_edit ();
+    chat.showing_md = FALSE;
+    if (chat.thread_id != NULL)
+    {
+        g_clear_pointer (&chat.thread_id, g_free);
+        chat.thread_active = FALSE;
+        widget_want_tab (WIDGET (chat.dlg), FALSE);
+        feed_set_posts (chat.thread_feed, NULL);
+        feed_set_thread (chat.thread_feed, NULL);
+        chat_layout ();
+    }
+    chat.channel = channel;
+    feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat.session)
+                                 : channel != NULL ? channel->posts : NULL);
+    textarea_set_text (chat.area, channel != NULL ? channel->draft : NULL);
+    chat_layout ();
+    if (chat.session != NULL)
+    {
+        const struct itimerspec delay = { .it_value = { .tv_nsec = CHANNEL_LOAD_DELAY_MS * 1000000L } };
+
+        if (chat.channel_timer >= 0 && timerfd_settime (chat.channel_timer, 0, &delay, NULL) == 0)
+            mm_session_select (chat.session, NULL);
+        else
+            mm_session_select (chat.session, channel);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_session_event (mm_event_t event, channel_t *channel, void *data)
+{
+    (void) data;
+    // A configuration error can be reported synchronously during session creation.
+    if (chat.session == NULL)
+        return;
+
+    if (event == MM_EDITED || event == MM_EDIT_FAILED)
+    {
+        chat.edit_pending = FALSE;
+        if (chat.edit_id != NULL && channel == chat.channel)
+        {
+            textarea_set_read_only (chat.area, FALSE);
+            if (event == MM_EDITED)
+                chat_finish_edit ();
+        }
+    }
+
+    if (event == MM_TRACE && chat_showing_trace ())
+        feed_changed (chat.feed);
+    else if (event == MM_CHANNELS)
+    {
+        const GPtrArray *channels = mm_session_channels (chat.session);
+
+        if (chat.channel == NULL && channels->len != 0)
+        {
+            chat_select_channel (g_ptr_array_index ((GPtrArray *) channels, 0));
+            chat_tree_build (channels);
+        }
+        else
+            chat_tree_refresh (chat_tree_current ());
+    }
+    else if (channel != NULL && channel == chat.channel)
+    {
+        if (event == MM_HISTORY)
+            feed_set_posts (chat.feed, channel->posts);
+        else if (event == MM_OLDER_HISTORY)
+            feed_history_changed (chat.feed);
+        else if (event == MM_POST || event == MM_EDITED)
+            feed_changed (chat.feed);
+        if (chat.thread_id != NULL)
+            feed_changed (chat.thread_feed);
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_has_keybar (const WRect *r)
+{
+    return r->cols >= BUTTONBAR_LABELS_NUM * 7 && r->lines >= 5;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_has_frames (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const int lines = r->lines - chat_has_keybar (r);
+
+    return r->cols >= 36 && lines >= 10;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_header (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+
+    if (r->lines < 2)
+        return;
+
+    g_autofree char *online = NULL;
+    const char *title = chat_has_keybar (r) ? " turbomost (demo)   Alt-Enter new line"
+        : " turbomost (demo)   F3 thread  F10 quit  Alt-Enter new line";
+
+    if (chat.session != NULL || chat.connection_error != NULL)
+    {
+        const char *status = chat.session != NULL ? mm_session_status (chat.session)
+                                                 : chat.connection_error;
+        online = g_strdup_printf (" turbomost   %s", status);
+        title = online;
+    }
+    tty_setcolor (STATUSBAR_COLOR);
+    tty_fill_region (r->y, r->x, 1, r->cols, ' ');
+    tty_gotoyx (r->y, r->x);
+    tty_print_string (str_fit_to_term (title, r->cols, J_LEFT_FIT));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_frame (const Widget *w, const char *title, gboolean active)
+{
+    const WRect *r = &w->rect;
+
+    tty_setcolor (active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
+    tty_draw_box (r->y - 1, r->x - 1, r->lines + 2, r->cols + 2, TRUE);
+    tty_gotoyx (r->y - 1, r->x - 1);
+    tty_print_anychar (0x256d);
+    tty_gotoyx (r->y - 1, r->x + r->cols);
+    tty_print_anychar (0x256e);
+    tty_gotoyx (r->y + r->lines, r->x - 1);
+    tty_print_anychar (0x2570);
+    tty_gotoyx (r->y + r->lines, r->x + r->cols);
+    tty_print_anychar (0x256f);
+    tty_gotoyx (r->y - 1, r->x);
+    tty_setcolor (EDITOR_BOLD_COLOR);
+    tty_print_string (str_trunc (title, r->cols));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_lines (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const WRect *area = &WIDGET (chat.area)->rect;
+    const gboolean tree_active = widget_get_state (WIDGET (chat.list), WST_FOCUSED);
+    const gboolean channel_active = !tree_active && !chat.thread_active;
+    const gboolean thread_active = !tree_active && chat.thread_active;
+    g_autofree char *channel_title = chat.channel != NULL
+        ? g_strdup_printf (" %s ", chat.channel->name) : NULL;
+    const char *title = chat_showing_trace () ? " Connection "
+        : channel_title != NULL ? channel_title : " Messages ";
+
+    feed_set_frame_color (chat.feed, channel_active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
+    feed_set_frame_color (chat.thread_feed, thread_active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
+    if (chat_has_frames ())
+    {
+        chat_frame (WIDGET (chat.list), chat.session != NULL ? " Channels " : " Core Team ", tree_active);
+        if (widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
+            chat_frame (WIDGET (chat.feed), title, channel_active);
+        if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
+            chat_frame (WIDGET (chat.thread_feed), " Thread | Esc: Back ", thread_active);
+        const char *compose = chat.showing_md ? " Preview "
+            : chat.edit_id != NULL ? (chat.edit_pending ? " Saving edit " : " Edit message ")
+            : chat.thread_active ? " Reply " : " Compose ";
+
+        chat_frame (WIDGET (chat.area), compose, !tree_active);
+        if (area->cols >= 14)
+        {
+            tty_setcolor (chat.showing_md ? EDITOR_BOLD_COLOR : EDITOR_FRAME_ACTIVE_COLOR);
+            tty_gotoyx (area->y - 1, area->x + area->cols - 5);
+            tty_print_string ("[MD]");
+        }
+        if (area->cols >= (chat.edit_id != NULL ? 28 : 23))
+        {
+            tty_setcolor (EDITOR_FRAME_ACTIVE_COLOR);
+            tty_gotoyx (area->y - 1, area->x + area->cols - 13);
+            tty_print_string ("[Emoji]");
+        }
+        if (chat.split_thread)
+        {
+            const WRect *other = &WIDGET (chat.thread_active ? chat.feed : chat.thread_feed)->rect;
+            const char *hint = chat.thread_active ? " Tab: Write in channel " : " Tab: Reply in thread ";
+
+            tty_setcolor (EDITOR_FRAME_COLOR);
+            tty_gotoyx (other->y + other->lines, other->x);
+            tty_print_string (str_trunc (hint, other->cols));
+        }
+    }
+    else
+    {
+        tty_setcolor (EDITOR_FRAME_COLOR);
+        if (widget_get_state (WIDGET (chat.list), WST_VISIBLE))
+            tty_draw_vline (r->y + 1, area->x - 1, mc_tty_frm[MC_TTY_FRM_VERT],
+                           r->lines - 1 - chat_has_keybar (r));
+        if (r->lines >= 4)
+        {
+            tty_draw_hline (area->y - 1, area->x, mc_tty_frm[MC_TTY_FRM_HORIZ], area->cols);
+            tty_gotoyx (area->y - 1, area->x);
+            tty_print_string (str_trunc (chat.thread_active ? " Thread " : title, area->cols));
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_max_composer_lines (const WRect *r, int border, int header, int divider)
+{
+    return MAX (1, MIN (r->lines / 2 - 2 * border,
+                        r->lines - header - divider - 2 * border - 1));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_clamp_tree_width (const WRect *r, int width)
+{
+    const int max_width = MAX (5, r->cols - 12);
+
+    return CLAMP (width, MIN (12, max_width), max_width);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_layout (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const gboolean keybar_visible = chat_has_keybar (r);
+    const int body_lines = r->lines - keybar_visible;
+    const int border = chat_has_frames () ? 1 : 0;
+    const int header = r->lines >= 2 ? 1 : 0;
+    const int divider = border != 0 ? 2 : r->lines >= 4 ? 1 : 0;
+    const int list_width = r->cols >= 16 && r->lines >= 2
+        ? (chat.tree_width > 0 ? chat_clamp_tree_width (r, chat.tree_width)
+                               : MIN (LIST_COLS, r->cols / 3)) : 0;
+    const int list_cols = list_width - 2 * border;
+    const int left = list_width + (list_width > 0 && border == 0 ? 1 : 0);
+    const int cols = r->cols - left - 2 * border;
+    const gboolean list_visible = list_cols > 0;
+    const gboolean split = chat.thread_id != NULL && border != 0 && cols >= 52;
+    const int thread_cols = split ? CLAMP (cols / 3, 24, cols - 26) : cols;
+    const int main_cols = split ? cols - thread_cols - 2 : cols;
+    const int main_x = r->x + left + border;
+    const int thread_x = split ? main_x + main_cols + 2 : main_x;
+    const int full_lines = body_lines - header - 2 * border;
+    const int composer_cols = chat.thread_active ? thread_cols : main_cols;
+    const int composer_x = chat.thread_active ? thread_x : main_x;
+    const WRect *area = &WIDGET (chat.area)->rect;
+
+    if (area->cols != composer_cols)
+        widget_set_size (WIDGET (chat.area), area->y, composer_x, area->lines, composer_cols);
+
+    const int area_lines = CLAMP (MAX (chat.composer_lines, textarea_visual_lines (chat.area)), 1,
+                                  chat_max_composer_lines (r, border, header, divider));
+    const int feed_lines = full_lines - divider - area_lines;
+    const gboolean feed_visible = feed_lines > 0 && (!chat.thread_active || split);
+    const gboolean thread_visible = feed_lines > 0 && chat.thread_id != NULL
+        && (chat.thread_active || split);
+    const int composer_y = r->y + body_lines - area_lines - border;
+
+    chat.split_thread = split;
+    widget_set_visibility (WIDGET (chat.keybar), keybar_visible);
+    if (keybar_visible)
+        widget_set_size (WIDGET (chat.keybar), r->y + body_lines, r->x, 1, r->cols);
+
+    if ((!list_visible && widget_get_state (WIDGET (chat.list), WST_FOCUSED))
+        || (!feed_visible && widget_get_state (WIDGET (chat.feed), WST_FOCUSED))
+        || (!thread_visible && widget_get_state (WIDGET (chat.thread_feed), WST_FOCUSED)))
+        widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
+
+    widget_set_state (WIDGET (chat.list), WST_VISIBLE, list_visible);
+    widget_set_state (WIDGET (chat.feed), WST_VISIBLE, feed_visible);
+    widget_set_state (WIDGET (chat.thread_feed), WST_VISIBLE, thread_visible);
+    if (list_visible)
+        widget_set_size (WIDGET (chat.list), r->y + header + border, r->x + border,
+                         full_lines, list_cols);
+    feed_set_framed (chat.feed, border != 0);
+    feed_set_framed (chat.thread_feed, border != 0);
+    if (feed_visible)
+        widget_set_size (WIDGET (chat.feed), r->y + header + border, main_x,
+                         chat.thread_active ? full_lines : feed_lines, main_cols);
+    if (thread_visible)
+        widget_set_size (WIDGET (chat.thread_feed), r->y + header + border, thread_x,
+                         chat.thread_active ? feed_lines : full_lines, thread_cols);
+    widget_set_size (WIDGET (chat.area), composer_y, composer_x, area_lines, composer_cols);
+    widget_set_size (WIDGET (chat.preview), composer_y, composer_x, area_lines, composer_cols);
+    if (chat.showing_md)
+    {
+        widget_set_visibility (WIDGET (chat.preview), TRUE);
+        widget_set_visibility (WIDGET (chat.area), FALSE);
+    }
+    else
+    {
+        widget_set_visibility (WIDGET (chat.area), TRUE);
+        widget_set_visibility (WIDGET (chat.preview), FALSE);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_toggle_md (void)
+{
+    if (chat.edit_id != NULL && chat.edit_pending)
+        return;
+
+    chat.showing_md = !chat.showing_md;
+    if (chat.showing_md)
+    {
+        g_autofree char *text = textarea_get_text (chat.area);
+
+        feed_set_preview (chat.preview, text);
+    }
+    else
+        feed_set_preview (chat.preview, NULL);
+    chat_layout ();
+    widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_pick_emoji (void)
+{
+    const char *symbol;
+
+    if (chat.edit_id != NULL && chat.edit_pending)
+        return;
+    if (chat.showing_md)
+        chat_toggle_md ();
+    widget_select (WIDGET (chat.area));
+    symbol = emoji_picker_run (&WIDGET (chat.area)->rect);
+    if (symbol != NULL)
+    {
+        g_autoptr (GString) text = g_string_new (symbol);
+
+        send_message (chat.area, NULL, MSG_PASTE, 0, text);
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_scrollbar_hit (WScrollBar *bar, int x, int y)
+{
+    const WRect *r;
+
+    if (bar == NULL || !scrollbar_needed (bar))
+        return FALSE;
+    r = &WIDGET (bar)->rect;
+    return x == r->x && y >= r->y && y < r->y + r->lines;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    const int border = chat_has_frames () ? 1 : 0;
+    const WRect *area = &WIDGET (chat.area)->rect;
+    const WRect *tree = &WIDGET (chat.list)->rect;
+    const int tree_edge = tree->x + tree->cols;
+    const int tree_width = tree_edge - w->rect.x + border;
+    const int x = w->rect.x + event->x;
+    const int y = w->rect.y + event->y;
+
+    WScrollBar *bar = chat.drag_scrollbar;
+
+    if (msg == MSG_MOUSE_MOVE)
+    {
+        feed_hover (chat.feed, x, y);
+        return;
+    }
+
+    if (msg == MSG_MOUSE_SCROLL_UP || msg == MSG_MOUSE_SCROLL_DOWN
+        || (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0))
+    {
+        if (widget_get_state (WIDGET (chat.list), WST_VISIBLE) && chat.list->scrollbar
+            && listbox_get_length (chat.list) > WIDGET (chat.list)->rect.lines
+            && chat_scrollbar_hit (chat.list->bar, x, y))
+            bar = chat.list->bar;
+        else if (widget_get_state (WIDGET (chat.feed), WST_VISIBLE)
+                 && chat_scrollbar_hit (feed_frame_scrollbar (chat.feed), x, y))
+            bar = feed_frame_scrollbar (chat.feed);
+        else if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE)
+                 && chat_scrollbar_hit (feed_frame_scrollbar (chat.thread_feed), x, y))
+            bar = feed_frame_scrollbar (chat.thread_feed);
+    }
+    if (bar != NULL)
+    {
+        scrollbar_mouse (bar, msg, y - WIDGET (bar)->rect.y);
+        if (msg == MSG_MOUSE_DOWN)
+            chat.drag_scrollbar = bar;
+        else if (msg == MSG_MOUSE_UP)
+            chat.drag_scrollbar = NULL;
+        return;
+    }
+
+    if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0)
+    {
+        if (border != 0 && area->cols >= (chat.edit_id != NULL ? 28 : 23) && y == area->y - 1
+            && x >= area->x + area->cols - 13 && x < area->x + area->cols - 6)
+        {
+            chat_pick_emoji ();
+            return;
+        }
+        if (border != 0 && area->cols >= 14 && y == area->y - 1
+            && x >= area->x + area->cols - 5 && x < area->x + area->cols - 1)
+        {
+            chat_toggle_md ();
+            return;
+        }
+        if (chat.split_thread)
+        {
+            WFeed *inactive = chat.thread_active ? chat.feed : chat.thread_feed;
+            const WRect *other = &WIDGET (inactive)->rect;
+
+            if (x >= other->x && x < other->x + other->cols
+                && y >= other->y && y < other->y + other->lines
+                && !(chat.thread_active && feed_reply_hit (chat.feed, x - other->x, y - other->y))
+                && feed_link_at (inactive, x - other->x, y - other->y) == NULL)
+            {
+                feed_select_at (inactive, y - other->y);
+                chat_save_draft ();
+                chat_focus_composer (!chat.thread_active);
+                return;
+            }
+        }
+        if (widget_get_state (WIDGET (chat_active_feed ()), WST_VISIBLE)
+            && x >= area->x - border && x < area->x + area->cols + border
+            && y < area->y && y >= area->y - 1 - border)
+        {
+            chat.resize = CHAT_RESIZE_COMPOSER;
+            chat.resize_start = y;
+            chat.resize_size = area->lines;
+            return;
+        }
+
+        if (widget_get_state (WIDGET (chat.list), WST_VISIBLE)
+            && x >= tree_edge && x <= tree_edge + border && y > w->rect.y)
+        {
+            chat.resize = CHAT_RESIZE_TREE;
+            chat.resize_start = x;
+            chat.resize_size = tree_width;
+            return;
+        }
+    }
+    if (chat.resize != CHAT_RESIZE_NONE && msg == MSG_MOUSE_DRAG)
+    {
+        if (chat.resize == CHAT_RESIZE_COMPOSER)
+        {
+            const int max_lines = chat_max_composer_lines (&w->rect, border, 1, 1 + border);
+            const int lines = CLAMP (chat.resize_size + chat.resize_start - y, 1, max_lines);
+
+            if (lines == area->lines)
+                return;
+            chat.composer_lines = lines;
+        }
+        else
+        {
+            const int width = chat_clamp_tree_width (&w->rect, chat.resize_size + x - chat.resize_start);
+
+            if (width == tree_width)
+                return;
+            chat.tree_width = width;
+        }
+
+        chat_layout ();
+        widget_draw (w);
+        return;
+    }
+    if (chat.resize != CHAT_RESIZE_NONE && msg == MSG_MOUSE_UP)
+    {
+        chat.resize = CHAT_RESIZE_NONE;
+        return;
+    }
+
+    dlg_default_mouse_callback (w, msg, event);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const int *
+chat_tree_colors (const Widget *w)
+{
+    (void) w;
+    return chat.tree_colors;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
+{
+    switch (msg)
+    {
+    case MSG_DRAW:
+        tty_setcolor (EDITOR_NORMAL_COLOR);
+        tty_fill_region (w->rect.y, w->rect.x, w->rect.lines, w->rect.cols, ' ');
+        chat_header ();
+        chat_lines ();
+        return dlg_default_callback (w, sender, msg, parm, data);
+
+    case MSG_CHANGED_FOCUS:
+        widget_draw (w);
+        return MSG_HANDLED;
+
+    case MSG_RESIZE:
+        (void) dlg_default_callback (w, sender, msg, parm, data);
+        chat_layout ();
+        return MSG_HANDLED;
+
+    case MSG_NOTIFY:
+        if (sender == WIDGET (chat.area))
+        {
+            const int previous = WIDGET (chat.area)->rect.lines;
+
+            chat_layout ();
+            if (previous != WIDGET (chat.area)->rect.lines)
+                widget_draw (w);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.list))
+        {
+            const mctree_node_t *node = chat_tree_current ();
+            channel_t *c = node != NULL ? node->data : NULL;
+            if (c != NULL && c != chat.channel)
+            {
+                chat_select_channel (c);
+                widget_draw (w);
+            }
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.feed))
+        {
+            if (data != NULL)
+                chat_open_thread (data);
+            else if (chat.session != NULL)
+                mm_session_older (chat.session, chat.channel);
+            return MSG_HANDLED;
+        }
+        return MSG_NOT_HANDLED;
+
+    case MSG_ACTION:
+        if (sender == WIDGET (chat.keybar))
+            return send_message (w, sender, MSG_KEY, parm, NULL);
+        return dlg_default_callback (w, sender, msg, parm, data);
+
+    case MSG_PASTE:
+        return chat.showing_md ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
+
+    case MSG_KEY:
+        if (chat.session != NULL)
+            mm_session_resume (chat.session);
+        if (parm == KEY_F (1))
+        {
+            message (0, _("Help"), "%s",
+                     _("Enter sends the message. Alt-Enter adds a line.\n"
+                       "F4 edits the selected or last message. Up edits the last when input is empty.\n"
+                       "F3 opens a thread. F5 replies to the selected message.\n"
+                       "F6 opens Emoji. F9 previews Markdown.\n"
+                       "Tab switches panes. Esc closes the current view. F10 quits."));
+            return MSG_HANDLED;
+        }
+        if (parm == KEY_F (4))
+        {
+            if (!chat.showing_md && chat_begin_edit (feed_selected_post (chat_active_feed ()), FALSE))
+                widget_select (WIDGET (chat.area));
+            return MSG_HANDLED;
+        }
+        if (parm == KEY_F (10))
+        {
+            DIALOG (w)->ret_value = B_CANCEL;
+            dlg_close (DIALOG (w));
+            return MSG_HANDLED;
+        }
+        if (parm == KEY_F (6))
+        {
+            chat_pick_emoji ();
+            return MSG_HANDLED;
+        }
+        if (parm == KEY_F (9) || (chat.showing_md && (parm == ESC_CHAR || parm == KEY_ENTER
+                                                    || parm == '\n')))
+        {
+            chat_toggle_md ();
+            return MSG_HANDLED;
+        }
+        if (parm == ESC_CHAR)
+        {
+            if (chat.edit_id != NULL)
+            {
+                if (!chat.edit_pending)
+                    chat_finish_edit ();
+            }
+            else if (chat.thread_id != NULL)
+                chat_set_thread (NULL);
+            return MSG_HANDLED;
+        }
+        if (((parm & ~(KEY_M_SHIFT | KEY_M_CTRL)) == '\t' || parm == KEY_BTAB) && chat.thread_id != NULL)
+        {
+            chat_save_draft ();
+            chat_focus_composer (!chat.thread_active);
+            return MSG_HANDLED;
+        }
+        if (parm == KEY_F (5) && widget_get_state (WIDGET (chat_active_feed ()), WST_VISIBLE))
+        {
+            WFeed *feed = chat_active_feed ();
+            const post_t *post = feed_selected_post (feed);
+
+            if (post == NULL)
+            {
+                widget_select (WIDGET (feed));
+                feed_select_last_visible (feed);
+            }
+            else if (chat.thread_active)
+                widget_select (WIDGET (chat.area));
+            else
+                chat_open_thread (post);
+            return MSG_HANDLED;
+        }
+        if (parm == KEY_F (3) && widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
+        {
+            if (feed_selected_post (chat.feed) == NULL)
+                feed_select_last_visible (chat.feed);
+            chat_open_thread (feed_selected_post (chat.feed));
+            return MSG_HANDLED;
+        }
+        if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
+        {
+            if (parm == KEY_UP && chat_begin_edit (NULL, TRUE))
+                return MSG_HANDLED;
+            if (parm == '\n' || parm == KEY_ENTER)
+            {
+                chat_send ();
+                return MSG_HANDLED;
+            }
+            if (parm == ALT ('\n') || parm == (KEY_M_SHIFT | '\n'))
+                return send_message (chat.area, NULL, MSG_KEY, '\n', NULL);
+            if ((parm == KEY_PPAGE || parm == KEY_NPAGE)
+                && widget_get_state (WIDGET (chat_active_feed ()), WST_VISIBLE))
+                return send_message (chat_active_feed (), NULL, MSG_KEY, parm, NULL);
+        }
+        else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED))
+        {
+            mctree_node_t *node = chat_tree_current ();
+
+            if (node != NULL && (parm == KEY_LEFT || parm == KEY_RIGHT))
+            {
+                if (parm == KEY_LEFT && (!node->expanded || !mctree_node_expandable (node))
+                    && node->parent != chat.tree->root)
+                    node = node->parent;
+                if (mctree_node_expandable (node))
+                {
+                    if (parm == KEY_RIGHT)
+                        mctree_node_expand (chat.tree, node);
+                    else
+                        node->expanded = FALSE;
+                    chat_tree_refresh (node);
+                }
+                return MSG_HANDLED;
+            }
+        }
+        else if (parm == '\n' || parm == KEY_ENTER)
+        {
+            widget_select (WIDGET (chat.area));
+            return MSG_HANDLED;
+        }
+        return MSG_NOT_HANDLED;
+
+    default:
+        return dlg_default_callback (w, sender, msg, parm, data);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_tree_toggle (mctree_node_t *node)
+{
+    if (node == NULL || !mctree_node_expandable (node))
+        return FALSE;
+
+    if (node->expanded)
+        node->expanded = FALSE;
+    else
+        mctree_node_expand (chat.tree, node);
+    chat_tree_refresh (node);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static lcback_ret_t
+chat_channel_action (WListbox *list)
+{
+    (void) list;
+    if (!chat_tree_toggle (chat_tree_current ()))
+        widget_select (WIDGET (chat.area));
+    return LISTBOX_CONT;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    if (msg == MSG_MOUSE_SCROLL_UP || msg == MSG_MOUSE_SCROLL_DOWN)
+    {
+        WListbox *list = LISTBOX (w);
+
+        listbox_scroll_to (list, list->top + (msg == MSG_MOUSE_SCROLL_UP ? -3 : 3));
+        return;
+    }
+
+    if (msg == MSG_MOUSE_CLICK && (event->buttons & GPM_B_LEFT) != 0
+        && event->x >= 0 && event->x < w->rect.cols && event->y >= 0 && event->y < w->rect.lines)
+    {
+        WListbox *list = LISTBOX (w);
+        const WLEntry *entry = listbox_get_nth_entry (list, list->top + event->y);
+        if (entry != NULL && chat_tree_toggle (entry->data))
+            return;
+    }
+    chat.list_mouse (w, msg, event);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static WButtonBar *
+chat_keybar_new (WDialog *dialog)
+{
+    static const struct
+    {
+        int key;
+        const char *label;
+    } actions[] = {
+        { 1, N_ ("Help") }, { 3, N_ ("Thread") }, { 4, N_ ("Edit") },
+        { 5, N_ ("Reply") }, { 6, N_ ("Emoji") }, { 9, N_ ("MD") }, { 10, N_ ("Quit") },
+    };
+    WButtonBar *bar = buttonbar_new ();
+
+    for (guint i = 0; i < G_N_ELEMENTS (actions); i++)
+        buttonbar_set_label_command (bar, actions[i].key, _(actions[i].label),
+                                     KEY_F (actions[i].key), WIDGET (dialog));
+    return bar;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_run (void)
+{
+    WGroup *g;
+    g_autofree char *host =
+        mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
+
+    chat.glyph_closed = mc_skin_get ("widget-editor", "tree-closed-char", ">");
+    chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "\xe2\x96\xbc");
+    chat.channels = g_ptr_array_new_with_free_func (channel_free);
+    chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    if (*host == '\0')
+    {
+        chat_demo ();
+        chat.channel = g_ptr_array_index (chat.channels, 0);
+    }
+
+    chat.composer_lines = AREA_LINES;
+    chat.dlg = dlg_create (FALSE, 0, 0, 1, 1, WPOS_FULLSCREEN, FALSE, dialog_colors, chat_callback,
+                           chat_mouse, NULL, NULL);
+    g = GROUP (chat.dlg);
+    chat.list = listbox_new (1, 0, 1, LIST_COLS, FALSE, chat_channel_action);
+    memcpy (chat.tree_colors, dialog_colors, sizeof (chat.tree_colors));
+    chat.tree_colors[DLG_COLOR_NORMAL] = EDITOR_NORMAL_COLOR;
+    chat.tree_colors[DLG_COLOR_HOT_NORMAL] = CORE_NORMAL_COLOR;
+    chat.tree_colors[DLG_COLOR_FRAME] = EDITOR_FRAME_COLOR;
+    WIDGET (chat.list)->get_colors = chat_tree_colors;
+    chat.list_mouse = WIDGET (chat.list)->mouse_callback;
+    WIDGET (chat.list)->mouse_callback = chat_tree_mouse;
+    chat.feed = feed_new (1, LIST_COLS + 1, 1, 1);
+    chat.thread_feed = feed_new (1, LIST_COLS + 1, 1, 1);
+    chat.area = textarea_new (2, LIST_COLS + 1, AREA_LINES, 1, "");
+    textarea_enable_scrollbar (chat.area);
+    chat.preview = feed_new (2, LIST_COLS + 1, AREA_LINES, 1);
+    chat.keybar = chat_keybar_new (chat.dlg);
+    widget_set_visibility (WIDGET (chat.preview), FALSE);
+    if (mc_skin_color_is_set ("editor", "chatcompose"))
+        textarea_set_colors (chat.area, mc_skin_color_get ("editor", "chatcompose"),
+                             mc_skin_color_get ("editor", "chatcomposequiet"));
+    textarea_set_placeholder (chat.area, _ ("Message"));
+    chat_tree_build (chat.channels);
+    group_add_widget (g, chat.list);
+    group_add_widget (g, chat.feed);
+    group_add_widget (g, chat.thread_feed);
+    group_add_widget (g, chat.area);
+    group_add_widget (g, chat.preview);
+    group_add_widget (g, chat.keybar);
+    chat_layout ();
+    feed_set_posts (chat.feed, chat.channel != NULL ? chat.channel->posts : NULL);
+    chat.channel_timer = -1;
+    if (*host != '\0')
+    {
+        g_autofree char *token_file = g_build_filename (mc_config_get_path (), "token", NULL);
+        g_autofree char *cache = g_build_filename (mc_config_get_cache_path (), "http", NULL);
+        g_autoptr (GError) error = NULL;
+
+        chat.session = mm_session_new (host, token_file, cache, chat_session_event, NULL, &error);
+        if (chat.session == NULL)
+            chat.connection_error = "Unable to start Mattermost HTTP transport.";
+        else
+        {
+            chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+            if (chat.channel_timer >= 0)
+                add_select_channel (chat.channel_timer, chat_load_channel, NULL);
+            feed_set_posts (chat.feed, mm_session_trace (chat.session));
+        }
+    }
+    widget_select (WIDGET (chat.area));
+
+    (void) dlg_run (chat.dlg);
+    if (chat.channel_timer >= 0)
+    {
+        delete_select_channel (chat.channel_timer);
+        close (chat.channel_timer);
+    }
+    mm_session_free (chat.session);
+    widget_destroy (WIDGET (chat.dlg));
+    mctree_model_free (chat.tree);
+    g_ptr_array_free (chat.channels, TRUE);
+    g_free (chat.thread_id);
+    g_free (chat.edit_id);
+    g_free (chat.edit_draft);
+    g_hash_table_unref (chat.thread_drafts);
+    g_free (chat.glyph_closed);
+    g_free (chat.glyph_open);
+}

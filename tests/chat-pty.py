@@ -1,0 +1,710 @@
+"""Exercise the real chat application in an isolated pseudo-terminal."""
+
+import fcntl
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+import pyte
+
+
+class Screen(pyte.Screen):
+    @property
+    def display(self):
+        try:
+            return super().display
+        except IndexError:
+            # A partial redraw can leave an empty continuation cell in pyte.
+            return ["".join(self.buffer[y][x].data for x in range(self.columns))
+                    for y in range(self.lines)]
+
+    def set_margins(self, top=None, bottom=None, **kwargs):
+        # Xterm also uses CSI ? ... r to restore private modes.
+        if not kwargs.get("private"):
+            super().set_margins(top, bottom)
+
+
+class Chat:
+    def __init__(self, executable, skins, cols, rows, home, *options):
+        self.master, self.slave = pty.openpty()
+        self.screen = Screen(cols, rows)
+        self.stream = pyte.ByteStream(self.screen)
+        self.output = bytearray()
+        self.reply_to_probe = cols == 120
+        self.size(cols, rows)
+        self.original_mode = termios.tcgetattr(self.slave)
+
+        def controlling_terminal():
+            os.setsid()
+            fcntl.ioctl(self.slave, termios.TIOCSCTTY, 0)
+
+        self.process = subprocess.Popen(
+            [executable, *options],
+            stdin=self.slave,
+            stdout=self.slave,
+            stderr=self.slave,
+            preexec_fn=controlling_terminal,
+            env={
+                "HOME": home,
+                "PATH": f"{home}/bin:/usr/bin:/bin",
+                "XDG_CONFIG_HOME": home,
+                "XDG_DATA_HOME": home,
+                "XDG_CACHE_HOME": home,
+                "TERM": "xterm-256color",
+                "LC_ALL": "C.UTF-8",
+                "TURBOMOST_DATADIR": skins,
+                **({"TURBOMOST_SKIN": "default"} if cols == 80 else {}),
+                "TURBOMOST_KITTY_KEYBOARD": "1" if self.reply_to_probe else "0",
+                "TURBOMOST_WIN32_INPUT": "0",
+                "ASAN_OPTIONS": os.environ.get("ASAN_OPTIONS", "detect_leaks=1"),
+                "UBSAN_OPTIONS": os.environ.get("UBSAN_OPTIONS", "halt_on_error=1"),
+            },
+        )
+
+    def size(self, cols, rows):
+        self.screen.resize(rows, cols)
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def send(self, keys):
+        os.write(self.master, keys.encode())
+
+    def click(self, x, y):
+        self.send(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+
+    def read(self, timeout):
+        if select.select([self.master], [], [], timeout)[0]:
+            data = os.read(self.master, 65536)
+            self.output.extend(data)
+            if self.reply_to_probe and b"\x1b[c" in self.output:
+                self.send("\x1b[?0u\x1b[?1;2c")
+                self.reply_to_probe = False
+            self.stream.feed(data)
+
+    def until(self, condition, description):
+        deadline = time.monotonic() + 3
+        while not condition():
+            if time.monotonic() >= deadline or self.process.poll() is not None:
+                if condition():
+                    return
+                raise AssertionError(f"{description}\n" + "\n".join(self.screen.display)
+                                     + "\n" + repr(bytes(self.output[-2000:])))
+            self.read(0.05)
+
+    def text(self, section):
+        rows = self.screen.display
+        left = min(24, self.screen.columns // 3) + 1
+        bar = int(self.screen.columns >= 70 and self.screen.lines >= 5)
+        if section == "feed":
+            return "\n".join(row[left:-2] for row in rows[2:-6 - bar])
+        return "\n".join(row[left:-1] for row in rows[-4 - bar:-1 - bar])
+
+    def expect(self, section, *strings):
+        self.until(lambda: all(s in self.text(section) for s in strings),
+                   f"Expected {strings!r} in {section}")
+
+    def cell_column(self, row, text):
+        cells = (self.screen.buffer[row][x].data[:1] or " " for x in range(self.screen.columns))
+        return "".join(cells).index(text)
+
+    def header(self, channel):
+        self.until(lambda: channel in self.screen.display[1][min(24, self.screen.columns // 3) + 1:], f"Expected channel {channel}")
+
+    def finish(self, use_keybar=False):
+        if use_keybar:
+            quit_col = self.cell_column(self.screen.lines - 1, "10Quit")
+            self.click(quit_col + 1, self.screen.lines)
+        else:
+            self.send("\x1b[21~")
+        self.until(lambda: self.process.poll() is not None, "F10 did not exit")
+        while select.select([self.master], [], [], 0)[0]:
+            self.read(0)
+        assert self.process.returncode == 0, bytes(self.output[-2000:])
+        assert termios.tcgetattr(self.slave) == self.original_mode
+        for reset in (b"\x1b[?2004l", b"\x1b[?1006;1003l", b"\x1b[?1049l"):
+            assert reset in self.output, reset
+        diagnostic = re.search(rb"AddressSanitizer|LeakSanitizer|runtime error:", self.output)
+        assert diagnostic is None, bytes(self.output[max(0, diagnostic.start() - 150):
+                                                     diagnostic.end() + 600])
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        os.close(self.slave)
+        os.close(self.master)
+
+
+def exercise(executable, skins, cols, rows):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        clip = data / "clipboard"
+        external = Path(home) / "external clipboard"
+        opened = Path(home) / "opened-link"
+        launcher = Path(home) / "bin" / "xdg-open"
+        launcher.parent.mkdir()
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/opened-link"\n',
+                            encoding="utf-8")
+        launcher.chmod(0o700)
+        if cols == 120:
+            data.mkdir()
+            quoted = shlex.quote(str(external))
+            (data / "ini").write_text(
+                f"[Misc]\nclipboard_store=/bin/sh -c 'cp \"$1\" \"$0\"' {quoted}\n"
+                f'clipboard_paste=cat {quoted}\n',
+                encoding="utf-8",
+            )
+
+        chat = Chat(executable, skins, cols, rows, home)
+        try:
+            chat.until(lambda: "turbomost" in chat.screen.display[0], "Startup")
+            chat.header("# general")
+            chat.until(lambda: "\u256d # general \u2500" in chat.screen.display[1],
+                       "The channel title needs spaces on both sides")
+            chat.expect("input", "Message")
+            chat.until(lambda: all(label in chat.screen.display[-1]
+                                   for label in ("1Help", "4Edit", "5Reply", "6Emoji", "3Thread", "9MD", "10Quit")),
+                       "The F1-F10 bar did not appear")
+            if cols == 80:
+                chat.click(3, rows)
+                chat.until(lambda: any("Enter sends the message" in row for row in chat.screen.display),
+                           "The Help slot did not open help")
+                chat.send("\r")
+                chat.until(lambda: not any("Enter sends the message" in row for row in chat.screen.display),
+                           "The help dialog did not close")
+            f1_keys = ["\x1bOP", "\x1b[11~", "\x1b[1P"]
+            if cols == 120:
+                f1_keys.append("\x1b[1;1:1P")
+            for f1 in f1_keys:
+                chat.send(f1)
+                chat.until(lambda: any("Enter sends the message" in row for row in chat.screen.display),
+                           f"F1 on the keyboard did not open help: {f1!r}")
+                chat.send("\x1b" if f1 == f1_keys[0] else "\r")
+                chat.until(lambda: not any("Enter sends the message" in row for row in chat.screen.display),
+                           "The keyboard help dialog did not close")
+            if cols == 120:
+                branch = chat.screen.display[2].index("Public Channels")
+                assert chat.screen.buffer[2][branch].bg == "black"
+                assert chat.screen.buffer[rows - 5][25].bg == "303030"
+                compose_col = chat.cell_column(rows - 6, "Compose")
+                compose = chat.screen.buffer[rows - 6][compose_col]
+                assert (compose.fg, compose.bg, compose.bold) == ("green", "black", True), compose
+                assert chat.screen.display[2][23:25] == "\u2502\u2502"
+
+            chat.expect("feed", "make -j8", "ninja: build stopped")
+            code_row = next(y for y, row in enumerate(chat.screen.display) if "make -j8" in row)
+            code_col = chat.cell_column(code_row, "make -j8")
+            chat.click(code_col + 1, code_row + 1)
+            chat.until(lambda: chat.screen.buffer[code_row][25].data == "\u258c"
+                       and chat.screen.buffer[code_row + 1][25].data == "\u258c",
+                       "The selected multi-line message did not have a left marker")
+            chat.send("\x1bOA")
+            chat.until(lambda: chat.screen.buffer[code_row][25].data != "\u258c",
+                       "Up did not move the message selection")
+            chat.send("\x1bOB")
+            chat.until(lambda: chat.screen.buffer[code_row][25].data == "\u258c",
+                       "Down did not return to the multi-line message")
+            assert all(chat.screen.buffer[y][cols - 1].data == "\u2502" for y in range(2, rows - 7))
+            chat.send("\x1b[15~")
+            chat.header("Thread")
+            chat.expect("feed", "make -j8")
+            chat.send("\x1b")
+            chat.until(lambda: "Thread" not in chat.screen.display[1], "Escape did not close the thread")
+
+            # Tab from the composer to the channel list; Up and Down change channels.
+            chat.send("\t\x1bOB")
+            chat.header("# dev")
+            chat.expect("feed", "\u041a\u0442\u043e")
+            chat.send("\x1bOA")
+            chat.header("# general")
+            chat.click(4, 5)
+            chat.header("# dev")
+            chat.click(4, 4)
+            chat.header("# general")
+
+            # Collapse and re-open the public branch without changing the active channel.
+            chat.click(4, 3)
+            chat.until(lambda: "> Public Channels" in chat.screen.display[2], "Tree did not collapse")
+            chat.click(4, 3)
+            chat.until(lambda: "\u25bc Public Channels" in chat.screen.display[2], "Tree did not expand")
+            chat.header("# general")
+
+            # Page keys in the composer scroll the feed and keep input focus.
+            chat.click(28, rows - 3)
+            old = chat.text("feed")
+            chat.send("\x1b[5~")
+            chat.until(lambda: chat.text("feed") != old, "Page Up did not scroll")
+            chat.send("\x1b[6~")
+            chat.until(lambda: chat.text("feed") == old, "Page Down did not return to bottom")
+            chat.send("\x1b[<64;30;4M")
+            chat.until(lambda: chat.text("feed") != old, "Wheel up did not scroll")
+            chat.send("\x1b[<65;30;4M")
+            chat.until(lambda: chat.text("feed") == old, "Wheel down did not return to bottom")
+            chat.send(f"\x1b[<64;{cols - 1};4M")
+            chat.until(lambda: chat.text("feed") != old, "Wheel over the feed scrollbar did not scroll")
+            chat.send(f"\x1b[<65;{cols - 1};4M")
+            chat.until(lambda: chat.text("feed") == old, "Wheel over the feed scrollbar did not scroll back")
+            chat.click(cols - 1, 3)
+            chat.until(lambda: chat.text("feed") != old, "Scrollbar up did not scroll")
+            chat.click(cols - 1, rows - 7)
+            chat.until(lambda: chat.text("feed") == old, "Scrollbar down did not return to bottom")
+
+            thumb = next(y + 1 for y in range(2, rows - 7)
+                         if chat.screen.display[y][-2] == "\u2588")
+            x = cols - 1
+            chat.send(f"\x1b[<0;{x};{thumb}M\x1b[<32;{x};3M\x1b[<0;{x};3m")
+            chat.until(lambda: chat.text("feed") != old, "Dragging the feed thumb did not scroll")
+            chat.send(f"\x1b[<0;{x};4M\x1b[<32;{x};{thumb}M\x1b[<0;{x};{thumb}m")
+            chat.until(lambda: chat.text("feed") == old, "Dragging the feed thumb did not return to bottom")
+
+            chat.send(f"\x1b[<0;{cols - 1};4M")
+            chat.until(lambda: chat.text("feed") != old, "Pressing the feed track did not scroll")
+            chat.send(f"\x1b[<32;{cols - 2};{rows - 7}M\x1b[<0;{cols - 2};{rows - 7}m")
+            chat.until(lambda: chat.text("feed") == old, "The feed track did not capture the drag")
+
+            chat.send("\x1b")
+            time.sleep(1.1)
+            alt_enter = "\x1b[13;3u" if cols == 120 else "\x1b\r"
+            chat.send(f"\x07first{alt_enter}second\x1b[13;2uthird")
+            chat.expect("input", "first", "second", "third")
+            assert "first" not in chat.text("feed")
+            chat.send("\r")
+            chat.expect("feed", "first", "second", "third")
+            chat.expect("input", "Message")
+
+            wide = "\u041f\u0440\u0438\u0432\u0435\u0442 \u65e5\u672c\u8a9e"
+            chat.send(f"\x1b[200~{wide}\r\npasted line\x1b[201~")
+            chat.expect("input", wide, "pasted line")
+            assert "pasted line" not in chat.text("feed")
+
+            # Copy both lines, send, and paste them back into a fresh composer.
+            chat.send("\x1b[1;2H\x1b[1;2A\x1b[2;5~\r")
+            chat.expect("feed", wide, "pasted line")
+            chat.expect("input", "Message")
+            if cols == 120:
+                assert external.read_text(encoding="utf-8") == wide + "\npasted line"
+                clip.unlink()
+            chat.send("\x1b[2;2~")
+            chat.expect("input", wide, "pasted line")
+            chat.send("\r")
+            chat.expect("input", "Message")
+
+            # A long logical line wraps by cells and is copied without soft line breaks.
+            width = cols - 26
+            text = "a" * (width - 1) + "\u65e5" + "after"
+            chat.send(text)
+            chat.expect("input", "a" * (width - 1), "\u65e5after")
+            chat.send("\x1b[1;2H\x1b[2;5~")
+            chat.until(lambda: clip.exists() and clip.read_text(encoding="utf-8") == text,
+                       "Soft wrapping changed copied text")
+
+            split = rows - 5
+            corner = split - 1
+            chat.send(f"\x1b[<0;{cols};{corner}M\x1b[<32;{cols};{corner - 3}M"
+                      f"\x1b[<0;{cols};{corner - 3}m")
+            chat.until(lambda: "Compose" in chat.screen.display[split - 4],
+                       "Dragging the lower-right corner of the feed did not enlarge the composer")
+            chat.send(f"\x1b[<0;32;{split - 3}M\x1b[<32;32;{split}M\x1b[<0;32;{split}m")
+            chat.until(lambda: "Compose" in chat.screen.display[split - 1],
+                       "Dragging the divider did not restore the composer height")
+
+            chat.size(40, 10)
+            chat.header("# general")
+            chat.expect("input", "aaaaaaaa")
+            assert chat.screen.display[1][0] == "\u256d"
+            assert chat.screen.display[-1][-1] == "\u256f"
+            chat.click(4, 5)
+            chat.header("# dev")
+            chat.click(4, 4)
+            chat.header("# general")
+            chat.size(cols, rows)
+            chat.header("# general")
+            chat.expect("input", "\u65e5after")
+            chat.click(28, rows - 3)
+            chat.send("\r")
+            chat.expect("input", "Message")
+            chat.until(lambda: "@ anna" in chat.screen.display[6],
+                       "Direct Messages did not expand")
+            chat.size(40, 5)
+            chat.until(lambda: chat.screen.display[1][13] == "^",
+                       "Channel scrollbar was covered by the divider")
+            chat.click(14, 5)
+            chat.until(lambda: "@ anna" in chat.screen.display[4][:13],
+                       "The tree scrollbar did not respond to a click")
+            chat.click(14, 2)
+            chat.until(lambda: "@ anna" not in chat.screen.display[4][:13],
+                       "The tree scrollbar did not scroll back up")
+            chat.send("\x1b[<0;14;3M\x1b[<32;14;4M\x1b[<0;14;4m")
+            chat.until(lambda: "@ anna" in chat.screen.display[4][:13],
+                       "Dragging the tree scrollbar thumb did not scroll down")
+            chat.click(14, 2)
+            chat.until(lambda: "@ anna" not in chat.screen.display[4][:13],
+                       "The tree scrollbar did not scroll back up after dragging")
+            chat.send("\x1b[<65;14;3M")
+            chat.until(lambda: "@ anna" in chat.screen.display[4][:13],
+                       "Wheel over the tree scrollbar did not scroll down")
+            chat.send("\x1b[<64;14;3M")
+            chat.until(lambda: "@ anna" not in chat.screen.display[4][:13],
+                       "Wheel over the tree scrollbar did not scroll up")
+            chat.send("\x1b[<65;4;3M")
+            chat.until(lambda: "@ anna" in chat.screen.display[4][:13],
+                       "The channel tree did not scroll down")
+            assert "# general" in chat.screen.display[2][14:]
+            chat.size(cols, rows)
+            chat.until(lambda: chat.screen.display[1][24] == "\u256d", "Chat did not restore its frames")
+            chat.send("\x1b[<0;24;5M\x1b[<32;30;5M\x1b[<0;30;5m")
+            chat.until(lambda: chat.screen.display[1][30] == "\u256d"
+                       and chat.screen.display[rows - 6][30] == "\u256d",
+                       "Dragging the tree divider did not move both right-hand panes")
+            chat.send("\x1b[<0;30;5M\x1b[<32;24;5M\x1b[<0;24;5m")
+            chat.until(lambda: chat.screen.display[1][24] == "\u256d",
+                       "Dragging back did not restore the tree width")
+            chat.click(4, 4)
+            chat.header("# general")
+            chat.click(30, rows - 3)
+            chat.send("channel draft\x1bOR")
+            chat.header("Thread")
+            thread_x = chat.screen.display[1].index("Thread")
+            composer_y = rows - 6
+            chat.until(lambda: "Reply" in chat.screen.display[composer_y][thread_x - 4:],
+                       "The thread composer did not appear")
+            assert "Compose" not in chat.screen.display[composer_y][:thread_x]
+            assert chat.screen.display[-2][24] == "\u2570"
+            thread_frame_x = chat.screen.display[1].rindex("\u256d")
+            active_frame = chat.screen.buffer[1][thread_frame_x].fg
+            inactive_frame = chat.screen.buffer[1][24].fg
+            assert active_frame != inactive_frame
+            chat.expect("input", "Message")
+            chat.send("thread draft\t")
+            chat.until(lambda: "Compose" in chat.screen.display[composer_y][:thread_x],
+                       "Tab did not move the composer under the channel")
+            chat.expect("input", "channel draft")
+            assert chat.screen.buffer[1][24].fg == active_frame
+            assert chat.screen.buffer[1][thread_frame_x].fg == inactive_frame
+            assert "Reply" not in chat.screen.display[composer_y][thread_x - 4:]
+            chat.click(thread_x + 2, 4)
+            chat.until(lambda: "Reply" in chat.screen.display[composer_y][thread_x - 4:],
+                       "Clicking the thread did not move the composer under it")
+            chat.expect("input", "thread draft")
+            chat.send("\x05" + "\x7f" * len("thread draft") + "thread-only reply\r")
+            chat.expect("feed", "thread-only reply")
+            chat.expect("input", "Message")
+            chat.send("\x1bOA")
+            chat.until(lambda: "Edit message" in chat.screen.display[composer_y],
+                       "Up did not start editing the last reply in the active thread")
+            chat.expect("input", "thread-only reply")
+            chat.send("!\r")
+            chat.expect("feed", "thread-only reply!")
+            chat.send("\x1b")
+            chat.header("# general")
+            chat.expect("input", "channel draft")
+            assert "thread-only reply" not in chat.text("feed")
+            chat.expect("feed", ">>> 1 reply")
+            reply_row = next(y for y in range(2, rows - 7) if ">>> 1 reply" in chat.screen.display[y])
+            reply_col = chat.screen.display[reply_row].index(">>> 1 reply")
+            assert chat.screen.buffer[reply_row][reply_col].fg == "magenta"
+            assert reply_col + len(">>> 1 reply") == cols - 4
+            chat.send(f"\x1b[<35;{reply_col + 1};{reply_row + 1}M")
+            chat.until(lambda: chat.screen.buffer[reply_row][reply_col].underscore,
+                       "Reply counter was not underlined on hover")
+            chat.send("\x1b[<35;3;4M")
+            chat.until(lambda: not chat.screen.buffer[reply_row][reply_col].underscore,
+                       "Reply counter stayed underlined after mouse left")
+            chat.click(reply_col + 1, reply_row + 1)
+            chat.header("Thread")
+            chat.expect("feed", "thread-only reply")
+            markdown = ("## Heading\n**bold** *italic* `a_b`\n[site](https://a.io)\n"
+                        "- item\n> quote\n```c\n    **literal**\n```")
+            chat.send(f"\x1b[200~{markdown}\x1b[201~\r")
+            chat.expect("feed", "Heading", "bold italic a_b", "site (https://a.io)",
+                        "\u2022 item", "\u2502 quote", "    **literal**")
+            formatted = next(y for y, line in enumerate(chat.screen.display) if "bold italic" in line)
+            bold_x = chat.screen.display[formatted].index("bold italic")
+            link_y = next(y for y, line in enumerate(chat.screen.display) if "site (https:" in line)
+            link_x = chat.cell_column(link_y, "site")
+            assert chat.screen.buffer[formatted][bold_x].bold
+            assert chat.screen.buffer[link_y][link_x].underscore
+            chat.click(link_x + 1, link_y + 1)
+            chat.until(lambda: opened.exists() and opened.read_text() == "https://a.io\n",
+                       "Clicking the Markdown label did not open its URL")
+
+            bare = "http://b.io/x?a=1;z"
+            unsafe = "[local](file:///etc/passwd)"
+            chat.send(f"\x1b[200~{unsafe}\n{bare}.\x1b[201~\r")
+            chat.expect("feed", "local", bare + ".")
+            for label in ("local", bare):
+                row = next(y for y, line in enumerate(chat.screen.display) if label in line)
+                col = chat.cell_column(row, label)
+                chat.click(col + 1, row + 1)
+            chat.until(lambda: opened.read_text().splitlines() == ["https://a.io", bare],
+                       "Bare URL or scheme filtering did not work")
+
+            chat.click(cols - 12, rows - 3)
+            target = "https://example.org/" + "z" * 40 + "/link-tail"
+            chat.send(f"[wide]({target})\r")
+            chat.expect("feed", "link-tail")
+            tail_y = next(y for y, line in enumerate(chat.screen.display) if "link-tail" in line)
+            tail_x = chat.cell_column(tail_y, "link-tail")
+            chat.click(tail_x + 1, tail_y + 1)
+            chat.until(lambda: opened.read_text().splitlines() == ["https://a.io", bare, target],
+                       "A wrapped link did not keep its original URL")
+            assert "```" not in chat.text("feed")
+            styled_width = max(24, (cols - 26) // 3) - 4
+            chat.send("**" + "a" * (styled_width - 1) + "\u65e5tail**\r")
+            chat.expect("feed", "a" * (styled_width - 1), "\u65e5tail")
+            wrap_y = next(y for y, line in enumerate(chat.screen.display) if "\u65e5tail" in line)
+            wrap_x = chat.screen.display[wrap_y].index("\u65e5tail")
+            assert chat.screen.buffer[wrap_y][wrap_x].bold
+            chat.send("\x1b")
+            chat.header("# general")
+            chat.expect("input", "channel draft")
+            chat.send("\x05" + "\x7f" * len("channel draft"))
+            chat.expect("input", "Message")
+            chat.send("**preview bold**")
+            chat.expect("input", "**preview bold**")
+            button = chat.cell_column(rows - 6, "[MD]")
+            chat.click(button + 1, rows - 5)
+            chat.until(lambda: "Preview" in chat.screen.display[rows - 6],
+                       "The MD button did not show the preview")
+            preview_y = rows - 5
+            chat.until(lambda: "preview bold" in chat.screen.display[preview_y],
+                       "The draft was not rendered as Markdown")
+            preview_x = chat.cell_column(preview_y, "preview bold")
+            assert chat.screen.buffer[preview_y][preview_x].bold
+            assert "**" not in chat.screen.display[preview_y]
+            chat.send("\x1b[20~")
+            chat.expect("input", "**preview bold**")
+            chat.send("\r")
+            chat.expect("input", "Message")
+
+            chat.send("\x1b[200~one\ntwo\nthree\nfour\nfive\x1b[201~")
+            chat.until(lambda: "Compose" in chat.screen.display[rows - 8],
+                       "The composer did not expand to fit five lines")
+            draft = "\n".join(f"draft-{n:02}" for n in range(1, rows + 1))
+            chat.send(f"\x1b[200~\n{draft}\x1b[201~")
+            limit_y = rows - rows // 2 - 1
+            chat.until(lambda: "Compose" in chat.screen.display[limit_y]
+                       and f"draft-{rows:02}" in chat.screen.display[rows - 3],
+                       "The composer did not stop at half the window")
+            bar_x = cols - 2
+            chat.until(lambda: chat.screen.buffer[limit_y + 1][bar_x].data == "^",
+                       "An overflowing composer has no scrollbar")
+            thumb_y = next(y for y in range(limit_y + 1, rows - 2)
+                           if chat.screen.buffer[y][bar_x].data == "\u2588")
+            chat.send(f"\x1b[<0;{bar_x + 1};{thumb_y + 1}M"
+                      f"\x1b[<32;{bar_x + 1};{limit_y + 2}M"
+                      f"\x1b[<0;{bar_x + 1};{limit_y + 2}m")
+            chat.until(lambda: "draft-01" in "\n".join(chat.screen.display[limit_y + 1:]),
+                       "Dragging the composer scrollbar did not reveal the start of the draft")
+            chat.send("\r")
+            chat.until(lambda: "Compose" in chat.screen.display[rows - 6],
+                       "The composer did not shrink after sending the draft")
+            chat.expect("input", "Message")
+            chat.send("edit target\r")
+            chat.expect("feed", "edit target")
+            chat.expect("input", "Message")
+            chat.send("\x1bOA")
+            chat.until(lambda: "Edit message" in chat.screen.display[rows - 6],
+                       "Up in an empty composer did not start editing")
+            chat.expect("input", "edit target")
+            chat.send(" corrected\r")
+            chat.expect("feed", "edit target corrected")
+            assert chat.text("feed").count("edit target") == 1
+            chat.expect("input", "Message")
+
+            chat.send("\x1bOA")
+            chat.until(lambda: "Edit message" in chat.screen.display[rows - 6],
+                       "Up did not reopen the edited message")
+            chat.send(" discarded\x1b")
+            chat.until(lambda: "Compose" in chat.screen.display[rows - 6],
+                       "Escape did not cancel editing")
+            chat.expect("input", "Message")
+            assert "discarded" not in chat.text("feed")
+            chat.send("latest message\r")
+            chat.expect("feed", "latest message")
+            chat.send("preserved draft")
+            chat.expect("input", "preserved draft")
+            edit_row = next(y for y, row in enumerate(chat.screen.display)
+                            if "edit target corrected" in row)
+            edit_col = chat.cell_column(edit_row, "edit target corrected")
+            chat.click(edit_col + 1, edit_row + 1)
+            chat.send("\x1bOS")
+            chat.until(lambda: "Edit message" in chat.screen.display[rows - 6],
+                       "F4 did not edit the selected earlier message")
+            chat.expect("input", "edit target corrected")
+            chat.send(" again\r")
+            chat.expect("feed", "edit target corrected again", "latest message")
+            chat.expect("input", "preserved draft")
+            chat.send("\x05" + "\x7f" * len("preserved draft"))
+            chat.expect("input", "Message")
+            chat.send("keep this draft\x1bOA")
+            chat.expect("input", "keep this draft")
+            assert "Edit message" not in chat.screen.display[rows - 6]
+            chat.send("\x05" + "\x7f" * len("keep this draft"))
+            chat.expect("input", "Message")
+            chat.click(4, 5)
+            chat.header("# dev")
+            chat.click(30, rows - 3)
+            chat.send("edit without selection\r")
+            chat.expect("feed", "edit without selection")
+            chat.send("\x1bOS")
+            chat.until(lambda: "Edit message" in chat.screen.display[rows - 6],
+                       "F4 did not fall back to the last sent message")
+            chat.expect("input", "edit without selection")
+            chat.send("\x1b")
+            chat.until(lambda: "Compose" in chat.screen.display[rows - 6],
+                       "Escape did not leave the F4 editor")
+            chat.click(4, 4)
+            chat.header("# general")
+            chat.click(30, rows - 3)
+            chat.send("ab\x1bOD\x1b[17~")
+            chat.until(lambda: any("\U0001f642" in row and "\U0001f602" in row
+                                   for row in chat.screen.display),
+                       "F6 did not open a row of emoji buttons")
+            chat.until(lambda: any("\U0001f91d" in row for row in chat.screen.display),
+                       "The last row of the emoji grid did not appear")
+            picker_top = next(y for y, row in enumerate(chat.screen.display) if "Emoji · Search" in row)
+            picker_left = chat.cell_column(picker_top, "\u250c")
+            assert chat.screen.buffer[picker_top][picker_left + 35].data == "\u2510"
+            for y in range(picker_top + 3, picker_top + 9):
+                assert chat.screen.buffer[y][picker_left + 35].data == "\u2502"
+                for x in range(picker_left + 3, picker_left + 32, 4):
+                    assert chat.screen.buffer[y][x + 1].data == ""
+            chat.send("\x1bOB\x1bOC\x1bOD\r")
+            chat.expect("input", "a\U0001f642b")
+            emoji_col = chat.cell_column(rows - 1, "6Emoji")
+            chat.click(emoji_col + 1, rows)
+            chat.until(lambda: any("\U0001f642" in row and "\U0001f602" in row
+                                   for row in chat.screen.display),
+                       "The emoji button did not open the grid")
+            laugh_row = next(y for y, row in enumerate(chat.screen.display)
+                             if "\U0001f642" in row and "\U0001f602" in row)
+            laugh_col = chat.cell_column(laugh_row, "\U0001f602")
+            chat.click(laugh_col + 1, laugh_row + 1)
+            chat.expect("input", "a\U0001f642\U0001f602b")
+            chat.send("\x1b[17~")
+            chat.until(lambda: any("Emoji" in row and "Search" in row for row in chat.screen.display),
+                       "The grid did not reopen for searching")
+            chat.send("rocket")
+            chat.until(lambda: any("\U0001f680" in row and "\U0001f642" not in row
+                                   for row in chat.screen.display),
+                       "Search did not find the rocket")
+            chat.send("\r")
+            chat.expect("input", "a\U0001f642\U0001f602\U0001f680b")
+            chat.send("\x1b[17~")
+            chat.until(lambda: any("Emoji · Search" in row for row in chat.screen.display),
+                       "The grid did not reopen before testing Escape")
+            chat.send("\x1bOP")
+            chat.until(lambda: any("Emoji help" in row for row in chat.screen.display),
+                       "F1 did not open help inside the emoji picker")
+            chat.send("\x1b[27u" if cols == 120 else "\x1b")
+            chat.until(lambda: not any("Emoji help" in row for row in chat.screen.display)
+                       and any("Emoji · Search" in row for row in chat.screen.display),
+                       "Closing emoji help did not return to the picker")
+            chat.send("\x1b")
+            chat.until(lambda: not any("Emoji · Search" in row for row in chat.screen.display),
+                       "Escape did not close the emoji grid")
+            chat.expect("input", "a\U0001f642\U0001f602\U0001f680b")
+            chat.send("\x1b[17~")
+            chat.until(lambda: any("Emoji · Search" in row for row in chat.screen.display),
+                       "The grid did not reopen before testing an outside click")
+            chat.click(3, 4)
+            chat.until(lambda: not any("Emoji · Search" in row for row in chat.screen.display),
+                       "An outside click did not close the emoji grid")
+            chat.expect("input", "a\U0001f642\U0001f602\U0001f680b")
+            chat.send("\r")
+            chat.expect("feed", "a\U0001f642\U0001f602\U0001f680b")
+            chat.expect("input", "Message")
+            chat.size(12, 3)
+            chat.click(2, 3)
+            chat.send("tiny")
+            chat.until(lambda: "tiny" in chat.screen.display[-1], "Composer clipped at 12x3")
+            assert all("# general" not in row for row in chat.screen.display)
+            if cols == 120:
+                chat.size(cols, rows)
+                chat.until(lambda: "10Quit" in chat.screen.display[-1], "Keybar did not return after resizing")
+            chat.finish(use_keybar=cols == 120)
+        finally:
+            chat.close()
+
+
+def exercise_private_token(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        data.mkdir()
+        (data / "ini").write_text("[turbomost]\nhost=https://127.0.0.1\n", encoding="utf-8")
+        token = data / "token"
+        token.write_text("fixture-token\n", encoding="utf-8")
+        token.chmod(0o644)
+        chat = Chat(executable, skins, 80, 24, home)
+        try:
+            chat.until(lambda: "private token file" in chat.screen.display[0],
+                       "Unsafe token file was not rejected in the status bar")
+            chat.finish()
+        finally:
+            chat.close()
+
+
+def exercise_login(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        token = data / "token"
+        fixture = "fixture-gitlab-session"
+        chat = Chat(executable, skins, 80, 24, home, "--login-token")
+        try:
+            chat.until(lambda: any("Copy only the MMAUTHTOKEN value." in row
+                                   for row in chat.screen.display), "Token instructions were not shown")
+            chat.send(f"https://127.0.0.1:1\t\x1b[200~{fixture}\x1b[201~")
+            chat.until(lambda: any("*" * len(fixture) in row for row in chat.screen.display),
+                       "Token was not masked in the login dialog")
+            chat.send("\x1b[1;2H\x1b[2;5~\r")
+            chat.until(lambda: "turbomost" in chat.screen.display[0], "Login did not save")
+            assert token.read_text(encoding="utf-8") == fixture
+            assert token.stat().st_mode & 0o777 == 0o600
+            assert "host=https://127.0.0.1:1" in (data / "ini").read_text(encoding="utf-8")
+            assert not (data / "clipboard").exists()
+            chat.expect("feed", "GET /api/v4/users/me", "Request failed")
+            chat.finish()
+            assert fixture.encode() not in chat.output
+        finally:
+            chat.close()
+
+
+def exercise_password_login(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        fixture = "fixture-password"
+        chat = Chat(executable, skins, 80, 24, home, "--login-password")
+        try:
+            chat.until(lambda: any("MFA code (if required)" in row for row in chat.screen.display),
+                       "Password dialog did not open")
+            chat.send(f"https://127.0.0.1:1\tfixture-user\t{fixture}")
+            chat.until(lambda: any("*" * len(fixture) in row for row in chat.screen.display),
+                       "Password was not masked")
+            chat.send("\x1b[1;2H\x1b[2;5~")
+            chat.finish()
+            assert fixture.encode() not in chat.output
+            assert not (data / "clipboard").exists()
+            assert not (data / "token").exists()
+        finally:
+            chat.close()
+
+
+if __name__ == "__main__":
+    program = os.path.abspath(sys.argv[1])
+    if len(sys.argv) == 3:
+        exercise_private_token(program, sys.argv[2])
+    elif sys.argv[3] == "--login":
+        exercise_login(program, sys.argv[2])
+    elif sys.argv[3] == "--login-password":
+        exercise_password_login(program, sys.argv[2])
+    else:
+        exercise(program, sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))

@@ -714,14 +714,6 @@ chat_frame (const Widget *w, const char *title, gboolean active)
 
     tty_setcolor (active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
     tty_draw_box (r->y - 1, r->x - 1, r->lines + 2, r->cols + 2, TRUE);
-    tty_gotoyx (r->y - 1, r->x - 1);
-    tty_print_anychar (0x256d);
-    tty_gotoyx (r->y - 1, r->x + r->cols);
-    tty_print_anychar (0x256e);
-    tty_gotoyx (r->y + r->lines, r->x - 1);
-    tty_print_anychar (0x2570);
-    tty_gotoyx (r->y + r->lines, r->x + r->cols);
-    tty_print_anychar (0x256f);
     tty_gotoyx (r->y - 1, r->x);
     tty_setcolor (EDITOR_BOLD_COLOR);
     tty_print_string (str_trunc (title, r->cols));

@@ -212,9 +212,7 @@ def exercise(executable, skins, cols, rows):
             chat.send("\x1bOB")
             chat.until(lambda: chat.screen.buffer[code_row][25].data == "\u258c",
                        "Down did not return to the multi-line message")
-            bar = "".join(chat.screen.buffer[y][cols - 1].data for y in range(2, rows - 7))
-            assert re.fullmatch("\\^\u2502*\u2588+\u2502*v", bar), f"No scrollbar on the feed frame: {bar}"
-            assert all(chat.screen.buffer[y][cols - 2].data == " " for y in range(2, rows - 7))
+            assert all(chat.screen.buffer[y][cols - 1].data == "\u2502" for y in range(2, rows - 7))
             chat.send("\x1b[15~")
             chat.header("Thread")
             chat.expect("feed", "make -j8")
@@ -247,24 +245,24 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: chat.text("feed") != old, "Wheel up did not scroll")
             chat.send("\x1b[<65;30;4M")
             chat.until(lambda: chat.text("feed") == old, "Wheel down did not return to bottom")
-            chat.send(f"\x1b[<64;{cols};4M")
+            chat.send(f"\x1b[<64;{cols - 1};4M")
             chat.until(lambda: chat.text("feed") != old, "Wheel over the feed scrollbar did not scroll")
-            chat.send(f"\x1b[<65;{cols};4M")
+            chat.send(f"\x1b[<65;{cols - 1};4M")
             chat.until(lambda: chat.text("feed") == old, "Wheel over the feed scrollbar did not scroll back")
-            chat.click(cols, 3)
+            chat.click(cols - 1, 3)
             chat.until(lambda: chat.text("feed") != old, "Scrollbar up did not scroll")
-            chat.click(cols, rows - 7)
+            chat.click(cols - 1, rows - 7)
             chat.until(lambda: chat.text("feed") == old, "Scrollbar down did not return to bottom")
 
             thumb = next(y + 1 for y in range(2, rows - 7)
-                         if chat.screen.display[y][-1] == "\u2588")
-            x = cols
+                         if chat.screen.display[y][-2] == "\u2588")
+            x = cols - 1
             chat.send(f"\x1b[<0;{x};{thumb}M\x1b[<32;{x};3M\x1b[<0;{x};3m")
             chat.until(lambda: chat.text("feed") != old, "Dragging the feed thumb did not scroll")
             chat.send(f"\x1b[<0;{x};4M\x1b[<32;{x};{thumb}M\x1b[<0;{x};{thumb}m")
             chat.until(lambda: chat.text("feed") == old, "Dragging the feed thumb did not return to bottom")
 
-            chat.send(f"\x1b[<0;{cols};4M")
+            chat.send(f"\x1b[<0;{cols - 1};4M")
             chat.until(lambda: chat.text("feed") != old, "Pressing the feed track did not scroll")
             chat.send(f"\x1b[<32;{cols - 2};{rows - 7}M\x1b[<0;{cols - 2};{rows - 7}m")
             chat.until(lambda: chat.text("feed") == old, "The feed track did not capture the drag")
@@ -511,7 +509,7 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: "Compose" in chat.screen.display[limit_y]
                        and f"draft-{rows:02}" in chat.screen.display[rows - 3],
                        "The composer did not stop at half the window")
-            bar_x = cols - 1
+            bar_x = cols - 2
             chat.until(lambda: chat.screen.buffer[limit_y + 1][bar_x].data == "^",
                        "An overflowing composer has no scrollbar")
             thumb_y = next(y for y in range(limit_y + 1, rows - 2)
@@ -524,9 +522,6 @@ def exercise(executable, skins, cols, rows):
             chat.send("\r")
             chat.until(lambda: "Compose" in chat.screen.display[rows - 6],
                        "The composer did not shrink after sending the draft")
-            chat.until(lambda: all(chat.screen.buffer[y][bar_x].data == "\u2502"
-                                   for y in range(rows - 5, rows - 2)),
-                       "The scrollbar stayed on the frame of the composer")
             chat.expect("input", "Message")
             chat.send("edit target\r")
             chat.expect("feed", "edit target")

@@ -159,7 +159,7 @@ textarea_adjust (WTextArea *area)
     area->point = CLAMP (area->point, 0, str_length (textarea_current_line (area)));
     textarea_wrap (area, width);
     area->full_rows = (int) area->rows->len;
-    if (area->scrollbar != NULL && !area->scrollbar_on_frame && width > 1 && rect->lines >= 4
+    if (area->scrollbar != NULL && width > 1 && rect->lines >= 4
         && area->rows->len > (guint) rect->lines)
         textarea_wrap (area, --width);
     area->content_width = width;
@@ -659,9 +659,6 @@ textarea_draw (WTextArea *area)
     const int width = area->content_width;
     int i;
 
-    if (area->scrollbar != NULL)
-        scrollbar_set_range (area->scrollbar, 0, 0, 0);
-
     focused = widget_get_state (w, WST_FOCUSED);
     tty_setcolor (focused ? area->focused_color : area->quiet_color);
 
@@ -727,14 +724,12 @@ textarea_draw (WTextArea *area)
             }
         }
     }
-    if (area->scrollbar != NULL
-        && (width < w->rect.cols
-            || (area->scrollbar_on_frame && area->rows->len > (guint) w->rect.lines)))
+    if (area->scrollbar != NULL && width < w->rect.cols)
     {
         const WRect bar = { w->rect.y, w->rect.x + width, w->rect.lines, 1 };
 
         scrollbar_show (area->scrollbar, &bar, area->rows->len, w->rect.lines, area->top,
-                        area->scrollbar_color);
+                        EDITOR_FRAME_ACTIVE_COLOR);
     }
 
 }
@@ -917,29 +912,8 @@ textarea_enable_scrollbar (WTextArea *area)
     {
         area->scrollbar = scrollbar_new (0, 0, 1, SCROLLBAR_VERTICAL);
         scrollbar_set_client (area->scrollbar, WIDGET (area));
-        area->scrollbar_color = EDITOR_FRAME_ACTIVE_COLOR;
         textarea_adjust (area);
     }
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-textarea_set_scrollbar_on_frame (WTextArea *area, gboolean on_frame)
-{
-    if (area->scrollbar_on_frame != on_frame)
-    {
-        area->scrollbar_on_frame = on_frame;
-        textarea_adjust (area);
-    }
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-textarea_set_scrollbar_color (WTextArea *area, int color)
-{
-    area->scrollbar_color = color;
 }
 
 /* --------------------------------------------------------------------------------------------- */

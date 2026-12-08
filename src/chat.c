@@ -720,20 +720,12 @@ chat_header (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static int
-chat_frame_color (gboolean active)
-{
-    return active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
 static void
 chat_frame (const Widget *w, const char *title, gboolean active)
 {
     const WRect *r = &w->rect;
 
-    tty_setcolor (chat_frame_color (active));
+    tty_setcolor (active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
     tty_draw_box (r->y - 1, r->x - 1, r->lines + 2, r->cols + 2, TRUE);
     tty_gotoyx (r->y - 1, r->x);
     tty_setcolor (EDITOR_BOLD_COLOR);
@@ -767,10 +759,6 @@ chat_lines (void)
     const char *title = chat_showing_trace () ? " Connection "
         : channel_title != NULL ? channel_title : " Messages ";
 
-    feed_set_bar_color (chat.feed, chat_frame_color (channel_active));
-    feed_set_bar_color (chat.thread_feed, chat_frame_color (thread_active));
-    feed_set_bar_color (chat.preview, chat_frame_color (!tree_active));
-    textarea_set_scrollbar_color (chat.area, chat_frame_color (!tree_active));
     if (chat_has_frames ())
     {
         chat_frame (WIDGET (chat.list), chat.session != NULL ? " Channels " : " Core Team ", tree_active);
@@ -875,10 +863,6 @@ chat_layout (void)
     const int composer_x = chat.thread_active ? thread_x : main_x;
     const WRect *area = &WIDGET (chat.area)->rect;
 
-    feed_set_bar_on_frame (chat.feed, border != 0);
-    feed_set_bar_on_frame (chat.thread_feed, border != 0);
-    feed_set_bar_on_frame (chat.preview, border != 0);
-    textarea_set_scrollbar_on_frame (chat.area, border != 0);
     if (area->cols != composer_cols)
         widget_set_size (WIDGET (chat.area), area->y, composer_x, area->lines, composer_cols);
 
@@ -907,7 +891,6 @@ chat_layout (void)
     widget_set_state (WIDGET (chat.thread_feed), WST_VISIBLE, thread_visible);
     widget_set_visibility (WIDGET (feed_scrollbar (chat.thread_feed)), thread_visible);
     widget_set_visibility (WIDGET (feed_scrollbar (chat.preview)), chat.showing_md);
-    widget_set_visibility (WIDGET (chat.area->scrollbar), !chat.showing_md);
     if (list_visible)
         widget_set_size (WIDGET (chat.list), r->y + header + border, r->x + border,
                          full_lines, list_cols);
@@ -1345,8 +1328,11 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_NOTIFY:
         if (sender == WIDGET (chat.area))
         {
+            const int previous = WIDGET (chat.area)->rect.lines;
+
             chat_layout ();
-            widget_draw (w);  // the frame may get or lose the scrollbar
+            if (previous != WIDGET (chat.area)->rect.lines)
+                widget_draw (w);
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.list))
@@ -1532,7 +1518,6 @@ chat_run (void)
     group_add_widget (g, feed_scrollbar (chat.feed));
     group_add_widget (g, feed_scrollbar (chat.thread_feed));
     group_add_widget (g, feed_scrollbar (chat.preview));
-    group_add_widget (g, chat.area->scrollbar);
     group_add_widget (g, chat.keybar);
     chat_layout ();
     feed_set_posts (chat.feed, chat.channel != NULL ? chat.channel->posts : NULL);
@@ -1563,9 +1548,7 @@ chat_run (void)
         close (chat.channel_timer);
     }
     mm_session_free (chat.session);
-    // Their widgets destroy them.
-    group_remove_widget (chat.list->bar);
-    group_remove_widget (chat.area->scrollbar);
+    group_remove_widget (chat.list->bar);  // the list destroys it
     widget_destroy (WIDGET (chat.dlg));
     mctree_model_free (chat.tree);
     g_ptr_array_free (chat.channels, TRUE);

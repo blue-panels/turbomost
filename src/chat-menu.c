@@ -44,6 +44,8 @@ static const item_t channel_items[] = {
     { N_ ("&Direct message..."), CK_ChatDirect },
     { N_ ("&New channel..."), CK_ChatNewChannel },
     { N_ ("&Leave channel..."), CK_ChatLeave },
+    { NULL, CK_IgnoreKey },
+    { N_ ("N&otifications..."), CK_ChatNotifyRules },
 };
 static const item_t help_items[] = {
     { N_ ("&Keys"), CK_Help },

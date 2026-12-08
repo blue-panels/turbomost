@@ -39,6 +39,7 @@
 #define LIST_COLS  24
 #define AREA_LINES 3
 #define CHANNEL_LOAD_DELAY_MS 250
+#define NOTIFY_SECTION "notify"  // of the settings: the rules of the channels
 #define FILES_PAGES 10  // of history to look for files through at once
 
 typedef enum
@@ -891,6 +892,52 @@ chat_select_channel (channel_t *channel)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The names of the rules in the settings */
+static const char *const notify_names[] = { "default", "all", "mentions", "none" };
+
+static notify_t
+chat_notify_rule (const char *section, const char *key)
+{
+    // Getting a value that is not there would write it.
+    g_autofree char *name = mc_config_has_param (mc_global.main_config, section, key)
+        ? mc_config_get_string (mc_global.main_config, section, key, "") : NULL;
+
+    for (guint i = 0; name != NULL && i < G_N_ELEMENTS (notify_names); i++)
+        if (strcmp (name, notify_names[i]) == 0)
+            return (notify_t) i;
+    return NOTIFY_DEFAULT;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_set_notify_rule (const char *section, const char *key, notify_t rule)
+{
+    if (rule == NOTIFY_DEFAULT)
+        (void) mc_config_del_key (mc_global.main_config, section, key);
+    else
+        mc_config_set_string (mc_global.main_config, section, key, notify_names[rule]);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The list of the channels changed. */
+static void
+chat_update_channels (chat_server_t *server)
+{
+    const GPtrArray *channels = mm_session_channels (server->session);
+
+    server->version = mm_session_version (server->session);
+    for (guint i = 0; i < channels->len; i++)
+    {
+        channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, i);
+
+        channel->notify = chat_notify_rule (NOTIFY_SECTION, channel->id);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_session_event (mm_event_t event, channel_t *channel, void *data)
 {
@@ -930,7 +977,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         const gboolean changed = server->version != mm_session_version (server->session);
 
         server->listed = channels->len != 0;
-        server->version = mm_session_version (server->session);
+        if (changed)
+            chat_update_channels (server);
         if ((chat.channel == NULL || gone) && channels->len != 0)
             chat_select_channel (g_ptr_array_index ((GPtrArray *) channels, 0));
         else if (gone)
@@ -949,7 +997,7 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         if (server->version != mm_session_version (server->session))
         {
             server->listed = TRUE;
-            server->version = mm_session_version (server->session);
+            chat_update_channels (server);
             chat_tree_build ();
         }
         node = chat_tree_find (chat.tree->root, channel);
@@ -2614,7 +2662,11 @@ chat_server_connect (chat_server_t *server)
     if (server->session == NULL)
         chat.connection_error = "Unable to start Mattermost HTTP transport.";
     else
+    {
         mm_session_set_notifications (server->session, chat.notifications);
+        mm_session_set_notify_rule (server->session,
+                                    chat_notify_rule (CONFIG_APP_SECTION, "notify"));
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2923,6 +2975,63 @@ chat_leave (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void
+chat_notify_rules (void)
+{
+    static const notify_t common[] = { NOTIFY_DEFAULT, NOTIFY_MENTIONS, NOTIFY_NONE };
+    const char *common_items[] = { _ ("Direct messages and mentions"), _ ("Mentions only"),
+                                   _ ("Nothing") };
+    const char *channel_items[] = { _ ("As in all conversations"), _ ("Every message"),
+                                    _ ("Mentions only"), _ ("Nothing") };
+    channel_t *channel = chat.channel;
+    const notify_t rule = chat_notify_rule (CONFIG_APP_SECTION, "notify");
+    int all = rule == NOTIFY_MENTIONS ? 1 : rule == NOTIFY_NONE ? 2 : 0;
+    int one = channel != NULL ? (int) channel->notify : 0;
+    g_autofree char *title = channel != NULL ? g_strdup (str_trunc (channel->name, 40)) : NULL;
+    quick_widget_t widgets[] = {
+        QUICK_START_GROUPBOX (title),
+        QUICK_RADIO (G_N_ELEMENTS (channel_items), channel_items, &one, NULL),
+        QUICK_STOP_GROUPBOX,
+        QUICK_START_GROUPBOX (_ ("All conversations")),
+        QUICK_RADIO (G_N_ELEMENTS (common_items), common_items, &all, NULL),
+        QUICK_STOP_GROUPBOX,
+        QUICK_BUTTONS_OK_CANCEL,
+        QUICK_END,
+    };
+    quick_dialog_t dialog = {
+        .rect = { -1, -1, 0, MIN (COLS, 50) },
+        .title = _ ("Notifications"),
+        .widgets = widgets,
+    };
+
+    if (chat.session == NULL || channel == NULL)
+    {
+        message (0, _ ("Notifications"), "%s", _ ("No conversation is open."));
+        return;
+    }
+    if (quick_dialog (&dialog) == B_CANCEL)
+        return;
+
+    // The network goes on while the dialog is open, but no channel is freed.
+    channel->notify = (notify_t) one;
+    chat_set_notify_rule (NOTIFY_SECTION, channel->id, channel->notify);
+    chat_set_notify_rule (CONFIG_APP_SECTION, "notify", common[all]);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_set_notify_rule (server->session, common[all]);
+    }
+    if (!mc_config_save_file (mc_global.main_config, NULL))
+        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
+    else if (!chat.notifications)
+        message (0, _ ("Notifications"), "%s",
+                 _ ("They are all off now. Turn them on in the menu View."));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_execute (long command)
 {
@@ -3009,6 +3118,10 @@ chat_execute (long command)
 
     case CK_ChatLeave:
         chat_leave ();
+        return MSG_HANDLED;
+
+    case CK_ChatNotifyRules:
+        chat_notify_rules ();
         return MSG_HANDLED;
 
     case CK_ChatSignIn:

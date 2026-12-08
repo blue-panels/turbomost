@@ -29,6 +29,7 @@ enum
     CK_ChatNewChannel,
     CK_ChatDirect,
     CK_ChatLeave,
+    CK_ChatNotifyRules,
 };
 
 extern const global_keymap_t *chat_map;

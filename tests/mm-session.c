@@ -341,6 +341,38 @@ test_membership (const char *dir, const char *token)
 }
 
 static void
+test_notify (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    channel_t *direct = g_ptr_array_index ((GPtrArray *) mm_session_channels (session), 1);
+
+    // Direct messages and mentions
+    g_assert_true (mm_session_notifies (session, direct, "hi", TRUE));
+    g_assert_true (mm_session_notifies (session, general, "hi", TRUE));
+    g_assert_false (mm_session_notifies (session, general, "hi", FALSE));
+
+    // To the server a direct message is always a mention.
+    mm_session_set_notify_rule (session, NOTIFY_MENTIONS);
+    g_assert_true (mm_session_notifies (session, general, "hi", TRUE));
+    g_assert_false (mm_session_notifies (session, direct, "hi", TRUE));
+    g_assert_false (mm_session_notifies (session, direct, NULL, TRUE));
+    g_assert_true (mm_session_notifies (session, direct, "see, @Ivan.", TRUE));
+    g_assert_true (mm_session_notifies (session, direct, "@bob @here!", TRUE));
+    g_assert_false (mm_session_notifies (session, direct, "@ivanov @ivan.petrov @ivan-2 @", TRUE));
+
+    // Only the conversations chosen
+    mm_session_set_notify_rule (session, NOTIFY_NONE);
+    general->notify = NOTIFY_ALL;
+    g_assert_true (mm_session_notifies (session, general, "hi", FALSE));
+    g_assert_false (mm_session_notifies (session, direct, "@ivan", TRUE));
+    general->notify = NOTIFY_NONE;
+    mm_session_set_notify_rule (session, NOTIFY_DEFAULT);
+    g_assert_false (mm_session_notifies (session, general, "@ivan", TRUE));
+    mm_session_free (session);
+}
+
+static void
 test_rate_limit (const char *dir, const char *token)
 {
     mm_session_t *session = session_begin (dir, token);
@@ -918,6 +950,7 @@ main (void)
     test_delete (dir, token);
     test_files (dir, token);
     test_membership (dir, token);
+    test_notify (dir, token);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

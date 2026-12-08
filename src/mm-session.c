@@ -111,6 +111,7 @@ struct mm_session_t
     gint64 retry_at;
     gboolean stopped;
     gboolean notifications;
+    notify_t notify_rule;
     gboolean ready;
     const char *status;
     mm_event_fn notify;
@@ -1166,6 +1167,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
     if (channel->sync_epoch == session->ws_epoch)
         channel->since_ms = MAX (channel->since_ms, post->update_ms);
     const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
+    g_autofree char *text = g_strdup (post->text);
     if (mm_merge_post (session, channel, post, NULL) && incoming && strcmp (event, "posted") == 0)
     {
         channel->total_posts++;
@@ -1184,7 +1186,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
                 view->unread++;
                 view->mentions += mentioned ? 1 : 0;
             }
-            if (mentioned || channel->type == 'D' || channel->type == 'G')
+            if (mm_session_notifies (session, channel, text, mentioned))
                 mm_desktop_notify (session, channel);
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         }
@@ -1528,7 +1530,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         else
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         if (job->announce && !known
-            && (channel->mentions > 0 || channel->type == 'D' || channel->type == 'G'))
+            && mm_session_notifies (session, channel, NULL, channel->mentions > 0))
             mm_desktop_notify (session, channel);
         return TRUE;
     }
@@ -2191,6 +2193,61 @@ void
 mm_session_set_notifications (mm_session_t *session, gboolean enable)
 {
     session->notifications = enable;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_set_notify_rule (mm_session_t *session, notify_t rule)
+{
+    session->notify_rule = rule;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* To the server every direct message is a mention. Look for the name in it. */
+static gboolean
+mm_names_user (const mm_session_t *session, const char *text)
+{
+    const char *me = session->me != NULL ? g_hash_table_lookup (session->users, session->me) : NULL;
+    const char *names[] = { me, "all", "channel", "here" };
+
+    for (const char *p = text; p != NULL && (p = strchr (p, '@')) != NULL; p++)
+        for (guint i = 0; i < G_N_ELEMENTS (names); i++)
+        {
+            const gsize len = names[i] != NULL ? strlen (names[i]) : 0;
+            const char *end;
+
+            if (len == 0 || g_ascii_strncasecmp (p + 1, names[i], len) != 0)
+                continue;
+            // A dot may end the sentence.
+            for (end = p + 1 + len; *end == '.'; end++)
+                ;
+            if (!g_ascii_isalnum (*end) && *end != '_' && *end != '-')
+                return TRUE;
+        }
+    return FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_notifies (const mm_session_t *session, const channel_t *channel, const char *text,
+                     gboolean mentioned)
+{
+    const gboolean direct = channel->type == 'D' || channel->type == 'G';
+
+    switch (channel->notify != NOTIFY_DEFAULT ? channel->notify : session->notify_rule)
+    {
+    case NOTIFY_ALL:
+        return TRUE;
+    case NOTIFY_MENTIONS:
+        return direct ? mm_names_user (session, text) : mentioned;
+    case NOTIFY_NONE:
+        return FALSE;
+    default:
+        return direct || mentioned;
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */

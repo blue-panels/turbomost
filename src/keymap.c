@@ -106,6 +106,7 @@ keymap_register_commands (void)
         "NextUnread", "Skin", "ConnectionLog", "Notifications", "SearchAll",
         "Attach", "PasteAny", "OpenFile", "Files",
         "SignIn", "RemoveServer", "JoinChannel", "NewChannel", "DirectMessage", "LeaveChannel",
+        "NotifyRules",
     };
     guint i;
 

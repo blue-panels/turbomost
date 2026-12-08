@@ -44,6 +44,15 @@ void post_file_free (gpointer file);
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);
 
+/* What to notify of in a channel */
+typedef enum
+{
+    NOTIFY_DEFAULT, // as set for all channels
+    NOTIFY_ALL,
+    NOTIFY_MENTIONS,
+    NOTIFY_NONE,
+} notify_t;
+
 typedef struct
 {
     char *id;
@@ -65,6 +74,7 @@ typedef struct
     gboolean loaded;
     gboolean loading;
     gboolean older;
+    notify_t notify;
     gboolean gone;   // The user is not in the channel any more.
 } channel_t;
 

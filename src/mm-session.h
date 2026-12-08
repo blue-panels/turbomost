@@ -73,6 +73,11 @@ void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */
 const GPtrArray *mm_session_found (const mm_session_t *session, gboolean *busy);
 void mm_session_set_notifications (mm_session_t *session, gboolean enable);
+/* For the channels with no rule of their own. NOTIFY_DEFAULT is direct messages and mentions. */
+void mm_session_set_notify_rule (mm_session_t *session, notify_t rule);
+/* Whether to notify of a message. The text may be NULL if it is not known. */
+gboolean mm_session_notifies (const mm_session_t *session, const channel_t *channel,
+                              const char *text, gboolean mentioned);
 void mm_session_resume (mm_session_t *session);
 void mm_session_select (mm_session_t *session, channel_t *channel);
 void mm_session_older (mm_session_t *session, channel_t *channel);

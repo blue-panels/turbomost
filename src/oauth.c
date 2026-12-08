@@ -338,7 +338,7 @@ oauth_login (const char *host, const char *client_id, GError **error)
 
     listener = g_socket_new (G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP,
                             error);
-    if (listener == NULL || !g_socket_bind (listener, address, FALSE, error)
+    if (listener == NULL || !g_socket_bind (listener, address, TRUE, error)
         || !g_socket_listen (listener, error))
         return NULL;
 

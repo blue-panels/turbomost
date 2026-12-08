@@ -66,6 +66,7 @@ def without_host(program, home):
 def callback(program, home):
     try:
         with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1", 8765))
     except OSError as error:
         if error.errno in (errno.EPERM, errno.EACCES, errno.EADDRINUSE):
@@ -128,4 +129,10 @@ if __name__ == "__main__":
         elif sys.argv[2] == "no-host":
             without_host(executable, directory)
         else:
-            sys.exit(callback(executable, directory))
+            # The second sign-in finds the connections of the first in TIME_WAIT.
+            for attempt in ("first", "second"):
+                home = Path(directory) / attempt
+                home.mkdir()
+                result = callback(executable, str(home))
+                if result != 0:
+                    sys.exit(result if attempt == "first" else 1)

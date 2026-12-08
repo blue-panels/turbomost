@@ -126,18 +126,26 @@ scrollbar_draw (const WScrollBar *b)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-scrollbar_move (WScrollBar *b, long pos)
+scrollbar_notify (WScrollBar *b)
 {
     Widget *w = WIDGET (b);
     Widget *client = b->client != NULL ? b->client : WIDGET (w->owner);
 
+    if (client != NULL)
+        send_message (client, w, MSG_NOTIFY, 0, NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+scrollbar_move (WScrollBar *b, long pos)
+{
     pos = CLAMP (pos, 0, scrollbar_max (b));
     if (pos == b->pos)
         return;
 
     b->pos = pos;
-    if (client != NULL)
-        send_message (client, w, MSG_NOTIFY, 0, NULL);
+    scrollbar_notify (b);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -264,6 +272,14 @@ scrollbar_get_pos (const WScrollBar *b)
 /* --------------------------------------------------------------------------------------------- */
 
 gboolean
+scrollbar_held (const WScrollBar *b)
+{
+    return b->drag >= 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
 scrollbar_needed (const WScrollBar *b)
 {
     return scrollbar_thumb (b).track != 0;
@@ -289,8 +305,8 @@ scrollbar_mouse (WScrollBar *b, mouse_msg_t msg, int at)
         {
             const long page = MAX (1, b->visible - 1);
 
-            scrollbar_move (b, b->pos + (at - 1 < t.start ? -page : page));
             b->drag = t.len / 2;
+            scrollbar_move (b, b->pos + (at - 1 < t.start ? -page : page));
         }
         else
             b->drag = at - 1 - t.start;
@@ -307,7 +323,12 @@ scrollbar_mouse (WScrollBar *b, mouse_msg_t msg, int at)
         break;
 
     case MSG_MOUSE_UP:
-        b->drag = -1;
+        if (b->drag >= 0)
+        {
+            // The client may have put off what would move the thumb under the mouse.
+            b->drag = -1;
+            scrollbar_notify (b);
+        }
         break;
 
     case MSG_MOUSE_SCROLL_UP:

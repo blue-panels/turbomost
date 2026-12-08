@@ -629,7 +629,8 @@ feed_scroll (WFeed *f, int to)
 {
     f->top = CLAMP (to, 0, feed_max_top (f));
     widget_draw (WIDGET (f));
-    if (to <= 0 && WIDGET (f)->owner != NULL)
+    // Older posts would pull the thumb from under the mouse.
+    if (to <= 0 && WIDGET (f)->owner != NULL && !scrollbar_held (f->bar))
         (void) send_message (WIDGET (f)->owner, f, MSG_NOTIFY, 0, NULL);
 }
 

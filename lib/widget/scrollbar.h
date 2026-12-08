@@ -61,6 +61,8 @@ void scrollbar_set_client (WScrollBar *b, Widget *client);
 /* The view of visible of total at pos; the bar is drawn again when it changes */
 void scrollbar_set_range (WScrollBar *b, long total, long visible, long pos);
 long scrollbar_get_pos (const WScrollBar *b);
+/* Whether the mouse holds the thumb. The client is told again when it lets go. */
+gboolean scrollbar_held (const WScrollBar *b);
 /* Whether the view does not hold all of the text, and the bar has something to show */
 gboolean scrollbar_needed (const WScrollBar *b);
 

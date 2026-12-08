@@ -40,6 +40,7 @@
 #define LIST_COLS  24
 #define AREA_LINES 3
 #define CHANNEL_LOAD_DELAY_MS 250
+#define SOUND_SECTION "sounds"   // of the settings: the sounds of the channels
 #define NOTIFY_SECTION "notify"  // of the settings: the rules of the channels
 #define FILES_PAGES 10  // of history to look for files through at once
 
@@ -935,6 +936,16 @@ chat_set_notify_rule (const char *section, const char *key, notify_t rule)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The sound of a channel, NULL for that of all */
+static char *
+chat_own_sound (const char *id)
+{
+    return id != NULL && mc_config_has_param (mc_global.main_config, SOUND_SECTION, id)
+        ? mc_config_get_string (mc_global.main_config, SOUND_SECTION, id, "") : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The list of the channels changed. */
 static void
 chat_update_channels (chat_server_t *server)
@@ -947,6 +958,8 @@ chat_update_channels (chat_server_t *server)
         channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, i);
 
         channel->notify = chat_notify_rule (NOTIFY_SECTION, channel->id);
+        g_free (channel->sound);
+        channel->sound = chat_own_sound (channel->id);
     }
 }
 
@@ -3043,11 +3056,30 @@ chat_set_channel_rule (const notify_entry_t *entry)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_set_own_sound (const notify_entry_t *entry)
+{
+    if (entry->channel != NULL)
+    {
+        g_free (entry->channel->sound);
+        entry->channel->sound = g_strdup (entry->sound);
+    }
+    if (entry->id == NULL)
+        return;
+    if (entry->sound != NULL)
+        mc_config_set_string (mc_global.main_config, SOUND_SECTION, entry->id, entry->sound);
+    else
+        (void) mc_config_del_key (mc_global.main_config, SOUND_SECTION, entry->id);
+    chat_save_config ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_notify_rules (void)
 {
     static const notify_actions_t actions = {
-        chat_set_common_rule, chat_set_channel_rule, chat_get_sound,
-        chat_set_sound
+        chat_set_common_rule, chat_set_channel_rule, chat_set_own_sound,
+        chat_get_sound, chat_set_sound
     };
     g_autoptr (GPtrArray) entries = g_ptr_array_new_with_free_func (notify_entry_free);
     g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
@@ -3067,7 +3099,7 @@ chat_notify_rules (void)
 
             g_ptr_array_add (entries, notify_entry_new (each, each->id,
                                                         chat_many_servers () ? server->name : NULL,
-                                                        each->notify));
+                                                        each->notify, each->sound));
             if (each->id != NULL)
                 g_hash_table_add (ids, each->id);
         }
@@ -3078,7 +3110,11 @@ chat_notify_rules (void)
         const notify_t rule = chat_notify_rule (NOTIFY_SECTION, *key);
 
         if (rule != NOTIFY_DEFAULT && !g_hash_table_contains (ids, *key))
-            g_ptr_array_add (entries, notify_entry_new (NULL, *key, NULL, rule));
+        {
+            g_autofree char *sound = chat_own_sound (*key);
+
+            g_ptr_array_add (entries, notify_entry_new (NULL, *key, NULL, rule, sound));
+        }
     }
 
     channel = notify_window_run (entries, chat_many_servers (),

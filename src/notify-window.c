@@ -17,7 +17,7 @@
 enum
 {
     NOTIFY_MIN_LINES = 10,
-    NOTIFY_MIN_COLS = 60,
+    NOTIFY_MIN_COLS = 74,
     NOTIFY_LINES = 20,
     NOTIFY_COLS = 100,
 
@@ -30,6 +30,7 @@ enum
     COL_ON = 0,
     COL_NAME,
     COL_WHAT,
+    COL_SOUND,
     COL_SERVER,
     COLUMNS_ALL,
 };
@@ -47,12 +48,14 @@ static struct
     char *name;  // of the row asked for last
     char *sound;
     char *sound_name;
+    char *own_name;  // of the sound asked for last
 } window;
 
 /* --------------------------------------------------------------------------------------------- */
 
 notify_entry_t *
-notify_entry_new (channel_t *channel, const char *id, const char *server, notify_t rule)
+notify_entry_new (channel_t *channel, const char *id, const char *server, notify_t rule,
+                  const char *sound)
 {
     notify_entry_t *entry = g_new0 (notify_entry_t, 1);
 
@@ -60,6 +63,7 @@ notify_entry_new (channel_t *channel, const char *id, const char *server, notify
     entry->id = g_strdup (id);
     entry->server = server;
     entry->rule = rule;
+    entry->sound = g_strdup (sound);
     return entry;
 }
 
@@ -71,6 +75,7 @@ notify_entry_free (gpointer data)
     notify_entry_t *entry = data;
 
     g_free (entry->id);
+    g_free (entry->sound);
     g_free (entry);
 }
 
@@ -149,6 +154,12 @@ notify_get_text (const void *data, int row, int col)
         return row == ROW_SOUND ? window.sound_name
             : row == ROW_COMMON ? notify_rule_name (window.common)
             : entry->rule == NOTIFY_DEFAULT ? _ ("As the others") : notify_rule_name (entry->rule);
+    case COL_SOUND:
+        if (entry == NULL || !notify_is_marked (entry))
+            return "";
+        g_free (window.own_name);
+        window.own_name = sound_label (entry->sound != NULL ? entry->sound : window.sound);
+        return window.own_name;
     case COL_SERVER:
         return entry != NULL && entry->server != NULL ? entry->server : "";
     default:
@@ -232,6 +243,39 @@ notify_toggle (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The sound of the row: that of all or of a conversation */
+static void
+notify_change_sound (void)
+{
+    const int row = table_get_current (window.table);
+    notify_entry_t *entry = notify_entry (row);
+    g_autofree char *sound = NULL;
+
+    if (row == ROW_SOUND)
+    {
+        sound = sound_picker_run (window.sound, _ ("Usual"), "");
+        if (sound != NULL)
+            window.actions->set_sound (sound);
+        notify_load_sound ();
+    }
+    else if (entry == NULL || !notify_is_marked (entry))
+        message (0, _ ("Sound"), "%s", _ ("Select a conversation that is on, or the line SOUND."));
+    else
+    {
+        sound = sound_picker_run (entry->sound != NULL ? entry->sound : "", _ ("As in the line SOUND"),
+                                  window.sound);
+        if (sound != NULL)
+        {
+            g_free (entry->sound);
+            entry->sound = *sound != '\0' ? g_steal_pointer (&sound) : NULL;
+            window.actions->set_own_sound (entry);
+        }
+    }
+    widget_draw (WIDGET (window.dialog));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 notify_change (void)
 {
@@ -245,12 +289,7 @@ notify_change (void)
 
     if (row == ROW_SOUND)
     {
-        g_autofree char *sound = sound_picker_run (window.sound);
-
-        if (sound != NULL)
-            window.actions->set_sound (sound);
-        notify_load_sound ();
-        widget_draw (WIDGET (window.dialog));
+        notify_change_sound ();
         return;
     }
     // The common rule cannot be every message of all channels.
@@ -347,6 +386,9 @@ notify_button (WButton *button, int action)
     case B_USER + 1:
         notify_change ();
         break;
+    case B_USER + 4:
+        notify_change_sound ();
+        break;
     case B_USER + 3:
         notify_add ();
         break;
@@ -373,6 +415,11 @@ notify_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
         return MSG_NOT_HANDLED;
 
     case MSG_KEY:
+        if (parm == KEY_F (4))
+        {
+            notify_change_sound ();
+            return MSG_HANDLED;
+        }
         if (parm == KEY_IC)
         {
             notify_add ();
@@ -436,9 +483,11 @@ notify_window_run (GPtrArray *entries, gboolean servers, notify_t common, const 
         [COL_ON] = { 3, J_LEFT, TABLE_COL_CHECK },
         [COL_NAME] = { 0, J_LEFT_FIT, TABLE_COL_TEXT },
         [COL_WHAT] = { 25, J_LEFT_FIT, TABLE_COL_TEXT },
-        [COL_SERVER] = { 28, J_LEFT_FIT, TABLE_COL_TEXT },
+        [COL_SOUND] = { 12, J_LEFT_FIT, TABLE_COL_TEXT },
+        [COL_SERVER] = { 22, J_LEFT_FIT, TABLE_COL_TEXT },
     };
-    const char *titles[] = { _ ("On"), _ ("Conversation"), _ ("Notifies of"), _ ("Server") };
+    const char *titles[] = { _ ("On"), _ ("Conversation"), _ ("Notifies of"), _ ("Sound"),
+                             _ ("Server") };
     const table_datasource_t source = {
         .get_nrows = notify_get_nrows,
         .get_text = notify_get_text,
@@ -453,6 +502,7 @@ notify_window_run (GPtrArray *entries, gboolean servers, notify_t common, const 
         { _ ("&Add..."), B_USER + 3 },
         { _ ("&On/off"), B_USER },
         { _ ("C&hange..."), B_USER + 1 },
+        { _ ("&Sound..."), B_USER + 4 },
         { _ ("&Go to"), B_USER + 2 },
         { _ ("&Close"), B_CANCEL },
     };
@@ -481,7 +531,7 @@ notify_window_run (GPtrArray *entries, gboolean servers, notify_t common, const 
     window.dialog = dlg_create (TRUE, (LINES - lines) / 2, (COLS - cols) / 2, lines, cols, WPOS_KEEP_DEFAULT, TRUE,
                                 dialog_colors, notify_callback, NULL, NULL, _ ("Notifications"));
     frame_set_footer (FRAME (window.dialog->bg),
-                      _ ("Insert: add  Space: on/off  Enter: change"));
+                      _ ("Insert: add  Space: on/off  Enter: change  F4: sound"));
     window.table = table_new (1, 2, lines - 4, cols - 4,
                               servers && cols >= 80 ? COLUMNS_ALL : COL_SERVER, columns);
     table_set_datasource (window.table, source);
@@ -513,5 +563,6 @@ notify_window_run (GPtrArray *entries, gboolean servers, notify_t common, const 
     g_clear_pointer (&window.name, g_free);
     g_clear_pointer (&window.sound, g_free);
     g_clear_pointer (&window.sound_name, g_free);
+    g_clear_pointer (&window.own_name, g_free);
     return window.go_to;
 }

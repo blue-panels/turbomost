@@ -808,7 +808,7 @@ mm_desktop_notify (const mm_session_t *session, const channel_t *channel, char *
     if (!session->notifications)
         return;
     // Not every desktop plays the sound it is asked for.
-    if (sound_play (session->sound, NULL))
+    if (sound_play (channel->sound != NULL ? channel->sound : session->sound, NULL))
         argv[1] = silent;
     (void) g_spawn_async (NULL, argv, NULL,
                           G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL

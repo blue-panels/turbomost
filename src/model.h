@@ -75,6 +75,7 @@ typedef struct
     gboolean loading;
     gboolean older;
     notify_t notify;
+    char *sound;     // of its notifications, as in sound.h; NULL for that of all
     gboolean gone;   // The user is not in the channel any more.
 } channel_t;
 

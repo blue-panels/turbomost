@@ -88,6 +88,7 @@ channel_free (gpointer data)
     g_free (c->peer_id);
     g_free (c->name);
     g_free (c->draft);
+    g_free (c->sound);
     g_free (c->oldest_id);
     g_ptr_array_free (c->posts, TRUE);
     g_free (c);

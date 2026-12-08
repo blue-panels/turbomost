@@ -21,6 +21,7 @@ typedef struct
 {
     WListbox *list;
     GPtrArray *sounds;  // of the lines, NULL for another file
+    const char *usual;
     GPid playing;
 } sound_picker_t;
 
@@ -113,6 +114,8 @@ sound_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *dat
         const char *sound = g_ptr_array_index (picker->sounds, picker->list->current);
 
         sound_stop (picker);
+        if (sound != NULL && *sound == '\0')
+            sound = picker->usual;
         if (sound == NULL || strcmp (sound, SOUND_NONE) == 0
             || !sound_play (sound, &picker->playing))
             picker->playing = 0;
@@ -151,14 +154,14 @@ sound_choose_file (void)
 /* --------------------------------------------------------------------------------------------- */
 
 char *
-sound_picker_run (const char *current)
+sound_picker_run (const char *current, const char *label, const char *usual)
 {
     g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (g_free);
     g_autoptr (GPtrArray) sounds = g_ptr_array_new_with_free_func (g_free);
     g_autofree char *own = g_build_filename (g_get_user_data_dir (), "sounds", (char *) NULL);
     const int lines = LINES - 8;
     const int cols = MIN (COLS - 6, 44);
-    sound_picker_t picker = { .sounds = sounds };
+    sound_picker_t picker = { .sounds = sounds, .usual = usual };
     char *result = NULL;
     WDialog *dialog;
 
@@ -179,7 +182,7 @@ sound_picker_run (const char *current)
     picker.list = listbox_new (1, 1, lines, cols, FALSE, NULL);
     picker.list->quick_search = TRUE;
     picker.list->fuzzy_search = TRUE;
-    sound_add (&picker, "", _ ("Usual"), current);
+    sound_add (&picker, "", label, current);
     sound_add (&picker, SOUND_NONE, _ ("No sound"), current);
     sound_add (&picker, NULL, _ ("Another file..."), current);
     for (guint i = 0; i < files->len; i++)
@@ -188,18 +191,18 @@ sound_picker_run (const char *current)
         g_autofree char *name = sound_label (path);
         const char *theme = strstr (path, "/sounds/") + strlen ("/sounds/");
         const char *slash = strchr (theme, '/');
-        g_autofree char *label = slash != NULL
+        g_autofree char *line = slash != NULL
             ? g_strdup_printf ("%s  (%.*s)", name, (int) (slash - theme), theme) : g_strdup (name);
 
-        sound_add (&picker, path, label, current);
+        sound_add (&picker, path, line, current);
     }
     // A file from elsewhere
     if (*current != '\0' && strcmp (current, SOUND_NONE) != 0
         && !g_ptr_array_find_with_equal_func (files, current, g_str_equal, NULL))
     {
-        g_autofree char *label = sound_label (current);
+        g_autofree char *line = sound_label (current);
 
-        sound_add (&picker, current, label, current);
+        sound_add (&picker, current, line, current);
     }
     group_add_widget_autopos (GROUP (dialog), picker.list, WPOS_KEEP_ALL, NULL);
 

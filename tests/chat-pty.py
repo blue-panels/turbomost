@@ -1436,6 +1436,16 @@ def exercise_notify(executable, skins):
             shown("SOUND", "[x]", "Usual")
             assert "sound=" not in ini.read_text(encoding="utf-8")
 
+            # A sound of its own for one conversation: none
+            chat.send("\x1bOF")
+            chat.send("\x1bOS")
+            shown("As in the line SOUND", "As in the line SOUND")
+            chat.send("\x1bOB\r")
+            closed("Another file...")
+            chat.until(lambda: any("Mentions only" in r and "No sound" in r for r in chat.screen.display)
+                       or "No sound" in row("lostchannel"), "The sound of one conversation did not change")
+            shown("SOUND", "[x]", "Usual")
+
             # Unmark the lost channel, then go to a channel.
             chat.send("lost")
             closed("Mentions only")

@@ -1,0 +1,11 @@
+option('screen', type: 'combo', choices: ['slang', 'ncurses'], value: 'slang',
+       description: 'Screen library')
+option('gpm', type: 'feature', value: 'auto',
+       description: 'gpm mouse support on the Linux console')
+option('x11', type: 'feature', value: 'auto',
+       description: 'Read the keyboard modifiers from the X server')
+option('nls', type: 'feature', value: 'auto',
+       description: 'Translations of the messages')
+option('assert', type: 'boolean', value: true,
+       description: 'Keep the GLib assertions')
+

@@ -668,4 +668,3 @@ combined with the first 8 palette colors, often converts those colors to their
 brighter counterpart. "reverse" has a wide range of interpretations across
 terminals, the only case you should use it is when a "default" color is
 involved, otherwise you can just directly set the desired colors.
-

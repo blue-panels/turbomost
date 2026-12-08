@@ -16,6 +16,7 @@ typedef struct
 {
     char *id;
     char *user_id;
+    char *channel_id;
     char *pending_id;
     char *root_id;
     guint reply_count;

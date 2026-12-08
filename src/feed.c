@@ -2,6 +2,7 @@
 
 #include <config.h>
 
+#include <limits.h>
 #include <string.h>
 
 #include "lib/global.h"
@@ -68,6 +69,12 @@ struct WFeed
     int reply_hover_color;
     char *selected_char;
     char *bullet_char;
+    GString *search;
+    char search_ch[MB_LEN_MAX];
+    size_t search_len;
+    guint search_match, search_count;  // from 1, the newest first; 0 for none
+    int search_top;
+    char *search_selected;
     char quote_char[7];  // a UTF-8 character of the frames
     GRegex *markdown_inline;
     int markdown_colors[FEED_STYLE_COUNT];
@@ -552,6 +559,63 @@ feed_row_selected (const WFeed *f, const row_t *row)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+feed_draw_matches (const WFeed *f, const row_t *row, int y, int width)
+{
+    const char *match = row->text;
+    glong length;
+    char *needle;
+
+    if (f->search == NULL || f->search->len == 0)
+        return;
+
+    length = g_utf8_strlen (f->search->str, -1);
+    needle = str_create_search_needle (f->search->str, FALSE);
+    tty_setcolor (EDITOR_MARKED_COLOR);
+    while (*match != '\0' && (match = str_search_first (match, needle, FALSE)) != NULL)
+    {
+        g_autofree char *before = g_strndup (row->text, (gsize) (match - row->text));
+        const char *end = match;
+        const int x = str_term_width1 (before);
+
+        for (glong i = 0; i < length && *end != '\0'; i++)
+            end = g_utf8_next_char (end);
+        g_autofree char *text = g_strndup (match, (gsize) (end - match));
+
+        if (x + str_term_width1 (text) > width)
+            break;
+        widget_gotoyx (f, y, 1 + x);
+        tty_print_string (text);
+        match = end;
+    }
+    str_release_search_needle (needle, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+feed_draw_search (const WFeed *f)
+{
+    const WRect *r = &CONST_WIDGET (f)->rect;
+    const int y = r->lines - 1;
+    g_autofree char *text = g_strconcat ("/", f->search->str, (char *) NULL);
+    g_autofree char *state = f->search->len == 0 ? g_strdup ("")
+        : f->search_count == 0 ? g_strdup (_ ("Not found. Enter: all channels"))
+        : g_strdup_printf ("%u/%u", f->search_match, f->search_count);
+    const int width = str_term_width1 (state);
+
+    tty_setcolor (CORE_INPUT_COLOR);
+    widget_gotoyx (f, y, 0);
+    tty_print_string (str_fit_to_term (text, r->cols, J_LEFT_FIT));
+    if (width + str_term_width1 (text) + 2 < r->cols)
+    {
+        widget_gotoyx (f, y, r->cols - width - 1);
+        tty_print_string (state);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 feed_draw (WFeed *f)
 {
     const WRect *r = &WIDGET (f)->rect;
@@ -602,6 +666,8 @@ feed_draw (WFeed *f)
         case ROW_TEXT:
             feed_draw_text (f, row, r->cols - row_x - 1,
                             y == f->hover_y - r->y && feed_reply_hit (f, f->hover_x - r->x, y));
+            if (row_x == 1)
+                feed_draw_matches (f, row, y, r->cols - row_x - 1);
             break;
         case ROW_BLANK:
         default:
@@ -619,6 +685,9 @@ feed_draw (WFeed *f)
     }
     else
         scrollbar_set_range (f->bar, 0, 0, 0);
+
+    if (f->search != NULL)
+        feed_draw_search (f);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -755,7 +824,14 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         return MSG_HANDLED;
     }
 
+    case MSG_UNFOCUS:
+        feed_search_stop (f, FALSE);
+        return widget_default_callback (w, sender, msg, parm, data);
+
     case MSG_DESTROY:
+        if (f->search != NULL)
+            g_string_free (f->search, TRUE);
+        g_free (f->search_selected);
         g_ptr_array_free (f->rows, TRUE);
         g_free (f->root_id);
         g_free (f->selected_id);
@@ -983,6 +1059,184 @@ feed_selected_post (const WFeed *f)
 
 /* --------------------------------------------------------------------------------------------- */
 
+gboolean
+feed_show_post (WFeed *f, const char *id)
+{
+    // The last line may hold the search.
+    const int lines = MAX (1, WIDGET (f)->rect.lines - 1);
+    int first = -1, last = -1;
+
+    for (int i = 0; i < (int) f->rows->len; i++)
+    {
+        const row_t *row = g_ptr_array_index (f->rows, i);
+
+        if (row->post != NULL && g_strcmp0 (row->post->id, id) == 0)
+        {
+            if (first < 0)
+                first = i;
+            last = i;
+        }
+    }
+    if (first < 0)
+        return FALSE;
+
+    g_free (f->selected_id);
+    f->selected_id = g_strdup (id);
+    if (first < f->top || last >= f->top + lines)
+        f->top = CLAMP (first - lines / 3, 0, feed_max_top (f));
+    widget_draw (WIDGET (f));
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The matches in the order of the feed, the newest last */
+static GPtrArray *
+feed_search_matches (const WFeed *f)
+{
+    GPtrArray *matches = g_ptr_array_new ();
+    const post_t *previous = NULL;
+    char *needle;
+
+    if (f->search->len == 0)
+        return matches;
+
+    needle = str_create_search_needle (f->search->str, FALSE);
+    for (guint i = 0; i < f->rows->len; i++)
+    {
+        const post_t *post = ((const row_t *) g_ptr_array_index (f->rows, i))->post;
+
+        if (post == NULL || post == previous || post->id == NULL)
+            continue;
+        previous = post;
+        if (str_search_first (post->text, needle, FALSE) != NULL)
+            g_ptr_array_add (matches, (void *) post);
+    }
+    str_release_search_needle (needle, FALSE);
+    return matches;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Go to the match so many steps away from the selected post, or to the newest one */
+static void
+feed_search_go (WFeed *f, int step)
+{
+    g_autoptr (GPtrArray) matches = feed_search_matches (f);
+    const int count = (int) matches->len;
+    int index = -1;
+
+    for (int i = 0; i < count; i++)
+        if (g_strcmp0 (((const post_t *) g_ptr_array_index (matches, i))->id, f->selected_id) == 0)
+            index = i;
+    index = index < 0 ? count - 1 : (index + step + count) % count;
+
+    f->search_count = (guint) count;
+    f->search_match = count != 0 ? (guint) (count - index) : 0;
+    if (count != 0)
+        (void) feed_show_post (f, ((const post_t *) g_ptr_array_index (matches, index))->id);
+    widget_draw (WIDGET (f));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_search_start (WFeed *f)
+{
+    if (f->search != NULL)
+        return;
+
+    f->search = g_string_new ("");
+    f->search_len = 0;
+    f->search_count = f->search_match = 0;
+    f->search_top = f->top;
+    g_free (f->search_selected);
+    f->search_selected = g_steal_pointer (&f->selected_id);
+    widget_draw (WIDGET (f));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_search_stop (WFeed *f, gboolean restore)
+{
+    if (f->search == NULL)
+        return;
+
+    g_string_free (f->search, TRUE);
+    f->search = NULL;
+    if (restore || f->selected_id == NULL)
+    {
+        g_free (f->selected_id);
+        f->selected_id = g_steal_pointer (&f->search_selected);
+    }
+    if (restore)
+        f->top = CLAMP (f->search_top, 0, feed_max_top (f));
+    g_clear_pointer (&f->search_selected, g_free);
+    widget_draw (WIDGET (f));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_search_key (WFeed *f, int key)
+{
+    if (key == KEY_BACKSPACE)
+    {
+        char *end = f->search->str + f->search->len;
+
+        f->search_len = 0;
+        if (f->search->len == 0)
+            return;
+        str_prev_noncomb_char (&end, f->search->str);
+        g_string_set_size (f->search, (gsize) (end - f->search->str));
+    }
+    else
+    {
+        if (f->search_len < sizeof (f->search_ch))
+            f->search_ch[f->search_len++] = (char) key;
+        switch (str_is_valid_char (f->search_ch, f->search_len))
+        {
+        case -2:
+            return;
+        case -1:
+            f->search_len = 0;
+            return;
+        default:
+            g_string_append_len (f->search, f->search_ch, (gssize) f->search_len);
+            f->search_len = 0;
+            break;
+        }
+    }
+    feed_search_go (f, 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_search_step (WFeed *f, int direction)
+{
+    feed_search_go (f, direction);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const char *
+feed_search_text (const WFeed *f)
+{
+    return f->search != NULL ? f->search->str : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+feed_search_found (const WFeed *f)
+{
+    return f->search_count != 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 feed_select_at (WFeed *f, int y)
 {
@@ -1038,7 +1292,10 @@ void
 feed_set_posts (WFeed *f, const GPtrArray *posts)
 {
     if (f->posts != posts)
+    {
+        feed_search_stop (f, FALSE);
         g_clear_pointer (&f->selected_id, g_free);
+    }
     f->posts = posts;
     feed_layout (f);
     f->top = feed_max_top (f);

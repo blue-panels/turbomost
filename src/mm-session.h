@@ -16,8 +16,15 @@ typedef enum
     MM_OLDER_HISTORY,
     MM_EDITED,
     MM_EDIT_FAILED,
+    MM_FOUND,
     MM_POST,
 } mm_event_t;
+
+typedef struct
+{
+    channel_t *channel;
+    post_t *post;
+} mm_found_t;
 
 // Called by the UI thread through the HTTP worker's select channel.
 typedef void (*mm_event_fn) (mm_event_t event, channel_t *channel, void *data);
@@ -29,6 +36,10 @@ void mm_session_free (mm_session_t *session);
 const GPtrArray *mm_session_channels (const mm_session_t *session);
 const GPtrArray *mm_session_trace (const mm_session_t *session);
 const char *mm_session_status (const mm_session_t *session);
+/* Search all teams. Empty terms drop what was found. MM_FOUND tells of the results. */
+void mm_session_search (mm_session_t *session, const char *terms);
+/* mm_found_t, the newest first; busy while more may come */
+const GPtrArray *mm_session_found (const mm_session_t *session, gboolean *busy);
 void mm_session_set_notifications (mm_session_t *session, gboolean enable);
 void mm_session_resume (mm_session_t *session);
 void mm_session_select (mm_session_t *session, channel_t *channel);

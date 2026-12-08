@@ -18,6 +18,16 @@ WScrollBar *feed_scrollbar (WFeed *f);
 const post_t *feed_selected_post (const WFeed *f);
 void feed_select_at (WFeed *f, int y);
 gboolean feed_select_last_visible (WFeed *f);
+/* Select a post and scroll to it. FALSE if it is not in the feed. */
+gboolean feed_show_post (WFeed *f, const char *id);
+/* A search in the posts of the feed, from the newest one. A key is a byte of a character or a
+   backspace; a step is -1 to an older match and 1 to a newer one. */
+void feed_search_start (WFeed *f);
+void feed_search_key (WFeed *f, int key);
+void feed_search_step (WFeed *f, int direction);
+void feed_search_stop (WFeed *f, gboolean restore);
+const char *feed_search_text (const WFeed *f);  // NULL if there is no search
+gboolean feed_search_found (const WFeed *f);
 void feed_hover (WFeed *f, int x, int y);
 const char *feed_link_at (const WFeed *f, int x, int y);
 gboolean feed_reply_hit (const WFeed *f, int x, int y);

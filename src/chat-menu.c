@@ -23,11 +23,14 @@ static const item_t message_items[] = {
     { N_ ("&Edit"), CK_Edit },
     { N_ ("&Copy text"), CK_Copy },
     { NULL, CK_IgnoreKey },
+    { N_ ("&Find in this channel"), CK_Search },
+    { N_ ("&Search all channels..."), CK_ChatSearchAll },
+    { NULL, CK_IgnoreKey },
     { N_ ("E&moji..."), CK_ChatEmoji },
     { N_ ("Markdown &preview"), CK_ChatPreview },
 };
 static const item_t channel_items[] = {
-    { N_ ("&Find"), CK_Find },
+    { N_ ("&Find by name"), CK_Find },
     { N_ ("Next &unread"), CK_ChatNextUnread },
 };
 static const item_t help_items[] = {

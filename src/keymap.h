@@ -18,6 +18,7 @@ enum
     CK_ChatSkin,
     CK_ChatLog,
     CK_ChatNotifications,
+    CK_ChatSearchAll,
 };
 
 extern const global_keymap_t *chat_map;

@@ -47,6 +47,7 @@ static const binding_t radio_keys[] = {
     { "Up", "up" }, { "Down", "down" }, { "Select", "space" }, { NULL, NULL },
 };
 
+/* Shift-F7 is F17 to the Linux console and F19 to xterm. */
 static const binding_t chat_keys[] = {
     { "Help", "f1" },          { "Thread", "f3" },     { "Edit", "f4" },
     { "Reply", "f5" },         { "Emoji", "f6" },      { "Preview", "f9" },
@@ -54,8 +55,9 @@ static const binding_t chat_keys[] = {
     { "NewLine", "alt-enter; shift-enter" },           { "Up", "up" },
     { "Tab", "tab; shift-tab; ctrl-tab; ctrl-shift-tab; backtab" },
     { "Left", "left" },        { "Right", "right" },   { "PageUp", "pgup" },
-    { "PageDown", "pgdn" },    { "Menu", "f2" },       { "Find", "f7" },
-    { "Copy", "f8" },          { "NextUnread", "alt-n" }, { NULL, NULL },
+    { "PageDown", "pgdn" },    { "Menu", "f2" },       { "Search", "f7" },
+    { "Copy", "f8" },          { "NextUnread", "alt-n" },
+    { "SearchAll", "shift-f7; f17; f19" }, { NULL, NULL },
 };
 static const binding_t feed_keys[] = {
     { "Up", "up" },            { "Down", "down" },     { "PageUp", "pgup" },
@@ -98,7 +100,7 @@ keymap_register_commands (void)
 {
     static const char *const names[] = {
         "Thread", "Reply", "Emoji", "Preview", "NewLine",
-        "NextUnread", "Skin", "ConnectionLog", "Notifications",
+        "NextUnread", "Skin", "ConnectionLog", "Notifications", "SearchAll",
     };
     guint i;
 

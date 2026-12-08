@@ -755,7 +755,7 @@ def exercise_menu(executable, skins):
             chat.send("\x1b[12~")
             shown("Quit  F10")
             chat.send("\t\x1bOC")
-            shown("Copy text         F8")
+            shown("Copy text               F8")
             chat.send("\x1b")
             shown("Copy text", False)
             chat.send("!")
@@ -796,8 +796,8 @@ def exercise_menu(executable, skins):
             chat.send("\x1b")
             shown("Notifications: off", False)
 
-            # A search opens no channel until Enter.
-            chat.send("\x1b[18~dev")
+            # Typing in the tree finds a channel, and opens none until Enter.
+            chat.send("\tdev")
             shown("/dev")
             chat.header("# general")
             chat.send("\x1b")
@@ -805,12 +805,54 @@ def exercise_menu(executable, skins):
             chat.header("# general")
             chat.send("?")
             chat.expect("input", "draft!?")
-            chat.send("\x1b[18~dev")
+            chat.send("\tdev")
             shown("/dev")
             chat.send("\r")
             chat.header("# dev")
             chat.send("to dev")
             chat.expect("input", "to dev")
+            chat.click(4, 4)
+            chat.header("# general")
+            chat.click(30, 21)
+
+            # F7 looks through the channel from the newest message.
+            bottom = chat.text("feed")
+            word = "СоОбщЕние"
+            chat.send("\x1b[18~" + word)
+            shown("/" + word)
+            shown("1/13")
+            chat.send("\x1b[18~")
+            shown("2/13")
+            assert "Старое сообщение 12" in chat.text("feed")
+            row = next(y for y, line in enumerate(chat.screen.display)
+                       if "Старое сообщение 12" in line)
+            col = chat.screen.display[row].index("сообщение")
+            plain, marked = chat.screen.buffer[row][col - 3], chat.screen.buffer[row][col]
+            assert (plain.fg, plain.bg) != (marked.fg, marked.bg)
+            chat.send("\x1bOA\x1bOA")
+            shown("4/13")
+            chat.send("\x1bOB")
+            shown("3/13")
+            chat.send("\x1b")
+            shown("/13", False)
+            assert chat.text("feed") == bottom
+            chat.expect("input", "draft!?")
+
+            # What is not in this channel is looked for in all of them.
+            chat.send("\x1b[18~сломал")
+            shown("Not found. Enter: all channels")
+            chat.send("\r")
+            shown("Found: 1.")
+            chat.send("\r")
+            chat.header("# dev")
+            chat.until(lambda: any(chat.screen.buffer[y][25].data == "▌" for y in range(2, 10)),
+                       "The message found was not selected")
+            chat.send("\x1b[18;2~")
+            shown("Search all channels")
+            chat.send("nowhere\r")
+            shown("Nothing found")
+            chat.send("\x1b")
+            shown("Search all channels", False)
 
             row = next(y for y, line in enumerate(chat.screen.display) if "boris" in line)
             chat.click(40, row + 2)

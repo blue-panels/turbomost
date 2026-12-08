@@ -325,6 +325,63 @@ test_reconnect (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+static void
+test_search (const char *dir, const char *token)
+{
+    static const char found[] =
+        "{\"order\":[\"new\",\"reply\",\"foreign\"],\"posts\":{"
+        "\"new\":{\"id\":\"new\",\"channel_id\":\"direct\",\"user_id\":\"bob\","
+        "\"create_at\":1700000009000,\"message\":\"needle\"},"
+        "\"reply\":{\"id\":\"reply\",\"root_id\":\"root\",\"channel_id\":\"general\","
+        "\"user_id\":\"eve\",\"create_at\":1700000001000,\"message\":\"a needle\"},"
+        "\"foreign\":{\"id\":\"foreign\",\"channel_id\":\"left\",\"user_id\":\"bob\","
+        "\"create_at\":1700000000000,\"message\":\"needle\"}}}";
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const GPtrArray *results;
+    const mm_found_t *first, *second;
+    const char *body;
+    gsize body_len;
+    gboolean busy;
+
+    mm_session_search (session, "a \"needle\"");
+    body = g_bytes_get_data (worker->request->body, &body_len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) body_len, "\"a \\\"needle\\\"\""));
+    results = mm_session_found (session, &busy);
+    g_assert_true (busy);
+    respond ("POST", "/teams/core/posts/search", 200, found);
+    results = mm_session_found (session, &busy);
+    g_assert_false (busy);
+    g_assert_cmpuint (results->len, ==, 2);
+    first = g_ptr_array_index ((GPtrArray *) results, 0);
+    second = g_ptr_array_index ((GPtrArray *) results, 1);
+    g_assert_cmpstr (first->post->id, ==, "new");
+    g_assert_cmpstr (first->post->author, ==, "robert");
+    g_assert_true (second->channel == general);
+    g_assert_cmpstr (second->post->root_id, ==, "root");
+    respond ("POST", "/users/ids", 200, "[{\"id\":\"eve\",\"username\":\"eva\"}]");
+    g_assert_cmpstr (second->post->author, ==, "eva");
+    // What is found is not a part of the history.
+    g_assert_cmpuint (general->posts->len, ==, 0);
+
+    // The answer to a search that another one replaced does not count.
+    mm_session_search (session, "old");
+    mm_session_search (session, "newer");
+    respond ("POST", "/teams/core/posts/search", 200, found);
+    results = mm_session_found (session, &busy);
+    g_assert_true (busy);
+    g_assert_cmpuint (results->len, ==, 0);
+
+    // A server that forbids the search still serves the rest.
+    respond ("POST", "/teams/core/posts/search", 403, "{}");
+    results = mm_session_found (session, &busy);
+    g_assert_false (busy);
+    g_assert_cmpuint (results->len, ==, 0);
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, "{\"order\":[]}");
+    mm_session_free (session);
+}
+
 int
 main (void)
 {
@@ -521,6 +578,7 @@ main (void)
     test_view (dir, token, page);
     test_history_order (dir, token, page);
     test_reconnect (dir, token, page);
+    test_search (dir, token);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

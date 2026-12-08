@@ -103,6 +103,7 @@ mm_json_post (JsonObject *object)
     post = post_new (created, user_id, message);
     post->id = g_strdup (id);
     post->user_id = g_strdup (user_id);
+    post->channel_id = g_strdup (mm_json_string (object, "channel_id"));
     if (root_id != NULL && *root_id != '\0')
         post->root_id = g_strdup (root_id);
     post->reply_count = (guint) CLAMP (mm_json_integer (object, "reply_count"), 0, G_MAXUINT);
@@ -265,6 +266,18 @@ mm_json_edit_body (const char *message)
     JsonObject *object = json_object_new ();
 
     json_object_set_string_member (object, "message", message);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_search_body (const char *terms)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "terms", terms);
+    json_object_set_boolean_member (object, "is_or_search", FALSE);
     return mm_json_body (object);
 }
 

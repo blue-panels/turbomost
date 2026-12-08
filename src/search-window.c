@@ -1,0 +1,208 @@
+/* turbomost: search in all channels. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "lib/global.h"
+#include "lib/strutil.h"
+#include "lib/tty/key.h"
+#include "lib/tty/tty.h"
+#include "lib/widget.h"
+
+#include "search-window.h"
+
+enum
+{
+    SEARCH_MIN_LINES = 7,
+    SEARCH_MIN_COLS = 30,
+    SEARCH_CONTEXT = 8,  // characters before the match when the text is cut
+};
+
+static struct
+{
+    WDialog *dialog;  // NULL when the window is closed
+    WInput *input;
+    WListbox *list;
+    const search_source_t *source;
+    char *terms;      // what was searched for last
+} window;
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+search_start (void)
+{
+    g_autofree char *text = g_strstrip (input_get_text (window.input));
+
+    if (*text == '\0')
+        return;
+    g_free (window.terms);
+    window.terms = g_steal_pointer (&text);
+    window.source->start (window.terms);
+    search_window_update ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const mm_found_t *
+search_current (void)
+{
+    gboolean busy;
+    const GPtrArray *found = window.source->found (&busy);
+
+    return listbox_is_empty (window.list) || window.list->current >= (int) found->len
+        ? NULL : g_ptr_array_index ((GPtrArray *) found, window.list->current);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+search_label (const mm_found_t *found)
+{
+    const post_t *post = found->post;
+    g_autoptr (GDateTime) time = g_date_time_new_from_unix_local (post->time_ms / 1000);
+    g_autofree char *date = time != NULL ? g_date_time_format (time, "%d.%m.%y %H:%M") : g_strdup ("");
+    g_autofree char *line = g_strdelimit (g_strdup (post->text), "\n\t", ' ');
+    g_autofree char *text = model_label (line);
+    g_autofree char *author = model_label (post->author);
+    g_autofree char *head = g_strdup_printf ("%s  %s  %s: ", date, found->channel->name, author);
+    g_autofree char *whole = g_strconcat (head, text, (char *) NULL);
+    const int width = WIDGET (window.list)->rect.cols - 2;
+    const char *shown = text;
+
+    if (str_term_width1 (whole) > width && window.terms != NULL)
+    {
+        char *needle = str_create_search_needle (window.terms, FALSE);
+        const char *match = str_search_first (text, needle, FALSE);
+
+        str_release_search_needle (needle, FALSE);
+        if (match != NULL && g_utf8_pointer_to_offset (text, match) > SEARCH_CONTEXT)
+            shown = g_utf8_offset_to_pointer (match, -SEARCH_CONTEXT);
+    }
+
+    g_autofree char *label = g_strconcat (head, shown != text ? "..." : "", shown, (char *) NULL);
+
+    // The list would cut the middle, where the match is.
+    return g_strdup (str_term_width1 (label) > width ? str_term_substring (label, 0, width) : label);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+search_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
+{
+    switch (msg)
+    {
+    case MSG_KEY:
+        switch (parm)
+        {
+        case '\n':
+        {
+            g_autofree char *text = g_strstrip (input_get_text (window.input));
+
+            if (widget_get_state (WIDGET (window.input), WST_FOCUSED)
+                && g_strcmp0 (text, window.terms) != 0)
+                search_start ();
+            else if (search_current () != NULL)
+            {
+                DIALOG (w)->ret_value = B_ENTER;
+                dlg_close (DIALOG (w));
+            }
+            return MSG_HANDLED;
+        }
+        case KEY_UP:
+        case KEY_DOWN:
+        case KEY_PPAGE:
+        case KEY_NPAGE:
+            (void) send_message (window.list, NULL, MSG_KEY, parm, NULL);
+            return MSG_HANDLED;
+        default:
+            return MSG_NOT_HANDLED;
+        }
+
+    case MSG_RESIZE:
+    {
+        WRect r = { 2, 4, MAX (SEARCH_MIN_LINES, LINES - 4), MAX (SEARCH_MIN_COLS, COLS - 8) };
+
+        (void) dlg_default_callback (w, sender, msg, parm, &r);
+        search_window_update ();
+        return MSG_HANDLED;
+    }
+
+    default:
+        return dlg_default_callback (w, sender, msg, parm, data);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+search_window_update (void)
+{
+    gboolean busy = FALSE;
+    const GPtrArray *found;
+    const int current = window.list != NULL ? window.list->current : 0;
+    g_autofree char *footer = NULL;
+
+    if (window.dialog == NULL)
+        return;
+
+    found = window.source->found (&busy);
+    listbox_remove_list (window.list);
+    for (guint i = 0; i < found->len; i++)
+        listbox_add_item_take (window.list, LISTBOX_APPEND_AT_END, 0,
+                               search_label (g_ptr_array_index ((GPtrArray *) found, i)), NULL, FALSE);
+    listbox_set_current (window.list, MIN (current, (int) found->len - 1));
+
+    if (busy)
+        footer = g_strdup (_ ("Searching..."));
+    else if (window.terms == NULL)
+        footer = g_strdup (_ ("Enter searches all channels"));
+    else if (found->len == 0)
+        footer = g_strdup (_ ("Nothing found"));
+    else
+        footer = g_strdup_printf (_ ("Found: %u. Enter opens the message"), found->len);
+    frame_set_footer (FRAME (window.dialog->bg), footer);
+    widget_draw (WIDGET (window.dialog));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const mm_found_t *
+search_window_run (const char *text, const search_source_t *source)
+{
+    const int lines = LINES - 4;
+    const int cols = COLS - 8;
+    const mm_found_t *result = NULL;
+
+    if (lines < SEARCH_MIN_LINES || cols < SEARCH_MIN_COLS)
+    {
+        message (D_ERROR, _ ("Search"), "%s", _ ("The window is too small."));
+        return NULL;
+    }
+
+    window.source = source;
+    window.dialog = dlg_create (TRUE, 2, 4, lines, cols, WPOS_KEEP_DEFAULT, TRUE, dialog_colors,
+                                search_callback, NULL, NULL, _ ("Search all channels"));
+    window.input = input_new (1, 2, input_colors, cols - 4, text != NULL ? text : "",
+                              "turbomost-search", INPUT_COMPLETE_NONE);
+    window.list = listbox_new (3, 1, lines - 4, cols - 2, FALSE, NULL);
+    group_add_widget_autopos (GROUP (window.dialog), window.input, WPOS_KEEP_TOP | WPOS_KEEP_HORZ, NULL);
+    group_add_widget_autopos (GROUP (window.dialog), window.list, WPOS_KEEP_ALL, NULL);
+    widget_select (WIDGET (window.input));
+    g_clear_pointer (&window.terms, g_free);
+    if (text != NULL)
+        search_start ();
+    else
+    {
+        source->start ("");
+        search_window_update ();
+    }
+
+    if (dlg_run (window.dialog) == B_ENTER)
+        result = search_current ();
+    widget_destroy (WIDGET (window.dialog));
+    window.dialog = NULL;
+    window.list = NULL;
+    g_clear_pointer (&window.terms, g_free);
+    return result;
+}

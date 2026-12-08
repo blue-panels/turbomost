@@ -27,6 +27,7 @@ post_free (gpointer data)
 
     g_free (p->id);
     g_free (p->user_id);
+    g_free (p->channel_id);
     g_free (p->pending_id);
     g_free (p->root_id);
     g_free (p->author);

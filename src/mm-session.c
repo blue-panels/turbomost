@@ -24,6 +24,7 @@ typedef enum
     MM_SEND,
     MM_EDIT,
     MM_VIEW,
+    MM_SEARCH,
 } mm_operation_t;
 
 typedef struct
@@ -37,6 +38,7 @@ typedef struct
     char *team;
     channel_t *channel;
     guint epoch;
+    guint search;
     post_t *pending;
     // Posts that arrived while a view request was in flight.
     gint64 unread;
@@ -58,6 +60,9 @@ struct mm_session_t
     guint64 serial;
     GPtrArray *channels;
     GPtrArray *trace;
+    GPtrArray *found;
+    guint search;        // the last search
+    guint search_left;   // its requests to be answered
     GHashTable *teams;
     GHashTable *users;
     char *me;
@@ -178,6 +183,11 @@ mm_find_channel (const mm_session_t *session, const char *id)
 static void
 mm_job_failed (mm_session_t *session, mm_job_t *job)
 {
+    if (job->operation == MM_SEARCH && job->search == session->search)
+    {
+        session->search_left--;
+        session->notify (MM_FOUND, NULL, session->notify_data);
+    }
     if (job->operation == MM_POSTS || job->operation == MM_BEFORE)
         job->channel->loading = FALSE;
     if (job->operation == MM_EDIT)
@@ -341,6 +351,19 @@ mm_refresh_names (mm_session_t *session)
         if (changed)
             session->notify (MM_POST, channel, session->notify_data);
     }
+    for (i = 0; i < session->found->len; i++)
+    {
+        post_t *post = ((mm_found_t *) g_ptr_array_index (session->found, i))->post;
+        const char *name = g_hash_table_lookup (session->users, post->user_id);
+
+        if (name != NULL && g_strcmp0 (name, post->author) != 0)
+        {
+            g_free (post->author);
+            post->author = g_strdup (name);
+        }
+    }
+    if (session->found->len != 0)
+        session->notify (MM_FOUND, NULL, session->notify_data);
     if (session->ready)
         session->notify (MM_CHANNELS, NULL, session->notify_data);
 }
@@ -804,6 +827,58 @@ mm_start_ws (mm_session_t *session)
         session->ws_status = "WebSocket unavailable";
 }
 
+static void
+mm_found_free (gpointer data)
+{
+    mm_found_t *found = data;
+
+    post_free (found->post);
+    g_free (found);
+}
+
+static void
+mm_add_found (mm_session_t *session, GPtrArray *posts)
+{
+    g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
+    while (posts->len != 0)
+    {
+        post_t *post = g_ptr_array_steal_index (posts, 0);
+        channel_t *channel = post->channel_id != NULL ? mm_find_channel (session, post->channel_id) : NULL;
+        const char *author = g_hash_table_lookup (session->users, post->user_id);
+        // Direct messages come with every team.
+        gboolean known = channel == NULL || post->deleted;
+        mm_found_t *found;
+        guint place = session->found->len;
+
+        for (guint i = 0; i < session->found->len && !known; i++)
+        {
+            const post_t *other = ((const mm_found_t *) g_ptr_array_index (session->found, i))->post;
+
+            known = strcmp (other->id, post->id) == 0;
+            if (other->time_ms < post->time_ms)
+                place = MIN (place, i);
+        }
+        if (known)
+        {
+            post_free (post);
+            continue;
+        }
+        if (author != NULL)
+        {
+            g_free (post->author);
+            post->author = g_strdup (author);
+        }
+        else
+            g_hash_table_add (ids, post->user_id);
+        found = g_new (mm_found_t, 1);
+        found->channel = channel;
+        found->post = post;
+        g_ptr_array_insert (session->found, (gint) place, found);
+    }
+    mm_queue_users (session, ids);
+}
+
 static gboolean
 mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
 {
@@ -955,6 +1030,20 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             }
         }
         return FALSE;
+    case MM_SEARCH:
+    {
+        g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
+
+        if (posts == NULL)
+            return FALSE;
+        if (job->search == session->search)
+        {
+            session->search_left--;
+            mm_add_found (session, posts);
+            session->notify (MM_FOUND, NULL, session->notify_data);
+        }
+        return TRUE;
+    }
     case MM_VIEW:
         job->channel->unread = job->unread;
         job->channel->mentions = job->mentions;
@@ -988,7 +1077,9 @@ mm_done (GPtrArray *done, void *data)
     {
         const long status = response->status;
 
-        session->stopped |= status == 401 || status == 403 || (status != 429 && !session->ready);
+        // A server may forbid the search alone.
+        session->stopped |= status == 401 || (status == 403 && job->operation != MM_SEARCH)
+            || (status != 429 && !session->ready);
         if (status == 429)
         {
             session->retry_at = g_get_monotonic_time ()
@@ -1009,6 +1100,7 @@ mm_done (GPtrArray *done, void *data)
 
         // Never expose an error string supplied by the server or curl on the screen.
         mm_status (session, status == 401 ? "Session expired. Restart with turbomost --login."
+                    : status != 429 && job != NULL && job->operation == MM_SEARCH ? "Search failed."
                     : status == 403 ? "Access denied. Check permissions and restart."
                     : status == 429 ? "Rate limited. Wait before trying again."
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
@@ -1111,6 +1203,7 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->token_file = g_strdup (token_file);
     session->channels = g_ptr_array_new_with_free_func (channel_free);
     session->trace = g_ptr_array_new_with_free_func (post_free);
+    session->found = g_ptr_array_new_with_free_func (mm_found_free);
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->notifications = TRUE;
@@ -1137,6 +1230,7 @@ mm_session_free (mm_session_t *session)
     g_queue_clear_full (&session->queue, (GDestroyNotify) mm_job_free);
     g_ptr_array_unref (session->channels);
     g_ptr_array_unref (session->trace);
+    g_ptr_array_unref (session->found);
     g_hash_table_unref (session->teams);
     g_hash_table_unref (session->users);
     g_free (session->token_file);
@@ -1168,6 +1262,42 @@ mm_session_status (const mm_session_t *session)
 {
     return session->ws_status != NULL && g_strcmp0 (session->status, "REST connected") == 0
         ? session->ws_status : session->status;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_search (mm_session_t *session, const char *terms)
+{
+    GHashTableIter iter;
+    gpointer team;
+
+    session->search++;
+    session->search_left = 0;
+    g_ptr_array_set_size (session->found, 0);
+    if (*terms == '\0' || !session->ready || !mm_available (session))
+        return;
+
+    g_hash_table_iter_init (&iter, session->teams);
+    while (g_hash_table_iter_next (&iter, &team, NULL))
+    {
+        g_autofree char *id = mm_url_part (team);
+        mm_job_t *job = mm_queue (session, MM_SEARCH, g_strdup_printf ("/teams/%s/posts/search", id),
+                                  mm_json_search_body (terms), TRUE);
+
+        job->search = session->search;
+        session->search_left++;
+    }
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const GPtrArray *
+mm_session_found (const mm_session_t *session, gboolean *busy)
+{
+    *busy = session->search_left != 0;
+    return session->found;
 }
 
 /* --------------------------------------------------------------------------------------------- */

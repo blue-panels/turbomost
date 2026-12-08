@@ -23,6 +23,7 @@
 #include "feed.h"
 #include "keymap.h"
 #include "mm-session.h"
+#include "search-window.h"
 #include "skin-picker.h"
 
 #define LIST_COLS  24
@@ -67,6 +68,8 @@ static struct
     dlg_colors_t button_colors;
     gboolean showing_md;
     gboolean showing_log;
+    GPtrArray *found;  // mm_found_t of the demo
+    char *goto_id;     // a post to select when its thread is loaded
     gboolean notifications;
     char *edit_id;
     char *edit_draft;
@@ -609,6 +612,7 @@ static void
 chat_select_channel (channel_t *channel)
 {
     chat_save_draft ();
+    g_clear_pointer (&chat.goto_id, g_free);
     chat.showing_md = FALSE;
     if (chat.thread_id != NULL)
     {
@@ -683,7 +687,11 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
             feed_changed (chat.feed);
         if (chat.thread_id != NULL)
             feed_changed (chat.thread_feed);
+        if (chat.goto_id != NULL && feed_show_post (chat.thread_feed, chat.goto_id))
+            g_clear_pointer (&chat.goto_id, g_free);
     }
+    if (event == MM_FOUND)
+        search_window_update ();
     // Not the chat alone: a window may be open over it.
     do_refresh ();
 }
@@ -1326,6 +1334,175 @@ chat_find_cancel (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_open_node (mctree_node_t *node)
+{
+    for (mctree_node_t *parent = node->parent; parent != NULL; parent = parent->parent)
+        mctree_node_expand (chat.tree, parent);
+    if (node->data != chat.channel)
+        chat_select_channel (node->data);
+    chat_tree_refresh (node);
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_demo_search (const char *terms)
+{
+    char *needle = str_create_search_needle (terms, FALSE);
+
+    g_ptr_array_set_size (chat.found, 0);
+    for (guint i = 0; i < chat.channels->len && *terms != '\0'; i++)
+    {
+        channel_t *channel = g_ptr_array_index (chat.channels, i);
+
+        for (guint j = 0; j < channel->posts->len; j++)
+        {
+            post_t *post = g_ptr_array_index (channel->posts, j);
+
+            if (str_search_first (post->text, needle, FALSE) != NULL)
+            {
+                mm_found_t *found = g_new (mm_found_t, 1);
+
+                found->channel = channel;
+                found->post = post;
+                g_ptr_array_insert (chat.found, 0, found);
+            }
+        }
+    }
+    str_release_search_needle (needle, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_search_start (const char *terms)
+{
+    if (chat.session != NULL)
+        mm_session_search (chat.session, terms);
+    else
+        chat_demo_search (terms);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const GPtrArray *
+chat_search_found (gboolean *busy)
+{
+    if (chat.session != NULL)
+        return mm_session_found (chat.session, busy);
+    *busy = FALSE;
+    return chat.found;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_search_all (const char *text)
+{
+    static const search_source_t source = { chat_search_start, chat_search_found };
+    const mm_found_t *found = search_window_run (text, &source);
+    g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
+    g_autofree char *id = NULL;
+    g_autofree char *root = NULL;
+
+    if (found == NULL)
+        return;
+
+    id = g_strdup (found->post->id);
+    root = g_strdup (found->post->root_id);
+    chat_tree_collect (chat.tree->root, FALSE, nodes);
+    for (guint i = 0; i < nodes->len; i++)
+    {
+        mctree_node_t *node = g_ptr_array_index (nodes, i);
+
+        if (node->data == found->channel)
+            chat_open_node (node);
+    }
+    if (chat.channel != found->channel)
+        return;
+
+    if (chat.showing_log)
+        chat_toggle_log ();
+    if (chat.thread_id != NULL)
+        chat_set_thread (NULL);
+    if (root == NULL && !chat_showing_trace () && feed_show_post (chat.feed, id))
+        widget_select (WIDGET (chat.feed));
+    else
+    {
+        // An old post or a reply is not in the feed: its thread can be loaded alone.
+        chat_set_thread (root != NULL ? root : id);
+        if (!feed_show_post (chat.thread_feed, id))
+        {
+            g_free (chat.goto_id);
+            chat.goto_id = g_steal_pointer (&id);
+        }
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_search (void)
+{
+    WFeed *feed = chat_active_feed ();
+
+    if (feed_search_text (feed) != NULL)
+        feed_search_step (feed, -1);
+    else if (widget_get_state (WIDGET (feed), WST_VISIBLE)
+             && (feed == chat.thread_feed || !chat_showing_trace ()))
+    {
+        widget_select (WIDGET (feed));
+        feed_search_start (feed);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A key while the feed is searched. FALSE for a key that ends the search and has its usual use. */
+static gboolean
+chat_search_key (int key)
+{
+    WFeed *feed = chat_active_feed ();
+
+    switch (key)
+    {
+    case ESC_CHAR:
+        feed_search_stop (feed, TRUE);
+        widget_select (WIDGET (chat.area));
+        return TRUE;
+    case '\n':
+    {
+        g_autofree char *text = g_strdup (feed_search_text (feed));
+        const gboolean found = feed_search_found (feed);
+
+        feed_search_stop (feed, FALSE);
+        if (!found && *text != '\0')
+            chat_search_all (text);
+        return TRUE;
+    }
+    case KEY_UP:
+        feed_search_step (feed, -1);
+        return TRUE;
+    case KEY_DOWN:
+        feed_search_step (feed, 1);
+        return TRUE;
+    default:
+        if (key == KEY_BACKSPACE || (key >= ' ' && key < 256))
+        {
+            feed_search_key (feed, key);
+            return TRUE;
+        }
+        if (keybind_lookup_keymap_command (chat_map, key) != CK_Search)
+            feed_search_stop (feed, FALSE);
+        return FALSE;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_next_unread (void)
 {
     g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
@@ -1343,11 +1520,7 @@ chat_next_unread (void)
 
         if (channel->unread > 0 || channel->mentions > 0)
         {
-            for (mctree_node_t *parent = node->parent; parent != NULL; parent = parent->parent)
-                mctree_node_expand (chat.tree, parent);
-            chat_select_channel (channel);
-            chat_tree_refresh (node);
-            widget_draw (WIDGET (chat.dlg));
+            chat_open_node (node);
             return;
         }
     }
@@ -1421,7 +1594,8 @@ chat_help (void)
         { CK_Copy, N_ ("Copy the selected message") },
         { CK_ChatEmoji, N_ ("Insert an emoji") },
         { CK_ChatPreview, N_ ("Preview Markdown") },
-        { CK_Find, N_ ("Find a channel") },
+        { CK_Search, N_ ("Search this channel") },
+        { CK_ChatSearchAll, N_ ("Search all channels") },
         { CK_ChatNextUnread, N_ ("Go to the next unread channel") },
         { CK_Menu, N_ ("Open the menu") },
         { CK_Tab, N_ ("Switch panes") },
@@ -1470,6 +1644,14 @@ chat_execute (long command)
 
     case CK_Copy:
         chat_copy ();
+        return MSG_HANDLED;
+
+    case CK_Search:
+        chat_search ();
+        return MSG_HANDLED;
+
+    case CK_ChatSearchAll:
+        chat_search_all (NULL);
         return MSG_HANDLED;
 
     case CK_Find:
@@ -1635,6 +1817,8 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         }
         if (widget_get_state (WIDGET (chat.menu), WST_FOCUSED) || chat.list->search != NULL)
             return MSG_NOT_HANDLED;
+        if (feed_search_text (chat_active_feed ()) != NULL && chat_search_key (parm))
+            return MSG_HANDLED;
         {
             const long command = keybind_lookup_keymap_command (chat_map, parm);
 
@@ -1645,6 +1829,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
                 else
                     group_select_prev_widget (GROUP (w));
                 return MSG_HANDLED;
+            }
+            // Typing in the tree looks for a channel.
+            if (command == CK_IgnoreKey && parm > ' ' && parm < 256
+                && widget_get_state (WIDGET (chat.list), WST_FOCUSED))
+            {
+                chat_find_channel ();
+                return MSG_NOT_HANDLED;
             }
             return chat_execute (command);
         }
@@ -1715,7 +1906,7 @@ chat_keybar_new (WDialog *dialog)
         long command;
         const char *label;
     } actions[] = {
-        { CK_Menu, N_ ("Menu") },        { CK_Find, N_ ("Find") },
+        { CK_Menu, N_ ("Menu") },        { CK_Search, N_ ("Search") },
         { CK_Copy, N_ ("Copy") },
         { CK_Help, N_ ("Help") },        { CK_ChatThread, N_ ("Thread") },
         { CK_Edit, N_ ("Edit") },        { CK_ChatReply, N_ ("Reply") },
@@ -1748,6 +1939,7 @@ chat_run (void)
     chat.notifications =
         mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications", TRUE);
     chat.channels = g_ptr_array_new_with_free_func (channel_free);
+    chat.found = g_ptr_array_new_with_free_func (g_free);
     chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
     chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     if (*host == '\0')
@@ -1828,6 +2020,8 @@ chat_run (void)
     g_free (chat.edit_id);
     g_free (chat.edit_draft);
     g_free (chat.saving_id);
+    g_free (chat.goto_id);
+    g_ptr_array_unref (chat.found);
     g_hash_table_unref (chat.edits);
     g_hash_table_unref (chat.thread_drafts);
     chat_free_glyphs ();

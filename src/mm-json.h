@@ -18,6 +18,7 @@ char *mm_json_post_body (const char *channel_id, const char *message, const char
                          const char *root_id);
 char *mm_json_edit_body (const char *message);
 char *mm_json_view_body (const char *channel_id);
+char *mm_json_search_body (const char *terms);
 
 char *mm_json_password_body (const char *id, const char *password, const char *mfa);
 

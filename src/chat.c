@@ -2242,6 +2242,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
                     group_select_prev_widget (GROUP (w));
                 return MSG_HANDLED;
             }
+            // In the composer the keys copy and cut what is marked. A function key copies a
+            // message anyway.
+            if ((command == CK_Cut
+                 || (command == CK_Copy && (parm < KEY_F (1) || parm > KEY_F (20))))
+                && widget_get_state (WIDGET (chat.area), WST_FOCUSED))
+                return send_message (chat.area, NULL, MSG_KEY,
+                                     command == CK_Cut ? KEY_M_SHIFT | KEY_DC : KEY_M_CTRL | KEY_IC, NULL);
             // The key deletes text in the composer.
             if (command == CK_Delete && !widget_get_state (WIDGET (chat_active_feed ()), WST_FOCUSED))
                 return MSG_NOT_HANDLED;

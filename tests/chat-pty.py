@@ -1,5 +1,6 @@
 """Exercise the real chat application in an isolated pseudo-terminal."""
 
+import base64
 import fcntl
 import os
 from pathlib import Path
@@ -293,6 +294,12 @@ def exercise(executable, skins, cols, rows):
                 clip.unlink()
             chat.send("\x1b[2;2~")
             chat.expect("input", wide, "pasted line")
+            if cols == 120:
+                external.write_text("", encoding="utf-8")
+                chat.send("\x1b[2;2~")
+                chat.until(lambda: chat.text("input").count("pasted line") == 2
+                           or "pasted line" + wide in chat.text("input"),
+                           "An empty clipboard wiped the text copied")
             chat.send("\r")
             chat.expect("input", "Message")
 
@@ -869,6 +876,34 @@ def exercise_menu(executable, skins):
             chat.until(lambda: clip.exists() and "ломал" in clip.read_text(encoding="utf-8"),
                        "F8 did not copy the selected message")
 
+            # The text goes to the clipboard of the terminal too.
+            post = clip.read_text(encoding="utf-8")
+            osc52 = b"\x1b]52;c;" + base64.b64encode(post.encode()) + b"\x1b\\"
+            chat.until(lambda: osc52 in chat.output, "F8 did not send OSC 52")
+            # A file shared by a symlink stays shared.
+            shared = data / "shared"
+            clip.rename(shared)
+            clip.symlink_to(shared)
+            shared.write_text("", encoding="utf-8")
+            chat.send("\x1b[2;5~")
+            chat.until(lambda: shared.read_text(encoding="utf-8") == post,
+                       "Ctrl-Insert in the feed did not copy the message")
+            assert clip.is_symlink()
+
+            # Text marked with Shift in the composer, with every key that copies
+            chat.click(30, 21)
+            for key, left in (("\x1b[2;5~", "ab word"), ("\x03", "ab word"), ("\x18", "ab"), ("\x1b[3;2~", "ab")):
+                chat.send("\x05" + "\x7f" * 20 + "ab word")
+                chat.expect("input", "ab word")
+                del chat.output[:]
+                chat.send("\x1b[1;2D" * 5 + key)
+                chat.until(lambda: b"\x1b]52;c;" + base64.b64encode(b" word") + b"\x1b" in chat.output,
+                           f"{key!r} did not copy the text marked")
+                chat.until(lambda: chat.screen.display[19][25:].split("  ")[0].rstrip() == left,
+                           f"{key!r} left a wrong text")
+            chat.send("\x05" + "\x7f" * 20)
+            chat.click(40, row + 2)
+
             # Delete asks first, and Cancel is the answer offered.
             chat.send("\x1b[3~")
             shown("You can only delete your own")
@@ -1043,6 +1078,7 @@ def exercise_login(executable, skins):
             assert token.stat().st_mode & 0o777 == 0o600
             assert "host=https://127.0.0.1:1" in (data / "ini").read_text(encoding="utf-8")
             assert not (data / "clipboard").exists()
+            assert b"]52;" not in chat.output
             chat.expect("feed", "GET /api/v4/users/me", "Request failed")
             chat.finish()
             assert fixture.encode() not in chat.output

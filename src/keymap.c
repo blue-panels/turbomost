@@ -34,7 +34,7 @@ static const binding_t input_keys[] = {
     { "MarkLeft", "shift-left" },      { "MarkRight", "shift-right" },
     { "MarkToHome", "shift-home" },    { "MarkToEnd", "shift-end" },
     { "Backspace", "backspace; ctrl-h" }, { "Delete", "delete; ctrl-d" },
-    { "Store", "ctrl-insert" },        { "Cut", "shift-delete" },
+    { "Store", "alt-w; ctrl-insert" }, { "Cut", "shift-delete" },
     { "Paste", "shift-insert" },       { "DeleteToEnd", "ctrl-k" },
     { "Complete", "alt-tab" },         { NULL, NULL },
 };
@@ -56,7 +56,8 @@ static const binding_t chat_keys[] = {
     { "Tab", "tab; shift-tab; ctrl-tab; ctrl-shift-tab; backtab" },
     { "Left", "left" },        { "Right", "right" },   { "PageUp", "pgup" },
     { "PageDown", "pgdn" },    { "Menu", "f2" },       { "Search", "f7" },
-    { "Copy", "f8" },          { "Delete", "delete" }, { "NextUnread", "alt-n" },
+    { "Copy", "f8; ctrl-insert; ctrl-c" }, { "Cut", "shift-delete; ctrl-x" },
+    { "Delete", "delete" },    { "NextUnread", "alt-n" },
     { "SearchAll", "shift-f7; f17; f19" }, { "PasteAny", "ctrl-v" },
     { "Attach", "alt-a" },     { "OpenFile", "alt-o" }, { NULL, NULL },
 };

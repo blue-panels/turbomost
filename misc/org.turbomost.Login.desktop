@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=turbomost
+NoDisplay=true
+DBusActivatable=true
+MimeType=x-scheme-handler/mattermost-dev;

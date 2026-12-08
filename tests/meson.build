@@ -26,3 +26,10 @@ oauth_test = executable('oauth-test', 'oauth.c',
   link_with: http_transport,
 )
 test('oauth', oauth_test)
+
+desktop_login_test = executable('desktop-login-test', 'desktop-login.c',
+  '../src/desktop-login.c', '../src/oauth.c', '../src/mm-api.c', '../src/mm-json.c', '../src/model.c',
+  dependencies: [libmc_dep, json_glib, gio],
+  link_with: http_transport,
+)
+test('desktop-login', desktop_login_test)

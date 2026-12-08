@@ -14,6 +14,7 @@
 
 #include "browser.h"
 #include "feed.h"
+#include "keymap.h"
 
 typedef enum
 {
@@ -685,6 +686,40 @@ feed_step_post (WFeed *f, int direction)
 /* --------------------------------------------------------------------------------------------- */
 
 static cb_ret_t
+feed_execute (WFeed *f, long command)
+{
+    const int page = MAX (1, WIDGET (f)->rect.lines - 1);
+
+    switch (command)
+    {
+    case CK_Up:
+        if (!feed_step_post (f, -1))
+            feed_scroll (f, f->top - 1);
+        return MSG_HANDLED;
+    case CK_Down:
+        if (!feed_step_post (f, 1))
+            feed_scroll (f, f->top + 1);
+        return MSG_HANDLED;
+    case CK_PageUp:
+        feed_scroll (f, f->top - page);
+        return MSG_HANDLED;
+    case CK_PageDown:
+        feed_scroll (f, f->top + page);
+        return MSG_HANDLED;
+    case CK_Top:
+        feed_scroll (f, 0);
+        return MSG_HANDLED;
+    case CK_Bottom:
+        feed_scroll (f, G_MAXINT);
+        return MSG_HANDLED;
+    default:
+        return MSG_NOT_HANDLED;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
 feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
 {
     WFeed *f = (WFeed *) w;
@@ -692,31 +727,10 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     switch (msg)
     {
     case MSG_KEY:
-        switch (parm)
-        {
-        case KEY_UP:
-            if (!feed_step_post (f, -1))
-                feed_scroll (f, f->top - 1);
-            return MSG_HANDLED;
-        case KEY_DOWN:
-            if (!feed_step_post (f, 1))
-                feed_scroll (f, f->top + 1);
-            return MSG_HANDLED;
-        case KEY_PPAGE:
-            feed_scroll (f, f->top - MAX (1, w->rect.lines - 1));
-            return MSG_HANDLED;
-        case KEY_NPAGE:
-            feed_scroll (f, f->top + MAX (1, w->rect.lines - 1));
-            return MSG_HANDLED;
-        case KEY_HOME:
-            feed_scroll (f, 0);
-            return MSG_HANDLED;
-        case KEY_END:
-            feed_scroll (f, G_MAXINT);
-            return MSG_HANDLED;
-        default:
-            return MSG_NOT_HANDLED;
-        }
+        return feed_execute (f, widget_lookup_key (w, parm));
+
+    case MSG_ACTION:
+        return feed_execute (f, parm);
 
     case MSG_NOTIFY:
         if (sender == WIDGET (f->bar))
@@ -878,6 +892,7 @@ feed_new (int y, int x, int lines, int cols)
 
     widget_init (WIDGET (f), &r, feed_callback, feed_mouse_callback);
     WIDGET (f)->options |= WOP_SELECTABLE;
+    WIDGET (f)->keymap = feed_map;
     f->rows = g_ptr_array_new_with_free_func (row_free);
     f->markdown_inline = g_regex_new ("\\\\([[:punct:]])|\x60([^\x60]+)\x60"
                                      "|\\*\\*([^*]+)\\*\\*|__([^_]+)__"

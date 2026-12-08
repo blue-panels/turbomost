@@ -3,7 +3,9 @@
 #include <config.h>
 
 #include "lib/global.h"
+#include "lib/fileloc.h"
 #include "lib/keybind.h"
+#include "lib/mcconfig.h"
 #include "lib/widget.h"
 
 #include "keymap.h"
@@ -44,24 +46,73 @@ static const binding_t radio_keys[] = {
     { "Up", "up" }, { "Down", "down" }, { "Select", "space" }, { NULL, NULL },
 };
 
-static GArray *arrays[5];
+static const binding_t chat_keys[] = {
+    { "Help", "f1" },          { "Thread", "f3" },     { "Edit", "f4" },
+    { "Reply", "f5" },         { "Emoji", "f6" },      { "Preview", "f9" },
+    { "Quit", "f10" },         { "Cancel", "esc" },    { "Enter", "enter" },
+    { "NewLine", "alt-enter; shift-enter" },           { "Up", "up" },
+    { "Tab", "tab; shift-tab; ctrl-tab; ctrl-shift-tab; backtab" },
+    { "Left", "left" },        { "Right", "right" },   { "PageUp", "pgup" },
+    { "PageDown", "pgdn" },    { NULL, NULL },
+};
+static const binding_t feed_keys[] = {
+    { "Up", "up" },            { "Down", "down" },     { "PageUp", "pgup" },
+    { "PageDown", "pgdn" },    { "Top", "home" },      { "Bottom", "end" },
+    { NULL, NULL },
+};
+
+const global_keymap_t *chat_map = NULL;
+const global_keymap_t *feed_map = NULL;
+
+static const struct
+{
+    const char *section;
+    const binding_t *keys;
+    const global_keymap_t **map;
+} sections[] = {
+    { KEYMAP_SECTION_DIALOG, dialog_keys, &dialog_map },
+    { KEYMAP_SECTION_MENU, menu_keys, &menu_map },
+    { KEYMAP_SECTION_INPUT, input_keys, &input_map },
+    { KEYMAP_SECTION_LISTBOX, listbox_keys, &listbox_map },
+    { KEYMAP_SECTION_RADIO, radio_keys, &radio_map },
+    { "chat", chat_keys, &chat_map },
+    { "feed", feed_keys, &feed_map },
+};
+
+static GArray *arrays[G_N_ELEMENTS (sections)];
 
 /* --------------------------------------------------------------------------------------------- */
 
-static const global_keymap_t *
-keymap_make (int n, const binding_t *b)
+static void
+keymap_register_commands (void)
 {
-    arrays[n] = g_array_new (TRUE, FALSE, sizeof (global_keymap_t));
-    for (; b->action != NULL; b++)
-    {
-        char **keys = g_strsplit (b->keys, ";", -1);
-        char **k;
+    static const char *const names[] = { "Thread", "Reply", "Emoji", "Preview", "NewLine" };
+    guint i;
 
-        for (k = keys; *k != NULL; k++)
-            keybind_cmd_bind (arrays[n], g_strstrip (*k), keybind_lookup_action (b->action));
-        g_strfreev (keys);
+    for (i = 0; i < G_N_ELEMENTS (names); i++)
+        if (keybind_register_action (names[i], NULL) != CK_PluginFirst + (long) i)
+            g_error ("The command %s is taken", names[i]);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static GArray *
+keymap_make (mc_config_t *config, const char *section)
+{
+    GArray *keymap = g_array_new (TRUE, FALSE, sizeof (global_keymap_t));
+    g_auto (GStrv) actions = mc_config_get_keys (config, section, NULL);
+    char **action;
+
+    for (action = actions; *action != NULL; action++)
+    {
+        const long command = keybind_lookup_action (*action);
+        g_auto (GStrv) keys = mc_config_get_string_list (config, section, *action, NULL);
+        char **key;
+
+        for (key = keys; command != CK_IgnoreKey && key != NULL && *key != NULL; key++)
+            keybind_cmd_bind (keymap, g_strstrip (*key), command);
     }
-    return (const global_keymap_t *) arrays[n]->data;
+    return keymap;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -69,11 +120,31 @@ keymap_make (int n, const binding_t *b)
 void
 keymap_load (void)
 {
-    dialog_map = keymap_make (0, dialog_keys);
-    menu_map = keymap_make (1, menu_keys);
-    input_map = keymap_make (2, input_keys);
-    listbox_map = keymap_make (3, listbox_keys);
-    radio_map = keymap_make (4, radio_keys);
+    mc_config_t *config = mc_config_init (NULL, TRUE);
+    g_autofree char *system_file =
+        g_build_filename (mc_global.sysconfig_dir, GLOBAL_KEYMAP_FILE, (char *) NULL);
+    g_autofree char *user_file = mc_config_get_full_path (GLOBAL_KEYMAP_FILE);
+    guint i;
+
+    keymap_register_commands ();
+
+    for (i = 0; i < G_N_ELEMENTS (sections); i++)
+    {
+        const binding_t *b;
+
+        for (b = sections[i].keys; b->action != NULL; b++)
+            mc_config_set_string_raw (config, sections[i].section, b->action, b->keys);
+    }
+    // A key of a file replaces the default, an empty one removes it.
+    (void) mc_config_read_file (config, system_file, TRUE, TRUE);
+    (void) mc_config_read_file (config, user_file, TRUE, TRUE);
+
+    for (i = 0; i < G_N_ELEMENTS (sections); i++)
+    {
+        arrays[i] = keymap_make (config, sections[i].section);
+        *sections[i].map = (const global_keymap_t *) arrays[i]->data;
+    }
+    mc_config_deinit (config);
 }
 
 /* --------------------------------------------------------------------------------------------- */

@@ -19,6 +19,7 @@
 #include "chat.h"
 #include "emoji-picker.h"
 #include "feed.h"
+#include "keymap.h"
 #include "mm-session.h"
 
 #define LIST_COLS  24
@@ -316,7 +317,7 @@ chat_send (void)
         feed_changed (chat.feed);
         if (chat.thread_id != NULL)
             feed_changed (chat.thread_feed);
-        (void) send_message (chat_active_feed (), NULL, MSG_KEY, KEY_END, NULL);
+        (void) send_message (chat_active_feed (), NULL, MSG_ACTION, CK_Bottom, NULL);
         widget_draw (WIDGET (chat.dlg));
     }
 }
@@ -1113,6 +1114,165 @@ chat_tree_colors (const Widget *w)
 /* --------------------------------------------------------------------------------------------- */
 
 static cb_ret_t
+chat_tree_turn (gboolean expand)
+{
+    mctree_node_t *node = chat_tree_current ();
+
+    if (node == NULL)
+        return MSG_NOT_HANDLED;
+    if (!expand && (!node->expanded || !mctree_node_expandable (node))
+        && node->parent != chat.tree->root)
+        node = node->parent;
+    if (mctree_node_expandable (node))
+    {
+        if (expand)
+            mctree_node_expand (chat.tree, node);
+        else
+            node->expanded = FALSE;
+        chat_tree_refresh (node);
+    }
+    return MSG_HANDLED;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+chat_enter (void)
+{
+    if (chat.showing_md)
+        chat_toggle_md ();
+    else if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
+        chat_send ();
+    else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED))
+        return MSG_NOT_HANDLED;
+    else
+        widget_select (WIDGET (chat.area));
+    return MSG_HANDLED;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_cancel (void)
+{
+    if (chat.showing_md)
+        chat_toggle_md ();
+    else if (chat.edit_id != NULL)
+    {
+        if (!chat_saving_edit ())
+            chat_finish_edit ();
+    }
+    else if (chat.thread_id != NULL)
+        chat_set_thread (NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_reply (WFeed *feed)
+{
+    const post_t *post = feed_selected_post (feed);
+
+    if (post == NULL)
+    {
+        widget_select (WIDGET (feed));
+        feed_select_last_visible (feed);
+    }
+    else if (chat.thread_active)
+        widget_select (WIDGET (chat.area));
+    else
+        chat_open_thread (post);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+chat_execute (long command)
+{
+    WFeed *feed = chat_active_feed ();
+    const gboolean composing = widget_get_state (WIDGET (chat.area), WST_FOCUSED);
+
+    switch (command)
+    {
+    case CK_Help:
+        message (0, _("Help"), "%s",
+                 _("Enter sends the message. Alt-Enter adds a line.\n"
+                   "F4 edits the selected or last message. Up edits the last when input is empty.\n"
+                   "F3 opens a thread. F5 replies to the selected message.\n"
+                   "F6 opens Emoji. F9 previews Markdown.\n"
+                   "Tab switches panes. Esc closes the current view. F10 quits."));
+        return MSG_HANDLED;
+
+    case CK_Edit:
+        if (!chat.showing_md && chat_begin_edit (feed_selected_post (feed), FALSE))
+            widget_select (WIDGET (chat.area));
+        return MSG_HANDLED;
+
+    case CK_Quit:
+        chat.dlg->ret_value = B_CANCEL;
+        dlg_close (chat.dlg);
+        return MSG_HANDLED;
+
+    case CK_ChatEmoji:
+        chat_pick_emoji ();
+        return MSG_HANDLED;
+
+    case CK_ChatPreview:
+        chat_toggle_md ();
+        return MSG_HANDLED;
+
+    case CK_Enter:
+        return chat_enter ();
+
+    case CK_Cancel:
+        chat_cancel ();
+        return MSG_HANDLED;
+
+    case CK_Tab:
+        if (chat.thread_id == NULL)
+            return MSG_NOT_HANDLED;
+        chat_save_draft ();
+        chat_focus_composer (!chat.thread_active);
+        return MSG_HANDLED;
+
+    case CK_ChatReply:
+        if (!widget_get_state (WIDGET (feed), WST_VISIBLE))
+            return MSG_NOT_HANDLED;
+        chat_reply (feed);
+        return MSG_HANDLED;
+
+    case CK_ChatThread:
+        if (!widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
+            return MSG_NOT_HANDLED;
+        if (feed_selected_post (chat.feed) == NULL)
+            feed_select_last_visible (chat.feed);
+        chat_open_thread (feed_selected_post (chat.feed));
+        return MSG_HANDLED;
+
+    case CK_ChatNewLine:
+        return composing ? send_message (chat.area, NULL, MSG_KEY, '\n', NULL) : MSG_NOT_HANDLED;
+
+    case CK_Up:
+        return composing && chat_begin_edit (NULL, TRUE) ? MSG_HANDLED : MSG_NOT_HANDLED;
+
+    case CK_PageUp:
+    case CK_PageDown:
+        return composing && widget_get_state (WIDGET (feed), WST_VISIBLE)
+            ? send_message (feed, NULL, MSG_ACTION, command, NULL) : MSG_NOT_HANDLED;
+
+    case CK_Left:
+    case CK_Right:
+        return widget_get_state (WIDGET (chat.list), WST_FOCUSED)
+            ? chat_tree_turn (command == CK_Right) : MSG_NOT_HANDLED;
+
+    default:
+        return MSG_NOT_HANDLED;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
 chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
 {
     switch (msg)
@@ -1166,7 +1326,11 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
 
     case MSG_ACTION:
         if (sender == WIDGET (chat.keybar))
-            return send_message (w, sender, MSG_KEY, parm, NULL);
+        {
+            if (chat.session != NULL)
+                mm_session_resume (chat.session);
+            return chat_execute (parm);
+        }
         return dlg_default_callback (w, sender, msg, parm, data);
 
     case MSG_PASTE:
@@ -1175,120 +1339,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_KEY:
         if (chat.session != NULL)
             mm_session_resume (chat.session);
-        if (parm == KEY_F (1))
-        {
-            message (0, _("Help"), "%s",
-                     _("Enter sends the message. Alt-Enter adds a line.\n"
-                       "F4 edits the selected or last message. Up edits the last when input is empty.\n"
-                       "F3 opens a thread. F5 replies to the selected message.\n"
-                       "F6 opens Emoji. F9 previews Markdown.\n"
-                       "Tab switches panes. Esc closes the current view. F10 quits."));
-            return MSG_HANDLED;
-        }
-        if (parm == KEY_F (4))
-        {
-            if (!chat.showing_md && chat_begin_edit (feed_selected_post (chat_active_feed ()), FALSE))
-                widget_select (WIDGET (chat.area));
-            return MSG_HANDLED;
-        }
-        if (parm == KEY_F (10))
-        {
-            DIALOG (w)->ret_value = B_CANCEL;
-            dlg_close (DIALOG (w));
-            return MSG_HANDLED;
-        }
-        if (parm == KEY_F (6))
-        {
-            chat_pick_emoji ();
-            return MSG_HANDLED;
-        }
-        if (parm == KEY_F (9) || (chat.showing_md && (parm == ESC_CHAR || parm == KEY_ENTER
-                                                    || parm == '\n')))
-        {
-            chat_toggle_md ();
-            return MSG_HANDLED;
-        }
-        if (parm == ESC_CHAR)
-        {
-            if (chat.edit_id != NULL)
-            {
-                if (!chat_saving_edit ())
-                    chat_finish_edit ();
-            }
-            else if (chat.thread_id != NULL)
-                chat_set_thread (NULL);
-            return MSG_HANDLED;
-        }
-        if (((parm & ~(KEY_M_SHIFT | KEY_M_CTRL)) == '\t' || parm == KEY_BTAB) && chat.thread_id != NULL)
-        {
-            chat_save_draft ();
-            chat_focus_composer (!chat.thread_active);
-            return MSG_HANDLED;
-        }
-        if (parm == KEY_F (5) && widget_get_state (WIDGET (chat_active_feed ()), WST_VISIBLE))
-        {
-            WFeed *feed = chat_active_feed ();
-            const post_t *post = feed_selected_post (feed);
-
-            if (post == NULL)
-            {
-                widget_select (WIDGET (feed));
-                feed_select_last_visible (feed);
-            }
-            else if (chat.thread_active)
-                widget_select (WIDGET (chat.area));
-            else
-                chat_open_thread (post);
-            return MSG_HANDLED;
-        }
-        if (parm == KEY_F (3) && widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
-        {
-            if (feed_selected_post (chat.feed) == NULL)
-                feed_select_last_visible (chat.feed);
-            chat_open_thread (feed_selected_post (chat.feed));
-            return MSG_HANDLED;
-        }
-        if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
-        {
-            if (parm == KEY_UP && chat_begin_edit (NULL, TRUE))
-                return MSG_HANDLED;
-            if (parm == '\n' || parm == KEY_ENTER)
-            {
-                chat_send ();
-                return MSG_HANDLED;
-            }
-            if (parm == ALT ('\n') || parm == (KEY_M_SHIFT | '\n'))
-                return send_message (chat.area, NULL, MSG_KEY, '\n', NULL);
-            if ((parm == KEY_PPAGE || parm == KEY_NPAGE)
-                && widget_get_state (WIDGET (chat_active_feed ()), WST_VISIBLE))
-                return send_message (chat_active_feed (), NULL, MSG_KEY, parm, NULL);
-        }
-        else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED))
-        {
-            mctree_node_t *node = chat_tree_current ();
-
-            if (node != NULL && (parm == KEY_LEFT || parm == KEY_RIGHT))
-            {
-                if (parm == KEY_LEFT && (!node->expanded || !mctree_node_expandable (node))
-                    && node->parent != chat.tree->root)
-                    node = node->parent;
-                if (mctree_node_expandable (node))
-                {
-                    if (parm == KEY_RIGHT)
-                        mctree_node_expand (chat.tree, node);
-                    else
-                        node->expanded = FALSE;
-                    chat_tree_refresh (node);
-                }
-                return MSG_HANDLED;
-            }
-        }
-        else if (parm == '\n' || parm == KEY_ENTER)
-        {
-            widget_select (WIDGET (chat.area));
-            return MSG_HANDLED;
-        }
-        return MSG_NOT_HANDLED;
+        return chat_execute (keybind_lookup_keymap_command (chat_map, parm));
 
     default:
         return dlg_default_callback (w, sender, msg, parm, data);
@@ -1353,17 +1404,24 @@ chat_keybar_new (WDialog *dialog)
 {
     static const struct
     {
-        int key;
+        long command;
         const char *label;
     } actions[] = {
-        { 1, N_ ("Help") }, { 3, N_ ("Thread") }, { 4, N_ ("Edit") },
-        { 5, N_ ("Reply") }, { 6, N_ ("Emoji") }, { 9, N_ ("MD") }, { 10, N_ ("Quit") },
+        { CK_Help, N_ ("Help") },        { CK_ChatThread, N_ ("Thread") },
+        { CK_Edit, N_ ("Edit") },        { CK_ChatReply, N_ ("Reply") },
+        { CK_ChatEmoji, N_ ("Emoji") },  { CK_ChatPreview, N_ ("MD") },
+        { CK_Quit, N_ ("Quit") },
     };
     WButtonBar *bar = buttonbar_new ();
 
-    for (guint i = 0; i < G_N_ELEMENTS (actions); i++)
-        buttonbar_set_label_command (bar, actions[i].key, _(actions[i].label),
-                                     KEY_F (actions[i].key), WIDGET (dialog));
+    for (int key = 1; key <= BUTTONBAR_LABELS_NUM; key++)
+    {
+        const long command = keybind_lookup_keymap_command (chat_map, KEY_F (key));
+
+        for (guint i = 0; i < G_N_ELEMENTS (actions); i++)
+            if (actions[i].command == command)
+                buttonbar_set_label (bar, key, _(actions[i].label), chat_map, WIDGET (dialog));
+    }
     return bar;
 }
 

@@ -664,6 +664,8 @@ def exercise_custom(executable, skins):
             assert count == 1, key
         (data / "skins" / "custom.ini").write_text(skin, encoding="utf-8")
         (data / "ini").write_text("[turbomost]\nskin=custom\n", encoding="utf-8")
+        (data / "keymap.ini").write_text("[chat]\nEmoji=f7; ctrl-o\nReply=\n[feed]\nTop=ctrl-t\n",
+                                         encoding="utf-8")
         chat = Chat(executable, skins, 100, 24, home)
         try:
             chat.header("# general")
@@ -674,7 +676,21 @@ def exercise_custom(executable, skins):
             chat.click(40, row + 1)
             chat.until(lambda: chat.screen.buffer[row][25].data == "S", "The skin did not set the marker")
             assert chat.screen.buffer[row][25].fg == "green"
-            chat.send("\x1b[15~")
+            assert "7Emoji" in chat.screen.display[-1]
+            assert "Reply" not in chat.screen.display[-1]
+            bottom = chat.text("feed")
+            chat.send("\x14")
+            chat.until(lambda: chat.text("feed") != bottom, "The key of the keymap did not scroll the feed")
+            chat.send("\x1bOF")
+            chat.until(lambda: chat.text("feed") == bottom, "End did not scroll the feed back")
+            for key in ("\x1b[18~", "\x0f"):
+                chat.send(key)
+                chat.until(lambda: any("Emoji · Search" in row for row in chat.screen.display),
+                           "The key of the keymap did not open the emoji grid")
+                chat.send("\x1b")
+                chat.until(lambda: not any("Emoji · Search" in row for row in chat.screen.display),
+                           "Escape did not close the emoji grid")
+            chat.send("\x1b[15~\x1bOR")
             chat.header("Thread")
             chat.send("answer\r")
             chat.expect("feed", "answer")

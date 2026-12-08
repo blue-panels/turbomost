@@ -61,6 +61,7 @@
 
 #include "tty.h"
 #include "tty-internal.h"
+#include "graphics.h"
 #include "color.h"  // tty_set_normal_attrs()
 #include "mouse.h"  // use_mouse_p
 #include "win.h"
@@ -87,9 +88,12 @@ typedef struct
 
 static GSList *painters = NULL;
 static gboolean painting = FALSE;
+static gboolean repaint_needed = FALSE;
 
 static gboolean has_kitty_keyboard = FALSE;
 static gboolean has_win32_input = FALSE;
+static int cell_width = 0;
+static int cell_height = 0;
 
 /* --------------------------------------------------------------------------------------------- */
 /*** file scope functions ************************************************************************/
@@ -111,17 +115,26 @@ tty_run_painters (void)
 {
     GSList *l;
 
-    /* A painter that refreshes would run the painters again. */
+    /* A painter may refresh the screen, erasing pictures already painted in
+       this pass. Finish the pass, then paint again over the new screen. */
     if (painting)
+    {
+        repaint_needed = TRUE;
         return;
+    }
 
     painting = TRUE;
-    for (l = painters; l != NULL; l = g_slist_next (l))
+    do
     {
-        const tty_painter_t *p = l->data;
+        repaint_needed = FALSE;
+        for (l = painters; l != NULL; l = g_slist_next (l))
+        {
+            const tty_painter_t *p = l->data;
 
-        p->fn (p->data);
+            p->fn (p->data);
+        }
     }
+    while (repaint_needed);
     painting = FALSE;
 }
 
@@ -184,7 +197,8 @@ tty_raw_write (const char *data, size_t len)
    CSI ? <attributes> c, which every terminal gives and gives last. The sequences
    are taken out of the buffer as they are found, and what is left is the user's. */
 static void
-tty_parse_terminal_reply (char *buf, size_t *len, gboolean *da1_seen)
+tty_parse_terminal_reply (char *buf, size_t *len, gboolean *da1_seen, gboolean *sixel_answer,
+                          gboolean *kitty_answer)
 {
     size_t i = 0;
 
@@ -193,6 +207,31 @@ tty_parse_terminal_reply (char *buf, size_t *len, gboolean *da1_seen)
         const char *p = buf + i + 2;
         const char *end = buf + *len;
         size_t taken = 0;
+
+        if (buf[i] == ESC_CHAR && buf[i + 1] == '_')
+        {
+            const char *q = p;
+
+            while (q < end && *q != ESC_CHAR)
+                q++;
+            if (q + 1 >= end)
+                break;  // still arriving
+
+            if (q[1] == '\\')
+            {
+                static const char id[] = "Gi=" TTY_GRAPHICS_KITTY_ID;
+                const size_t id_len = sizeof (id) - 1;
+
+                if ((size_t) (q - p) > id_len && strncmp (p, id, id_len) == 0
+                    && (p[id_len] == ';' || p[id_len] == ','))
+                    *kitty_answer = TRUE;
+                q += 2;
+            }
+            taken = (size_t) (q - (buf + i));
+            memmove (buf + i, buf + i + taken, *len - i - taken);
+            *len -= taken;
+            continue;
+        }
 
         if (buf[i] != ESC_CHAR || buf[i + 1] != '[')
         {
@@ -203,7 +242,7 @@ tty_parse_terminal_reply (char *buf, size_t *len, gboolean *da1_seen)
         if (*p == '?')
         {
             int n = 0, first = -1;
-            gboolean have = FALSE;
+            gboolean have = FALSE, sixel = FALSE;
 
             for (p++; p < end; p++)
             {
@@ -236,10 +275,13 @@ tty_parse_terminal_reply (char *buf, size_t *len, gboolean *da1_seen)
                 {
                     if (first < 0 && have)
                         first = n;
+                    if (have && n == 4)
+                        sixel = TRUE;
                     n = 0;
                     have = FALSE;
                     if (*p == 'c')
                     {
+                        *sixel_answer = sixel;
                         *da1_seen = TRUE;
                         taken = (size_t) (p + 1 - (buf + i));
                         break;
@@ -247,6 +289,25 @@ tty_parse_terminal_reply (char *buf, size_t *len, gboolean *da1_seen)
                 }
                 else
                     break;
+            }
+        }
+        else if (p[0] == '6' && p[1] == ';')
+        {
+            int h = 0, w = 0;
+
+            for (p += 2; p < end && *p >= '0' && *p <= '9'; p++)
+                h = h * 10 + (*p - '0');
+            if (p < end && *p == ';')
+                for (p++; p < end && *p >= '0' && *p <= '9'; p++)
+                    w = w * 10 + (*p - '0');
+            if (p < end && *p == 't')
+            {
+                if (h > 0 && w > 0)
+                {
+                    cell_width = w;
+                    cell_height = h;
+                }
+                taken = (size_t) (p + 1 - (buf + i));
             }
         }
 
@@ -271,6 +332,10 @@ tty_probe_terminal (void)
     char buf[512];
     size_t len = 0;
     gboolean da1_seen = FALSE;
+    gboolean sixel_answer = FALSE;
+    gboolean kitty_answer = FALSE;
+    const tty_graphics_t request = tty_graphics_request (getenv ("TURBOMOST_GRAPHICS"), NULL, term);
+    const gboolean ask_graphics = tty_graphics_ask_kitty (request, term);
     gboolean multiplexer =
         term != NULL && (strncmp (term, "screen", 6) == 0 || strncmp (term, "tmux", 4) == 0);
     gboolean ask_kitty = !multiplexer && (kitty_env == NULL || kitty_env[0] != '0');
@@ -280,7 +345,12 @@ tty_probe_terminal (void)
     has_kitty_keyboard = FALSE;
     has_win32_input = FALSE;
 
-    if ((!ask_kitty && !ask_win32) || !isatty (STDIN_FILENO) || !isatty (STDOUT_FILENO))
+    tty_graphics_set_backend (TTY_GRAPHICS_NONE);
+    cell_width = 0;
+    cell_height = 0;
+
+    if ((!ask_kitty && !ask_win32 && request == TTY_GRAPHICS_NONE) || !isatty (STDIN_FILENO)
+        || !isatty (STDOUT_FILENO))
         return;
 
     {
@@ -289,12 +359,18 @@ tty_probe_terminal (void)
            DECRQM question about mode 9001 (Win32 input mode, Windows Terminal) go first. */
         static const char kitty_query[] = ESC_STR "[?u";
         static const char win32_query[] = ESC_STR "[?9001$p";
+        static const char graphics_query[] = TTY_GRAPHICS_KITTY_QUERY;
+        static const char cell_query[] = ESC_STR "[16t";
         static const char query[] = ESC_STR "[c";
 
         if (ask_kitty)
             tty_raw_write (kitty_query, sizeof (kitty_query) - 1);
         if (ask_win32)
             tty_raw_write (win32_query, sizeof (win32_query) - 1);
+        if (ask_graphics)
+            tty_raw_write (graphics_query, sizeof (graphics_query) - 1);
+        if (request != TTY_GRAPHICS_NONE)
+            tty_raw_write (cell_query, sizeof (cell_query) - 1);
         tty_raw_write (query, sizeof (query) - 1);
 
         /* A terminal that answers nothing costs the whole wait once, at startup. */
@@ -315,21 +391,15 @@ tty_probe_terminal (void)
             if (n <= 0)
                 break;
             len += (size_t) n;
-            tty_parse_terminal_reply (buf, &len, &da1_seen);
+            tty_parse_terminal_reply (buf, &len, &da1_seen, &sixel_answer, &kitty_answer);
         }
 
         /* Whatever else came in was typed: it goes back to the keyboard. */
         if (len > 0)
             tty_unget_input ((const unsigned char *) buf, len);
     }
-}
 
-/* --------------------------------------------------------------------------------------------- */
-
-gboolean
-tty_has_sixel (void)
-{
-    return FALSE;
+    tty_graphics_set_backend (tty_graphics_pick (request, sixel_answer, kitty_answer));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -353,8 +423,18 @@ tty_has_win32_input (void)
 void
 tty_cell_size (int *width, int *height)
 {
-    *width = 0;
-    *height = 0;
+    struct winsize ws;
+
+    // The font may have changed since the start.
+    memset (&ws, 0, sizeof (ws));
+    if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0
+        && ws.ws_xpixel > 0 && ws.ws_ypixel > 0)
+    {
+        cell_width = ws.ws_xpixel / ws.ws_col;
+        cell_height = ws.ws_ypixel / ws.ws_row;
+    }
+    *width = cell_width;
+    *height = cell_height;
 }
 
 /* --------------------------------------------------------------------------------------------- */

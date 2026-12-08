@@ -18,6 +18,9 @@ if python.found()
   test('chat-pty-files', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
   )
+  test('chat-pty-picture', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--picture'],
+  )
   test('chat-pty-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login'],
   )

@@ -22,6 +22,7 @@ clipboard_kind_t attachment_paste (char **text, GPtrArray *files, GError **error
    hold what its name says. */
 gboolean attachment_viewable_name (const char *name);
 gboolean attachment_viewable_file (const char *path);
+gboolean attachment_is_picture (const char *path);
 /* Where a file to be looked at is kept; NULL for a bad ID */
 char *attachment_cache_path (const post_file_t *file);
 /* A new name in the directory for downloads */

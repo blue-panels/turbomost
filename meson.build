@@ -183,6 +183,9 @@ conf.set('ENABLE_NLS', have_nls ? 1 : false)
 # ---------------------------------------------------------------------------------------------
 # config.h
 
+zlib = dependency('zlib', required: false)
+conf.set('HAVE_ZLIB', zlib.found() ? 1 : false)
+
 conf.set_quoted('PACKAGE', package)
 conf.set_quoted('PACKAGE_NAME', package)
 conf.set_quoted('PACKAGE_VERSION', meson.project_version())

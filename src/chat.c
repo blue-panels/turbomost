@@ -27,6 +27,7 @@
 #include "fuzzy.h"
 #include "keymap.h"
 #include "mm-session.h"
+#include "picture-window.h"
 #include "search-window.h"
 #include "skin-color.h"
 #include "skin-picker.h"
@@ -75,6 +76,7 @@ static struct
     gboolean showing_md;
     gboolean showing_log;
     GPtrArray *found;  // mm_found_t of the demo
+    char *show_path;   // a picture to be shown when the dialog is idle
     char *goto_id;     // a post to select when its thread is loaded
     gboolean notifications;
     char *edit_id;
@@ -354,7 +356,7 @@ chat_send (void)
             post->root_id = chat.thread_active ? g_strdup (chat.thread_id) : NULL;
             post->files = files != NULL ? g_ptr_array_ref (files) : NULL;
             for (guint i = 0; files != NULL && i < files->len; i++)
-                ((post_file_t *) g_ptr_array_index (files, i))->id = g_strdup_printf ("demo%u", i);
+                ((post_file_t *) g_ptr_array_index (files, i))->id = g_strdelimit (g_uuid_string_random (), "-", '0');
             g_ptr_array_add (chat.channel->posts, post);
         }
         if (files != NULL)
@@ -750,8 +752,13 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         const char *path = mm_session_downloaded (chat.session);
 
         // What was saved elsewhere is not to be opened.
-        if (g_str_has_prefix (path, cache) && attachment_viewable_file (path))
-            browser_open (path);
+        if (g_str_has_prefix (path, cache))
+        {
+            // Not from here: a window would run inside the answer of the network.
+            g_free (chat.show_path);
+            chat.show_path = g_strdup (path);
+            widget_idle (WIDGET (chat.dlg), TRUE);
+        }
     }
     // Not the chat alone: a window may be open over it.
     do_refresh ();
@@ -1926,6 +1933,18 @@ chat_find_file (const char *id)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Show a file that is here. */
+static void
+chat_view_file (const char *path)
+{
+    if (!attachment_viewable_file (path))
+        message (D_ERROR, _ ("Open file"), "%s", _ ("The file is not what its name says."));
+    else if (!attachment_is_picture (path) || !picture_window_run (path))
+        browser_open (path);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* Show a file that nothing can run. Offer to save any other. */
 static void
 chat_open_file (const char *file_id)
@@ -1936,20 +1955,20 @@ chat_open_file (const char *file_id)
 
     if (file == NULL)
         return;
-    if (chat.session == NULL)
-    {
-        message (0, _ ("Open file"), "%s", _ ("There are no files in the demo."));
-        return;
-    }
     if (attachment_viewable_name (file->name))
     {
         path = attachment_cache_path (file);
+        if (path != NULL && file->data != NULL)
+        {
+            // The demo has the file itself.
+            gsize len;
+            const char *bytes = g_bytes_get_data (file->data, &len);
+
+            (void) g_file_set_contents (path, bytes, (gssize) len, NULL);
+        }
         if (path != NULL && g_file_test (path, G_FILE_TEST_EXISTS))
         {
-            if (attachment_viewable_file (path))
-                browser_open (path);
-            else
-                message (D_ERROR, _ ("Open file"), "%s", _ ("The file is not what its name says."));
+            chat_view_file (path);
             return;
         }
     }
@@ -1962,7 +1981,7 @@ chat_open_file (const char *file_id)
         if (query_dialog (_ ("Save file"), question, 0, 2, _ ("&Save"), _ ("&Cancel")) != 0)
             return;
     }
-    if (path != NULL)
+    if (path != NULL && chat.session != NULL)
         (void) mm_session_download (chat.session, id, path);
 }
 
@@ -2155,6 +2174,16 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_CHANGED_FOCUS:
         widget_draw (w);
         return MSG_HANDLED;
+
+    case MSG_IDLE:
+    {
+        g_autofree char *path = g_steal_pointer (&chat.show_path);
+
+        widget_idle (w, FALSE);
+        if (path != NULL)
+            chat_view_file (path);
+        return MSG_HANDLED;
+    }
 
     case MSG_RESIZE:
         (void) dlg_default_callback (w, sender, msg, parm, data);
@@ -2446,6 +2475,7 @@ chat_run (void)
     g_free (chat.edit_draft);
     g_free (chat.saving_id);
     g_free (chat.goto_id);
+    g_free (chat.show_path);
     g_ptr_array_unref (chat.found);
     g_hash_table_unref (chat.edits);
     g_hash_table_unref (chat.attached);

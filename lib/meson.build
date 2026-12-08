@@ -48,9 +48,13 @@ libmc_sources = files(
 
   'tty/color-internal.c',
   'tty/color.c',
+  'tty/graphics.c',
   'tty/key.c',
   'tty/keyxdef.c',
+  'tty/kitty_graphics.c',
   'tty/mouse.c',
+  'tty/picture.c',
+  'tty/sixel.c',
   'tty/tty-internal.c',
   'tty/tty.c',
   'tty/win.c',
@@ -76,6 +80,7 @@ libmc_sources = files(
   'widget/listbox.c',
   'widget/menu.c',
   'widget/mouse.c',
+  'widget/picture.c',
   'widget/quick.c',
   'widget/quicksearch.c',
   'widget/radio.c',
@@ -99,7 +104,7 @@ if get_option('debug')
   libmc_sources += files('logging.c')
 endif
 
-libmc_deps = [glib_dep, screen_deps, gpm, x11_dep]
+libmc_deps = [glib_dep, screen_deps, gpm, x11_dep, zlib]
 
 libmc = static_library('mc',
   libmc_sources, version_h,

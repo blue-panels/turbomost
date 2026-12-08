@@ -202,6 +202,18 @@ attachment_viewable_file (const char *path)
 
 /* --------------------------------------------------------------------------------------------- */
 
+gboolean
+attachment_is_picture (const char *path)
+{
+    g_autofree char *name = g_path_get_basename (path);
+    g_autofree char *type = g_content_type_guess (name, NULL, 0, NULL);
+    g_autofree char *mime = g_content_type_get_mime_type (type);
+
+    return mime != NULL && g_str_has_prefix (mime, "image/");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The name comes from another user: it must not lead out of the directory. */
 static char *
 attachment_safe_name (const char *name)

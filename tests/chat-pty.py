@@ -8,12 +8,14 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import termios
 import time
+import zlib
 
 import pyte
 
@@ -35,12 +37,16 @@ class Screen(pyte.Screen):
 
 
 class Chat:
+    # Whether the terminal draws pictures, as kitty does
+    graphics = False
+
     def __init__(self, executable, skins, cols, rows, home, *options):
         self.master, self.slave = pty.openpty()
         self.screen = Screen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.output = bytearray()
-        self.reply_to_probe = cols == 120
+        self.reply_to_probe = cols == 120 or self.graphics
+        self.pending = b""
         self.size(cols, rows)
         self.original_mode = termios.tcgetattr(self.slave)
 
@@ -66,6 +72,7 @@ class Chat:
                 **({"TURBOMOST_SKIN": "default"} if cols == 80 else {}),
                 "TURBOMOST_KITTY_KEYBOARD": "1" if self.reply_to_probe else "0",
                 "TURBOMOST_WIN32_INPUT": "0",
+                "TURBOMOST_GRAPHICS": "auto" if self.graphics else "none",
                 "ASAN_OPTIONS": os.environ.get("ASAN_OPTIONS", "detect_leaks=1"),
                 "UBSAN_OPTIONS": os.environ.get("UBSAN_OPTIONS", "halt_on_error=1"),
             },
@@ -73,7 +80,7 @@ class Chat:
 
     def size(self, cols, rows):
         self.screen.resize(rows, cols)
-        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, cols * 10, rows * 20))
 
     def send(self, keys):
         os.write(self.master, keys.encode())
@@ -86,9 +93,15 @@ class Chat:
             data = os.read(self.master, 65536)
             self.output.extend(data)
             if self.reply_to_probe and b"\x1b[c" in self.output:
+                if self.graphics:
+                    self.send("\x1b_Gi=31;OK\x1b\\")
                 self.send("\x1b[?0u\x1b[?1;2c")
                 self.reply_to_probe = False
-            self.stream.feed(data)
+            # pyte takes the commands of kitty graphics for text.
+            data = re.sub(rb"\x1b_.*?\x1b\\", b"", self.pending + data, flags=re.DOTALL)
+            start = data.find(b"\x1b_")
+            self.pending = data[start:] if start >= 0 else b""
+            self.stream.feed(data[:start] if start >= 0 else data)
 
     def until(self, condition, description):
         deadline = time.monotonic() + 3
@@ -954,6 +967,84 @@ def exercise_menu(executable, skins):
             chat.close()
 
 
+def png(width, height):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    rows = b"".join(b"\0" + bytes((x * 255 // width, y * 255 // height, 128)[c]
+                                  for x in range(width) for c in range(3)) for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class PictureChat(Chat):
+    graphics = True
+
+
+def exercise_picture(executable, skins):
+    if shutil.which("chafa") is None:
+        print("chafa is not installed")
+        return 77
+    with tempfile.TemporaryDirectory() as home:
+        tools = Path(home) / "bin"
+        tools.mkdir()
+        (Path(home) / "picture.png").write_bytes(png(300, 200))
+        opened = Path(home) / "opened"
+        for name, script in (("xclip", 'if [ "$5" = TARGETS ]; then echo image/png; else cat "$HOME/picture.png"; fi'),
+                             ("xdg-open", 'echo "$@" >> "$HOME/opened"')):
+            (tools / name).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+            (tools / name).chmod(0o700)
+        chat = PictureChat(executable, skins, 100, 30, home)
+        try:
+            chat.header("# general")
+            chat.send("\x16")
+            chat.until(lambda: any("Esc: remove" in row for row in chat.screen.display), "No picture pasted")
+            chat.send("\r")
+            chat.expect("feed", ".png (")
+            footer = lambda: any("Enter: in a program" in row for row in chat.screen.display)
+
+            def show():
+                del chat.output[:]
+                row = next(y for y, line in enumerate(chat.screen.display) if ".png (" in line)
+                chat.click(40, row + 1)
+                chat.until(footer, "The picture did not open in a window")
+                # It is 30 cells wide and 10 high, and the window is in the middle of the screen.
+                chat.until(lambda: b"a=p" in chat.output or b"a=T" in chat.output,
+                           "The picture was not drawn")
+
+            show()
+            top = next(y for y, row in enumerate(chat.screen.display) if "\u2554" in row)
+            bottom = next(y for y, row in enumerate(chat.screen.display) if "Enter: in a program" in row)
+            assert bottom - top == 11, (top, bottom)
+            assert re.search(rb"\x1b\[%d;\d+H\x1b_G[^;]*a=p" % (top + 2), chat.output), "It is not in its window"
+            del chat.output[:]
+            chat.send("x")
+            chat.until(lambda: not footer(), "A key did not close the picture")
+            chat.until(lambda: b"a=d" in chat.output, "The picture stayed on the screen")
+            chat.expect("input", "Message")
+
+            # The window is made again for a screen of another size.
+            show()
+            del chat.output[:]
+            chat.size(60, 14)
+            chat.until(lambda: footer() and b"a=p" in chat.output, "The picture is lost after resizing")
+            chat.click(2, 2)
+            chat.until(lambda: not footer(), "A click did not close the picture")
+            chat.size(100, 30)
+            chat.until(lambda: "10Quit" in chat.screen.display[-1], "The screen did not come back")
+
+            assert not opened.exists()
+            show()
+            chat.send("\r")
+            chat.until(lambda: opened.exists() and opened.read_text().strip().endswith(".png"),
+                       "Enter did not open the picture in a program")
+            chat.finish()
+        finally:
+            chat.close()
+    return 0
+
+
 def exercise_files(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         # The clipboard is a directory with a file for each target.
@@ -965,6 +1056,10 @@ def exercise_files(executable, skins):
                          'if [ "$5" = TARGETS ]; then ls "$HOME/clip" | tr + /\n'
                          'else exec cat "$HOME/clip/$(echo "$5" | tr / +)"; fi\n', encoding="utf-8")
         xclip.chmod(0o700)
+        opened = Path(home) / "opened"
+        launcher = xclip.with_name("xdg-open")
+        launcher.write_text('#!/bin/sh\necho "$@" >> "$HOME/opened"\n', encoding="utf-8")
+        launcher.chmod(0o700)
         chat = Chat(executable, skins, 80, 24, home)
         screen = lambda: "\n".join(chat.screen.display)
 
@@ -1035,9 +1130,8 @@ def exercise_files(executable, skins):
             row = next(y for y, line in enumerate(chat.screen.display) if "a document.pdf" in line)
             assert chat.screen.buffer[row][chat.cell_column(row, "document")].underscore
             chat.click(chat.cell_column(row, "document") + 1, row + 1)
-            shown("There are no files in the demo")
-            chat.send("\r")
-            shown("There are no files in the demo", False)
+            chat.until(lambda: opened.exists() and "a document.pdf" in opened.read_text(),
+                       "The document did not open")
             chat.finish()
         finally:
             chat.close()
@@ -1112,6 +1206,8 @@ if __name__ == "__main__":
         exercise_private_token(program, sys.argv[2])
     elif sys.argv[3] == "--custom":
         exercise_custom(program, sys.argv[2])
+    elif sys.argv[3] == "--picture":
+        sys.exit(exercise_picture(program, sys.argv[2]))
     elif sys.argv[3] == "--files":
         exercise_files(program, sys.argv[2])
     elif sys.argv[3] == "--menu":

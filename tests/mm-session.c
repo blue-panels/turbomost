@@ -273,6 +273,58 @@ test_history_order (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+static void
+ws_reconnect (void)
+{
+    ws_notify (WS_RETRYING, NULL, ws_data);
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+}
+
+static void
+test_reconnect (const char *dir, const char *token, const char *page)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+
+    // Neither the response to our own post nor a thread tells what else was missed.
+    ws_notify (WS_RETRYING, NULL, ws_data);
+    g_assert_true (mm_session_send (session, general, "mine", NULL));
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"mine\",\"user_id\":\"me\",\"create_at\":1700000010000,\"message\":\"mine\"}");
+    mm_session_thread (session, general, "p1");
+    respond ("GET", "/posts/p1/thread", 200,
+             "{\"order\":[\"reply\"],\"posts\":{\"reply\":{\"id\":\"reply\",\"root_id\":\"p1\","
+             "\"user_id\":\"bob\",\"create_at\":1700000009000,\"message\":\"reply\"}}}");
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+
+    // A live event does not close the gap if the request for it fails.
+    ws_posted ("live", "me", G_GINT64_CONSTANT (1700000020000));
+    respond ("GET", "/channels/general/posts?since=1700000000999", 500, "{}");
+    ws_reconnect ();
+    respond ("GET", "/channels/general/posts?since=1700000000999", 200,
+             "{\"order\":[\"missed\"],\"posts\":{\"missed\":{\"id\":\"missed\",\"user_id\":\"bob\","
+             "\"create_at\":1700000021000,\"message\":\"missed\"}}}");
+
+    // With the gap closed, live events move the mark again.
+    ws_posted ("live2", "me", G_GINT64_CONSTANT (1700000030000));
+    ws_reconnect ();
+    respond ("GET", "/channels/general/posts?since=1700000030000", 200, "{\"order\":[]}");
+    mm_session_free (session);
+
+    // The connection drops and returns while the first page is on its way.
+    session = session_begin (dir, token);
+    general = session_finish (session);
+    mm_session_select (session, general);
+    ws_reconnect ();
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    respond ("GET", "/channels/general/posts?since=1700000000999", 200, "{\"order\":[]}");
+    mm_session_free (session);
+}
+
 int
 main (void)
 {
@@ -468,6 +520,7 @@ main (void)
     test_rate_limit (dir, token);
     test_view (dir, token, page);
     test_history_order (dir, token, page);
+    test_reconnect (dir, token, page);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

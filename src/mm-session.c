@@ -36,6 +36,7 @@ typedef struct
     char *edit_base;
     char *team;
     channel_t *channel;
+    guint epoch;
     post_t *pending;
     // Posts that arrived while a view request was in flight.
     gint64 unread;
@@ -51,7 +52,7 @@ struct mm_session_t
     ws_worker_t *ws;
     const char *ws_status;
     gboolean ws_online;
-    gboolean ws_seen;
+    guint ws_epoch; // Counts WebSocket connections.
     GQueue queue;
     mm_job_t *active;
     guint64 serial;
@@ -138,6 +139,7 @@ mm_queue (mm_session_t *session, mm_operation_t operation, char *path, char *bod
     job->operation = operation;
     job->path = path;
     job->body = body;
+    job->epoch = session->ws_epoch;
     if (first)
         g_queue_push_head (&session->queue, job);
     else
@@ -393,6 +395,20 @@ mm_view (mm_session_t *session, channel_t *channel)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+mm_sync_channel (mm_session_t *session, channel_t *channel)
+{
+    g_autofree char *id = mm_url_part (channel->id);
+    mm_job_t *job = mm_queue (session, MM_SYNC,
+                              g_strdup_printf ("/channels/%s/posts?since=%" G_GINT64_FORMAT,
+                                               id, MAX (G_GINT64_CONSTANT (1), channel->since_ms)),
+                              NULL, FALSE);
+
+    job->channel = channel;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
 {
     g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
@@ -408,7 +424,8 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         gboolean duplicate = FALSE;
         const char *author = g_hash_table_lookup (session->users, post->user_id);
 
-        channel->since_ms = MAX (channel->since_ms, post->update_ms);
+        if (job->operation == MM_POSTS)
+            channel->since_ms = MAX (channel->since_ms, post->update_ms);
 
         for (i = 0; i < channel->posts->len; i++)
         {
@@ -443,6 +460,13 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
 
     channel->loading = FALSE;
     channel->loaded = TRUE;
+    if (job->operation == MM_POSTS)
+    {
+        channel->sync_epoch = job->epoch;
+        // The page may predate the current connection.
+        if (session->ws_online && job->epoch != session->ws_epoch)
+            mm_sync_channel (session, channel);
+    }
     channel->older = count >= 60 && g_strcmp0 (oldest, channel->oldest_id) != 0;
     if (oldest != NULL)
     {
@@ -510,7 +534,6 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
                                      ? post->pending_id : NULL);
     const char *author = g_hash_table_lookup (session->users, post->user_id);
 
-    channel->since_ms = MAX (channel->since_ms, post->update_ms);
     if (existing != NULL)
     {
         const gboolean pending = existing->id == NULL;
@@ -575,16 +598,9 @@ mm_ws_sync (mm_session_t *session)
     for (i = 0; i < session->channels->len; i++)
     {
         channel_t *channel = g_ptr_array_index (session->channels, i);
-        g_autofree char *id = NULL;
-        mm_job_t *job;
 
-        if (!channel->loaded)
-            continue;
-        id = mm_url_part (channel->id);
-        job = mm_queue (session, MM_SYNC,
-                        g_strdup_printf ("/channels/%s/posts?since=%" G_GINT64_FORMAT,
-                                         id, MAX (G_GINT64_CONSTANT (1), channel->since_ms)), NULL, FALSE);
-        job->channel = channel;
+        if (channel->loaded)
+            mm_sync_channel (session, channel);
     }
     mm_start_next (session);
 }
@@ -647,10 +663,12 @@ mm_ws_message (mm_session_t *session, const char *payload)
             mm_status (session, "WebSocket authentication failed. Restart with turbomost --login.");
             return;
         }
-        if (!session->ws_online && session->ws_seen)
+        if (!session->ws_online)
+        {
+            session->ws_epoch++;
             mm_ws_sync (session);
+        }
         session->ws_online = TRUE;
-        session->ws_seen = TRUE;
         session->ws_status = "WebSocket connected";
         return;
     }
@@ -692,6 +710,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
     post->deleted |= strcmp (event, "post_deleted") == 0;
     if (post->edit_ms == 0 && strcmp (event, "post_edited") == 0)
         post->edit_ms = post->update_ms;
+    if (channel->sync_epoch == session->ws_epoch)
+        channel->since_ms = MAX (channel->since_ms, post->update_ms);
     const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
     if (mm_merge_post (session, channel, post, NULL) && incoming && strcmp (event, "posted") == 0)
     {
@@ -851,7 +871,15 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         if (posts == NULL)
             return FALSE;
         while (posts->len != 0)
-            mm_merge_post (session, job->channel, g_ptr_array_steal_index (posts, 0), NULL);
+        {
+            post_t *post = g_ptr_array_steal_index (posts, 0);
+
+            if (job->operation == MM_SYNC)
+                job->channel->since_ms = MAX (job->channel->since_ms, post->update_ms);
+            mm_merge_post (session, job->channel, post, NULL);
+        }
+        if (job->operation == MM_SYNC)
+            job->channel->sync_epoch = job->epoch;
         session->notify (MM_POST, job->channel, session->notify_data);
         return TRUE;
     }
@@ -917,7 +945,6 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
                 job->pending->update_ms = post->update_ms;
                 job->pending->edit_ms = post->edit_ms;
                 job->pending->deleted = post->deleted;
-                job->channel->since_ms = MAX (job->channel->since_ms, post->update_ms);
                 mm_set_post_time (job->channel, job->pending, post->time_ms);
                 job->pending->delivery = POST_DELIVERED;
                 post_free (post);

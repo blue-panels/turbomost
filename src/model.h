@@ -42,7 +42,9 @@ typedef struct
     gint64 total_posts;
     gint64 unread;
     gint64 mentions;
+    // All changes up to since_ms are cached. Live events advance it only if sync_epoch is current.
     gint64 since_ms;
+    guint sync_epoch;
     char *name;
     char *draft;
     GPtrArray *posts;

@@ -25,6 +25,7 @@
 #include "keymap.h"
 #include "mm-session.h"
 #include "search-window.h"
+#include "skin-color.h"
 #include "skin-picker.h"
 
 #define LIST_COLS  24
@@ -67,6 +68,7 @@ static struct
     WButton *emoji_button;
     WButton *md_button;
     dlg_colors_t button_colors;
+    int title_color;
     gboolean showing_md;
     gboolean showing_log;
     GPtrArray *found;  // mm_found_t of the demo
@@ -756,7 +758,7 @@ chat_frame (const Widget *w, const char *title, gboolean active)
     tty_setcolor (active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
     tty_draw_box (r->y - 1, r->x - 1, r->lines + 2, r->cols + 2, TRUE);
     tty_gotoyx (r->y - 1, r->x);
-    tty_setcolor (EDITOR_BOLD_COLOR);
+    tty_setcolor (chat.title_color);
     tty_print_string (str_trunc (title, r->cols));
 }
 
@@ -1010,7 +1012,7 @@ static const int *
 chat_button_colors (const Widget *w)
 {
     chat.button_colors[DLG_COLOR_NORMAL] = w == CONST_WIDGET (chat.md_button) && chat.showing_md
-        ? EDITOR_BOLD_COLOR : EDITOR_FRAME_ACTIVE_COLOR;
+        ? chat.title_color : EDITOR_FRAME_ACTIVE_COLOR;
     return chat.button_colors;
 }
 
@@ -1213,16 +1215,22 @@ chat_load_glyphs (void)
 static void
 chat_load_colors (void)
 {
-    const gboolean own = mc_skin_color_is_set ("editor", "chatcompose");
+    const int current = skin_color ("chatcurrent", -1);
 
+    chat.title_color = skin_color_on_plain ("chattitle", EDITOR_BOLD_COLOR);
     memcpy (chat.tree_colors, dialog_colors, sizeof (chat.tree_colors));
     chat.tree_colors[DLG_COLOR_NORMAL] = EDITOR_NORMAL_COLOR;
     chat.tree_colors[DLG_COLOR_HOT_NORMAL] = CORE_NORMAL_COLOR;
     chat.tree_colors[DLG_COLOR_FRAME] = EDITOR_FRAME_COLOR;
-    textarea_set_colors (chat.area,
-                         own ? mc_skin_color_get ("editor", "chatcompose") : CORE_INPUT_COLOR,
-                         own ? mc_skin_color_get ("editor", "chatcomposequiet")
-                             : CORE_INPUT_UNCHANGED_COLOR);
+    if (current >= 0)
+    {
+        chat.tree_colors[DLG_COLOR_SELECTED_FOCUS] = current;
+        chat.tree_colors[DLG_COLOR_HOT_FOCUS] = current;
+    }
+    chat.tree_colors[DLG_COLOR_SELECTED_NORMAL] =
+        skin_color ("chatcurrentquiet", chat.tree_colors[DLG_COLOR_SELECTED_NORMAL]);
+    textarea_set_colors (chat.area, skin_color ("chatcompose", CORE_INPUT_COLOR),
+                         skin_color ("chatcomposequiet", CORE_INPUT_UNCHANGED_COLOR));
 }
 
 /* --------------------------------------------------------------------------------------------- */

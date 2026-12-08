@@ -18,6 +18,7 @@
 #include "feed.h"
 #include "fuzzy.h"
 #include "keymap.h"
+#include "skin-color.h"
 
 typedef enum
 {
@@ -64,6 +65,10 @@ struct WFeed
     char *root_id;
     char *selected_id;
     int selection_color;
+    int name_color;
+    int time_color;
+    int found_color;
+    int search_color;
     GPtrArray *rows;  // row_t, made for the width
     int top;
     WScrollBar *bar;
@@ -571,7 +576,7 @@ feed_draw_matches (const WFeed *f, const row_t *row, int y, int width)
         || fuzzy_match (f->fuzzy, row->post->text) == FUZZY_NONE)
         return;
 
-    tty_setcolor (EDITOR_MARKED_COLOR);
+    tty_setcolor (f->found_color);
     while (*end != '\0' && fuzzy_next (f->fuzzy, &start, &end))
     {
         g_autofree char *before = g_strndup (row->text, (gsize) (start - row->text));
@@ -598,7 +603,7 @@ feed_draw_search (const WFeed *f)
         : g_strdup_printf ("%s%u/%u", f->search_exact ? "" : "~", f->search_match, f->search_count);
     const int width = str_term_width1 (state);
 
-    tty_setcolor (CORE_INPUT_COLOR);
+    tty_setcolor (f->search_color);
     widget_gotoyx (f, y, 0);
     tty_print_string (str_fit_to_term (text, r->cols, J_LEFT_FIT));
     if (width + str_term_width1 (text) + 2 < r->cols)
@@ -639,7 +644,7 @@ feed_draw (WFeed *f)
         switch (row->kind)
         {
         case ROW_DAY:
-            tty_setcolor (EDITOR_FRAME_COLOR);
+            tty_setcolor (f->time_color);
             tty_draw_hline (r->y + y, r->x + 1, mc_tty_frm[MC_TTY_FRM_HORIZ], r->cols - 3);
             const int day_x = MAX (1, (r->cols - 12) / 2);
 
@@ -647,11 +652,11 @@ feed_draw (WFeed *f)
             tty_print_string (str_term_trim (row->text, r->cols - day_x - 1));
             break;
         case ROW_HEAD:
-            tty_setcolor (EDITOR_BOLD_COLOR);
+            tty_setcolor (f->name_color);
             if (r->cols > 9)
             {
                 tty_print_string (str_term_trim (row->text, r->cols - 9));
-                tty_setcolor (EDITOR_FRAME_COLOR);
+                tty_setcolor (f->time_color);
                 tty_print_string ("  ");
                 tty_print_string (row->time);
             }
@@ -949,14 +954,6 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static int
-feed_skin_color (const char *name, int fallback)
-{
-    return mc_skin_color_is_set ("editor", name) ? mc_skin_color_get ("editor", name) : fallback;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
 void
 feed_apply_skin (WFeed *f)
 {
@@ -965,12 +962,11 @@ feed_apply_skin (WFeed *f)
                                                            EDITOR_NORMAL_COLOR, "bold", FALSE);
     f->markdown_colors[FEED_ITALIC] = tty_color_pair_compose (EDITOR_NORMAL_COLOR,
                                                              EDITOR_NORMAL_COLOR, "italic", FALSE);
-    f->markdown_colors[FEED_CODE] = tty_color_pair_compose (EDITOR_WHITESPACE_COLOR,
-                                                           EDITOR_NORMAL_COLOR, NULL, FALSE);
+    f->markdown_colors[FEED_CODE] = skin_color_on_plain ("chatcode", EDITOR_WHITESPACE_COLOR);
     f->markdown_colors[FEED_LINK] = tty_color_pair_compose (EDITOR_NORMAL_COLOR,
                                                            EDITOR_NORMAL_COLOR, "underline", FALSE);
-    f->markdown_colors[FEED_QUOTE] = EDITOR_FRAME_COLOR;
-    f->markdown_colors[FEED_REPLY] = feed_skin_color ("chatreply", EDITOR_FRAME_ACTIVE_COLOR);
+    f->markdown_colors[FEED_QUOTE] = skin_color ("chatquote", EDITOR_FRAME_COLOR);
+    f->markdown_colors[FEED_REPLY] = skin_color ("chatreply", EDITOR_FRAME_ACTIVE_COLOR);
     for (guint i = 0; i < FEED_STYLE_COUNT; i++)
         if (f->markdown_colors[i] < 0)
             f->markdown_colors[i] = EDITOR_NORMAL_COLOR;
@@ -978,7 +974,11 @@ feed_apply_skin (WFeed *f)
                                                    EDITOR_NORMAL_COLOR, "underline", FALSE);
     if (f->reply_hover_color < 0)
         f->reply_hover_color = f->markdown_colors[FEED_REPLY];
-    f->selection_color = feed_skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
+    f->name_color = skin_color_on_plain ("chatname", EDITOR_BOLD_COLOR);
+    f->time_color = skin_color ("chattime", EDITOR_FRAME_COLOR);
+    f->found_color = skin_color ("chatfound", EDITOR_MARKED_COLOR);
+    f->search_color = skin_color ("chatcompose", CORE_INPUT_COLOR);
+    f->selection_color = skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
     g_free (f->selected_char);
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
     g_free (f->bullet_char);

@@ -42,6 +42,7 @@ test('mm-session', mm_session_test)
 
 loopback_python = import('python').find_installation(required: false)
 if loopback_python.found()
+  test('skins', loopback_python, args: [files('skins.py'), meson.project_source_root() / 'misc/skins'])
   http_loopback_test = executable('http-loopback-test', 'http-loopback.c',
     dependencies: libmc_dep,
     link_with: http_transport,

@@ -425,7 +425,7 @@ def exercise(executable, skins, cols, rows):
             chat.expect("feed", ">>> 1 reply")
             reply_row = next(y for y in range(2, rows - 7) if ">>> 1 reply" in chat.screen.display[y])
             reply_col = chat.screen.display[reply_row].index(">>> 1 reply")
-            assert chat.screen.buffer[reply_row][reply_col].fg == "magenta"
+            assert chat.screen.buffer[reply_row][reply_col].fg in ("magenta", "cyan")
             assert reply_col + len(">>> 1 reply") == cols - 4
             chat.send(f"\x1b[<35;{reply_col + 1};{reply_row + 1}M")
             chat.until(lambda: chat.screen.buffer[reply_row][reply_col].underscore,

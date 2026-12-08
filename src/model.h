@@ -1,0 +1,58 @@
+/* turbomost: chat data shared by the UI and REST client. GPL-3.0-or-later, see COPYING. */
+
+#ifndef TURBOMOST_MODEL_H
+#define TURBOMOST_MODEL_H
+
+#include "lib/global.h"
+
+typedef enum
+{
+    POST_DELIVERED,
+    POST_PENDING,
+    POST_FAILED,
+} post_delivery_t;
+
+typedef struct
+{
+    char *id;
+    char *user_id;
+    char *pending_id;
+    char *root_id;
+    guint reply_count;
+    gint64 update_ms;
+    gint64 edit_ms;
+    gboolean deleted;
+    gint64 time_ms;
+    char *author;
+    char *text;
+    post_delivery_t delivery;
+} post_t;
+
+post_t *post_new (gint64 time_ms, const char *author, const char *text);
+void post_free (gpointer post);
+
+typedef struct
+{
+    char *id;
+    char *handle;
+    char *team_id;
+    char *team;
+    char *peer_id;
+    char type;
+    gint64 total_posts;
+    gint64 unread;
+    gint64 mentions;
+    gint64 since_ms;
+    char *name;
+    char *draft;
+    GPtrArray *posts;
+    gboolean loaded;
+    gboolean loading;
+    gboolean older;
+} channel_t;
+
+channel_t *channel_new (const char *name);
+void channel_free (gpointer channel);
+char *model_label (const char *text);
+
+#endif

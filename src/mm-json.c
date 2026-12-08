@@ -1,0 +1,310 @@
+/* turbomost: JSON payloads from the Mattermost REST API. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "mm-json.h"
+
+/* --------------------------------------------------------------------------------------------- */
+
+JsonParser *
+mm_json_response (const http_response_t *response, GError **error)
+{
+    JsonParser *parser;
+    g_autofree char *data = NULL;
+    gssize len;
+
+    if (response->state != HTTP_STATE_COMPLETE)
+    {
+        g_set_error_literal (error, G_IO_CHANNEL_ERROR, G_IO_CHANNEL_ERROR_FAILED,
+                             "Mattermost request failed");
+        return NULL;
+    }
+
+    if (response->status < 200 || response->status >= 300)
+    {
+        const char *message;
+
+        switch (response->status)
+        {
+        case 401:
+            message = "Mattermost session expired. Replace the token and restart.";
+            break;
+        case 403:
+            message = "Mattermost denied access. Check permissions and restart.";
+            break;
+        case 429:
+            message = "Mattermost rate limit reached.";
+            break;
+        default:
+            message = "Mattermost returned an unexpected HTTP status.";
+            break;
+        }
+        g_set_error_literal (error, G_IO_CHANNEL_ERROR, G_IO_CHANNEL_ERROR_FAILED, message);
+        return NULL;
+    }
+
+    data = g_malloc (response->body->size + 1);
+    len = http_body_read (response->body, 0, data, response->body->size, error);
+    if (len < 0)
+        return NULL;
+
+    parser = json_parser_new ();
+    if ((gsize) len != response->body->size
+        || !json_parser_load_from_data (parser, data, len, NULL)
+        || json_parser_get_root (parser) == NULL)
+    {
+        // The response may contain private text. Report the failure without quoting it.
+        g_set_error_literal (error, G_IO_CHANNEL_ERROR, G_IO_CHANNEL_ERROR_FAILED,
+                             "Invalid JSON in Mattermost response");
+        g_object_unref (parser);
+        return NULL;
+    }
+    return parser;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const char *
+mm_json_string (JsonObject *object, const char *member)
+{
+    JsonNode *node = json_object_get_member (object, member);
+
+    return node != NULL && json_node_get_value_type (node) == G_TYPE_STRING
+        ? json_node_get_string (node) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gint64
+mm_json_integer (JsonObject *object, const char *member)
+{
+    JsonNode *node = json_object_get_member (object, member);
+
+    return node != NULL && json_node_get_value_type (node) == G_TYPE_INT64
+        ? json_node_get_int (node) : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+post_t *
+mm_json_post (JsonObject *object)
+{
+    const char *id = mm_json_string (object, "id");
+    const char *user_id = mm_json_string (object, "user_id");
+    const char *message = mm_json_string (object, "message");
+    const char *root_id = mm_json_string (object, "root_id");
+    const gint64 created = mm_json_integer (object, "create_at");
+    post_t *post;
+
+    if (id == NULL || *id == '\0' || user_id == NULL || *user_id == '\0'
+        || message == NULL || created <= 0 || created >= G_GINT64_CONSTANT (253402300800000))
+        return NULL;
+
+    post = post_new (created, user_id, message);
+    post->id = g_strdup (id);
+    post->user_id = g_strdup (user_id);
+    if (root_id != NULL && *root_id != '\0')
+        post->root_id = g_strdup (root_id);
+    post->reply_count = (guint) CLAMP (mm_json_integer (object, "reply_count"), 0, G_MAXUINT);
+    post->pending_id = g_strdup (mm_json_string (object, "pending_post_id"));
+    const gint64 deleted = mm_json_integer (object, "delete_at");
+
+    post->edit_ms = mm_json_integer (object, "edit_at");
+    post->update_ms = MAX (MAX (created, deleted), MAX (post->edit_ms, mm_json_integer (object, "update_at")));
+    post->deleted = deleted > 0;
+    return post;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+GPtrArray *
+mm_json_posts (JsonNode *root, GError **error)
+{
+    JsonObject *object, *posts;
+    JsonArray *order;
+    JsonNode *node;
+    GPtrArray *list;
+    guint i;
+
+    if (root == NULL || !JSON_NODE_HOLDS_OBJECT (root))
+        goto invalid;
+
+    object = json_node_get_object (root);
+    node = json_object_get_member (object, "order");
+    if (node == NULL || (!JSON_NODE_HOLDS_ARRAY (node) && !JSON_NODE_HOLDS_NULL (node)))
+        goto invalid;
+    order = JSON_NODE_HOLDS_ARRAY (node) ? json_node_get_array (node) : NULL;
+    list = g_ptr_array_new_with_free_func (post_free);
+    if (order == NULL || json_array_get_length (order) == 0)
+        return list;
+
+    node = json_object_get_member (object, "posts");
+    if (node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
+    {
+        g_ptr_array_unref (list);
+        goto invalid;
+    }
+    posts = json_node_get_object (node);
+
+    for (i = json_array_get_length (order); i > 0; i--)
+    {
+        const char *id;
+        post_t *post = NULL;
+
+        node = json_array_get_element (order, i - 1);
+        id = json_node_get_value_type (node) == G_TYPE_STRING ? json_node_get_string (node) : NULL;
+        node = id != NULL ? json_object_get_member (posts, id) : NULL;
+        if (node != NULL && JSON_NODE_HOLDS_OBJECT (node))
+            post = mm_json_post (json_node_get_object (node));
+        if (post == NULL || g_strcmp0 (id, post->id) != 0)
+        {
+            if (post != NULL)
+                post_free (post);
+            g_ptr_array_unref (list);
+            goto invalid;
+        }
+        g_ptr_array_add (list, post);
+    }
+
+    return list;
+
+invalid:
+    g_set_error_literal (error, G_IO_CHANNEL_ERROR, G_IO_CHANNEL_ERROR_FAILED,
+                         "Invalid Mattermost post list");
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+GPtrArray *
+mm_json_channels (JsonNode *root, GError **error)
+{
+    JsonArray *array;
+    GPtrArray *channels;
+    guint i;
+
+    if (root == NULL || !JSON_NODE_HOLDS_ARRAY (root))
+        goto invalid;
+    array = json_node_get_array (root);
+    channels = g_ptr_array_new_with_free_func (channel_free);
+    for (i = 0; i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *object = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        const char *id = object != NULL ? mm_json_string (object, "id") : NULL;
+        const char *name = object != NULL ? mm_json_string (object, "name") : NULL;
+        const char *display = object != NULL ? mm_json_string (object, "display_name") : NULL;
+        const char *type = object != NULL ? mm_json_string (object, "type") : NULL;
+        channel_t *channel;
+
+        if (id == NULL || *id == '\0' || name == NULL || *name == '\0'
+            || type == NULL || type[0] == '\0' || type[1] != '\0')
+        {
+            g_ptr_array_unref (channels);
+            goto invalid;
+        }
+        if (mm_json_integer (object, "delete_at") != 0)
+            continue;
+        {
+            g_autofree char *label = model_label (display != NULL && *display != '\0' ? display : name);
+
+            channel = channel_new (label);
+        }
+        channel->id = g_strdup (id);
+        channel->handle = g_strdup (name);
+        channel->type = type[0];
+        channel->total_posts = MAX (0, mm_json_integer (object, "total_msg_count"));
+        g_ptr_array_add (channels, channel);
+    }
+
+    return channels;
+
+invalid:
+    g_set_error_literal (error, G_IO_CHANNEL_ERROR, G_IO_CHANNEL_ERROR_FAILED,
+                         "Invalid Mattermost channel list");
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+mm_json_body (JsonObject *object)
+{
+    JsonNode *root = json_node_new (JSON_NODE_OBJECT);
+    JsonGenerator *generator = json_generator_new ();
+    char *data;
+
+    json_node_take_object (root, object);
+    json_generator_set_root (generator, root);
+    data = json_generator_to_data (generator, NULL);
+    json_node_unref (root);
+    g_object_unref (generator);
+    return data;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_post_body (const char *channel_id, const char *message, const char *pending_id,
+                   const char *root_id)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "channel_id", channel_id);
+    json_object_set_string_member (object, "message", message);
+    json_object_set_string_member (object, "root_id", root_id != NULL ? root_id : "");
+    json_object_set_string_member (object, "pending_post_id", pending_id);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_edit_body (const char *message)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "message", message);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_view_body (const char *channel_id)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "channel_id", channel_id);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_password_body (const char *id, const char *password, const char *mfa)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "login_id", id);
+    json_object_set_string_member (object, "password", password);
+    if (mfa != NULL && *mfa != '\0')
+        json_object_set_string_member (object, "token", mfa);
+    return mm_json_body (object);
+}
+
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_ws_challenge (const char *token)
+{
+    JsonObject *object = json_object_new ();
+    JsonObject *data = json_object_new ();
+
+    json_object_set_int_member (object, "seq", 1);
+    json_object_set_string_member (object, "action", "authentication_challenge");
+    json_object_set_string_member (data, "token", token);
+    json_object_set_object_member (object, "data", data);
+    return mm_json_body (object);
+}

@@ -1,0 +1,84 @@
+/* turbomost: chat data shared by the UI and REST client. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "model.h"
+
+/* --------------------------------------------------------------------------------------------- */
+
+post_t *
+post_new (gint64 time_ms, const char *author, const char *text)
+{
+    post_t *p = g_new0 (post_t, 1);
+
+    p->time_ms = time_ms;
+    p->update_ms = time_ms;
+    p->author = g_strdup (author);
+    p->text = g_strdup (text);
+    return p;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+post_free (gpointer data)
+{
+    post_t *p = data;
+
+    g_free (p->id);
+    g_free (p->user_id);
+    g_free (p->pending_id);
+    g_free (p->root_id);
+    g_free (p->author);
+    g_free (p->text);
+    g_free (p);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+channel_t *
+channel_new (const char *name)
+{
+    channel_t *channel = g_new0 (channel_t, 1);
+
+    channel->name = g_strdup (name);
+    channel->posts = g_ptr_array_new_with_free_func (post_free);
+    return channel;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+channel_free (gpointer data)
+{
+    channel_t *c = data;
+
+    g_free (c->id);
+    g_free (c->handle);
+    g_free (c->team_id);
+    g_free (c->team);
+    g_free (c->peer_id);
+    g_free (c->name);
+    g_free (c->draft);
+    g_ptr_array_free (c->posts, TRUE);
+    g_free (c);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+model_label (const char *text)
+{
+    g_autofree char *valid = g_utf8_make_valid (text, -1);
+    GString *label = g_string_new (NULL);
+    const char *p;
+
+    for (p = valid; *p != '\0'; p = g_utf8_next_char (p))
+    {
+        const gunichar ch = g_utf8_get_char (p);
+
+        if (!g_unichar_iscntrl (ch) && g_unichar_type (ch) != G_UNICODE_FORMAT)
+            g_string_append_unichar (label, ch);
+    }
+    return g_string_free (label, FALSE);
+}

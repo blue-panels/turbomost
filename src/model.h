@@ -46,6 +46,7 @@ typedef struct
     char *name;
     char *draft;
     GPtrArray *posts;
+    char *oldest_id; // Where the next page of history ends.
     gboolean loaded;
     gboolean loading;
     gboolean older;

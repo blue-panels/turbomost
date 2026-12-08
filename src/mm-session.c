@@ -399,6 +399,8 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
     channel_t *channel = job->channel;
     guint i, insert = 0;
     const guint count = posts->len;
+    char *oldest = count != 0
+        ? g_strdup (((const post_t *) g_ptr_array_index (posts, 0))->id) : NULL;
 
     while (posts->len != 0)
     {
@@ -421,6 +423,7 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         if (duplicate)
         {
             mm_merge_post (session, channel, post, NULL);
+            insert = MAX (insert, i + 1);
             continue;
         }
 
@@ -431,12 +434,21 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         }
         else
             g_hash_table_add (ids, post->user_id);
+        // Live events may have cached posts on either side of this one.
+        while (insert < channel->posts->len
+               && ((const post_t *) g_ptr_array_index (channel->posts, insert))->time_ms < post->time_ms)
+            insert++;
         g_ptr_array_insert (channel->posts, (gint) insert++, post);
     }
 
     channel->loading = FALSE;
     channel->loaded = TRUE;
-    channel->older = count >= 60 && insert > 0;
+    channel->older = count >= 60 && g_strcmp0 (oldest, channel->oldest_id) != 0;
+    if (oldest != NULL)
+    {
+        g_free (channel->oldest_id);
+        channel->oldest_id = oldest;
+    }
     session->notify (job->operation == MM_BEFORE ? MM_OLDER_HISTORY : MM_HISTORY,
                      channel, session->notify_data);
     mm_queue_users (session, ids);
@@ -464,6 +476,32 @@ mm_find_post (channel_t *channel, const char *id, const char *pending_id)
     return pending;
 }
 
+static void
+mm_insert_post (channel_t *channel, post_t *post)
+{
+    guint i;
+
+    for (i = 0; i < channel->posts->len; i++)
+    {
+        const post_t *next = g_ptr_array_index (channel->posts, i);
+
+        if (next->time_ms > post->time_ms)
+            break;
+    }
+    g_ptr_array_insert (channel->posts, (gint) i, post);
+}
+
+/* The server time of a sent post can differ from the local time it was placed by. */
+static void
+mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms)
+{
+    guint index;
+
+    post->time_ms = time_ms;
+    if (g_ptr_array_find (channel->posts, post, &index))
+        mm_insert_post (channel, g_ptr_array_steal_index (channel->posts, index));
+}
+
 static gboolean
 mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base)
 {
@@ -471,7 +509,6 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
                                      g_strcmp0 (post->user_id, session->me) == 0
                                      ? post->pending_id : NULL);
     const char *author = g_hash_table_lookup (session->users, post->user_id);
-    guint i;
 
     channel->since_ms = MAX (channel->since_ms, post->update_ms);
     if (existing != NULL)
@@ -486,7 +523,7 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         if (pending)
         {
             existing->id = g_steal_pointer (&post->id);
-            existing->time_ms = post->time_ms;
+            mm_set_post_time (channel, existing, post->time_ms);
         }
         if (!existing->deleted && (pending || newer_text))
         {
@@ -515,14 +552,7 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         g_hash_table_add (ids, post->user_id);
         mm_queue_users (session, ids);
     }
-    for (i = 0; i < channel->posts->len; i++)
-    {
-        const post_t *next = g_ptr_array_index (channel->posts, i);
-
-        if (next->time_ms > post->time_ms)
-            break;
-    }
-    g_ptr_array_insert (channel->posts, (gint) i, post);
+    mm_insert_post (channel, post);
     return TRUE;
 }
 
@@ -888,7 +918,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
                 job->pending->edit_ms = post->edit_ms;
                 job->pending->deleted = post->deleted;
                 job->channel->since_ms = MAX (job->channel->since_ms, post->update_ms);
-                job->pending->time_ms = post->time_ms;
+                mm_set_post_time (job->channel, job->pending, post->time_ms);
                 job->pending->delivery = POST_DELIVERED;
                 post_free (post);
                 session->notify (MM_POST, job->channel, session->notify_data);
@@ -1152,30 +1182,22 @@ mm_session_select (mm_session_t *session, channel_t *channel)
 void
 mm_session_older (mm_session_t *session, channel_t *channel)
 {
-    guint i;
+    g_autofree char *id = NULL;
+    g_autofree char *before = NULL;
+    mm_job_t *job;
 
     if (channel == NULL || channel != session->selected || channel->loading || !channel->older
         || !mm_available (session))
         return;
 
-    for (i = 0; i < channel->posts->len; i++)
-    {
-        const post_t *post = g_ptr_array_index (channel->posts, i);
-
-        if (post->id != NULL)
-        {
-            g_autofree char *id = mm_url_part (channel->id);
-            g_autofree char *before = mm_url_part (post->id);
-            mm_job_t *job = mm_queue (session, MM_BEFORE,
-                                      g_strdup_printf ("/channels/%s/posts?per_page=60&before=%s",
-                                                       id, before), NULL, FALSE);
-
-            job->channel = channel;
-            channel->loading = TRUE;
-            mm_start_next (session);
-            break;
-        }
-    }
+    id = mm_url_part (channel->id);
+    before = mm_url_part (channel->oldest_id);
+    job = mm_queue (session, MM_BEFORE,
+                    g_strdup_printf ("/channels/%s/posts?per_page=60&before=%s", id, before),
+                    NULL, FALSE);
+    job->channel = channel;
+    channel->loading = TRUE;
+    mm_start_next (session);
 }
 
 /* --------------------------------------------------------------------------------------------- */

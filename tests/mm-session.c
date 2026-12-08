@@ -231,6 +231,48 @@ test_view (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+static const char *
+post_id (const channel_t *channel, guint index)
+{
+    return ((const post_t *) g_ptr_array_index (channel->posts, index))->id;
+}
+
+static void
+test_history_order (const char *dir, const char *token, const char *page)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+
+    ws_posted ("old", "bob", G_GINT64_CONSTANT (1699999999990));
+    ws_posted ("late", "bob", G_GINT64_CONSTANT (1700000005000));
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpuint (general->posts->len, ==, 62);
+    g_assert_cmpstr (post_id (general, 0), ==, "old");
+    g_assert_cmpstr (post_id (general, 1), ==, "p1");
+    g_assert_cmpstr (post_id (general, 60), ==, "p60");
+    g_assert_cmpstr (post_id (general, 61), ==, "late");
+
+    // The stray post must not hide the history between it and the loaded page.
+    mm_session_older (session, general);
+    respond ("GET", "/channels/general/posts?per_page=60&before=p1", 200,
+             "{\"order\":[\"gap\",\"old\"],\"posts\":{"
+             "\"old\":{\"id\":\"old\",\"user_id\":\"bob\",\"create_at\":1699999999990,\"message\":\"text\"},"
+             "\"gap\":{\"id\":\"gap\",\"user_id\":\"bob\",\"create_at\":1699999999995,\"message\":\"gap\"}}}");
+    g_assert_cmpstr (post_id (general, 0), ==, "old");
+    g_assert_cmpstr (post_id (general, 1), ==, "gap");
+    g_assert_cmpstr (post_id (general, 2), ==, "p1");
+
+    // A sent post takes its place by the time of the server.
+    g_assert_true (mm_session_send (session, general, "mine", NULL));
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"mine\",\"user_id\":\"me\",\"create_at\":1700000004000,\"message\":\"mine\"}");
+    g_assert_cmpstr (post_id (general, general->posts->len - 2), ==, "mine");
+    g_assert_cmpstr (post_id (general, general->posts->len - 1), ==, "late");
+    mm_session_free (session);
+}
+
 int
 main (void)
 {
@@ -425,6 +467,7 @@ main (void)
 
     test_rate_limit (dir, token);
     test_view (dir, token, page);
+    test_history_order (dir, token, page);
 
     g_assert_cmpint (g_unlink (token), ==, 0);
     g_assert_cmpint (g_rmdir (dir), ==, 0);

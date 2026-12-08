@@ -242,6 +242,7 @@ version_h = configure_file(input: 'mc-version.h.in', output: 'mc-version.h',
   configuration: {'VCS_TAG': meson.project_version()})
 
 subdir('lib')
+subdir('misc/skins')
 
 devenv = environment()
 devenv.set('TURBOMOST_DATADIR', meson.project_source_root() / 'misc')

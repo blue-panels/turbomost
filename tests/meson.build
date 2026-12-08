@@ -19,3 +19,10 @@ if loopback_python.found()
   )
   test('http-loopback', loopback_python, args: [files('http-loopback.py'), http_loopback_test])
 endif
+
+oauth_test = executable('oauth-test', 'oauth.c',
+  '../src/oauth.c', '../src/mm-api.c', '../src/mm-json.c', '../src/model.c',
+  dependencies: [libmc_dep, json_glib, gio],
+  link_with: http_transport,
+)
+test('oauth', oauth_test)

@@ -175,20 +175,20 @@ def exercise(executable, skins, cols, rows):
                        "The F1-F10 bar did not appear")
             if cols == 80:
                 chat.click(3, rows)
-                chat.until(lambda: any("Enter sends the message" in row for row in chat.screen.display),
+                chat.until(lambda: any("Send the message" in row for row in chat.screen.display),
                            "The Help slot did not open help")
                 chat.send("\r")
-                chat.until(lambda: not any("Enter sends the message" in row for row in chat.screen.display),
+                chat.until(lambda: not any("Send the message" in row for row in chat.screen.display),
                            "The help dialog did not close")
             f1_keys = ["\x1bOP", "\x1b[11~", "\x1b[1P"]
             if cols == 120:
                 f1_keys.append("\x1b[1;1:1P")
             for f1 in f1_keys:
                 chat.send(f1)
-                chat.until(lambda: any("Enter sends the message" in row for row in chat.screen.display),
+                chat.until(lambda: any("Send the message" in row for row in chat.screen.display),
                            f"F1 on the keyboard did not open help: {f1!r}")
                 chat.send("\x1b" if f1 == f1_keys[0] else "\r")
-                chat.until(lambda: not any("Enter sends the message" in row for row in chat.screen.display),
+                chat.until(lambda: not any("Send the message" in row for row in chat.screen.display),
                            "The keyboard help dialog did not close")
             if cols == 120:
                 branch = chat.screen.display[2].index("Public Channels")
@@ -664,7 +664,8 @@ def exercise_custom(executable, skins):
             assert count == 1, key
         (data / "skins" / "custom.ini").write_text(skin, encoding="utf-8")
         (data / "ini").write_text("[turbomost]\nskin=custom\n", encoding="utf-8")
-        (data / "keymap.ini").write_text("[chat]\nEmoji=f7; ctrl-o\nReply=\n[feed]\nTop=ctrl-t\n",
+        (data / "keymap.ini").write_text("[chat]\nEmoji=f7; ctrl-o\nReply=\n[feed]\nTop=ctrl-t\n"
+                                         "[emoji]\nHelp=f2\nDown=ctrl-n\n",
                                          encoding="utf-8")
         chat = Chat(executable, skins, 100, 24, home)
         try:
@@ -683,6 +684,31 @@ def exercise_custom(executable, skins):
             chat.until(lambda: chat.text("feed") != bottom, "The key of the keymap did not scroll the feed")
             chat.send("\x1bOF")
             chat.until(lambda: chat.text("feed") == bottom, "End did not scroll the feed back")
+            chat.send("\x1bOP")
+            chat.until(lambda: any("Insert an emoji" in row for row in chat.screen.display),
+                       "F1 did not open help")
+            text = "\n".join(chat.screen.display[2:-1])
+            assert re.search(r"F7 +Insert an emoji", text), text
+            assert "Reply to" not in text, text
+            chat.send("\r")
+            chat.until(lambda: not any("Insert an emoji" in row for row in chat.screen.display),
+                       "Help did not close")
+            chat.send("\x1b[18~")
+            chat.until(lambda: any("Emoji · Search" in row for row in chat.screen.display),
+                       "The emoji grid did not open")
+            chat.send("\x1bOQ")
+            chat.until(lambda: any("Emoji help" in row for row in chat.screen.display),
+                       "The key of the keymap did not open the emoji help")
+            text = "\n".join(chat.screen.display)
+            assert re.search(r"Ctrl-n +Go from the search", text), text
+            chat.send("\r")
+            chat.until(lambda: not any("Emoji help" in row for row in chat.screen.display),
+                       "The emoji help did not close")
+            chat.send("\x0e\r")
+            chat.expect("input", "\U0001f642")
+            chat.send("\x7f")
+            chat.expect("input", "Message")
+            chat.click(40, row + 1)
             for key in ("\x1b[18~", "\x0f"):
                 chat.send(key)
                 chat.until(lambda: any("Emoji · Search" in row for row in chat.screen.display),

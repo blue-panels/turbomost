@@ -695,16 +695,22 @@ chat_header (void)
     if (r->lines < 2)
         return;
 
-    g_autofree char *online = NULL;
-    const char *title = chat_has_keybar (r) ? " turbomost (demo)   Alt-Enter new line"
-        : " turbomost (demo)   F3 thread  F10 quit  Alt-Enter new line";
-
+    g_autofree char *title = NULL;
     if (chat.session != NULL || chat.connection_error != NULL)
     {
         const char *status = chat.session != NULL ? mm_session_status (chat.session)
                                                  : chat.connection_error;
-        online = g_strdup_printf (" turbomost   %s", status);
-        title = online;
+        title = g_strdup_printf (" turbomost   %s", status);
+    }
+    else
+    {
+        g_autofree char *line = keymap_hint (chat_map, CK_ChatNewLine, " ", "new line");
+        g_autofree char *thread = keymap_hint (chat_map, CK_ChatThread, " ", "thread");
+        g_autofree char *quit = keymap_hint (chat_map, CK_Quit, " ", "quit");
+
+        title = chat_has_keybar (r)
+            ? g_strconcat (" turbomost (demo)   ", line, (char *) NULL)
+            : g_strconcat (" turbomost (demo)   ", thread, "  ", quit, "  ", line, (char *) NULL);
     }
     tty_setcolor (STATUSBAR_COLOR);
     tty_fill_region (r->y, r->x, 1, r->cols, ' ');
@@ -759,12 +765,19 @@ chat_lines (void)
         if (widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
             chat_frame (WIDGET (chat.feed), title, channel_active);
         if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
-            chat_frame (WIDGET (chat.thread_feed), " Thread | Esc: Back ", thread_active);
+        {
+            g_autofree char *back = keymap_hint (chat_map, CK_Cancel, ": ", "Back");
+            g_autofree char *thread = g_strconcat (" Thread | ", back, " ", (char *) NULL);
+
+            chat_frame (WIDGET (chat.thread_feed), thread, thread_active);
+        }
         chat_frame (WIDGET (chat.area), chat_composer_title (), !tree_active);
         if (chat.split_thread)
         {
             const WRect *other = &WIDGET (chat.thread_active ? chat.feed : chat.thread_feed)->rect;
-            const char *hint = chat.thread_active ? " Tab: Write in channel " : " Tab: Reply in thread ";
+            g_autofree char *tab = keymap_hint (chat_map, CK_Tab, ": ", chat.thread_active
+                                                ? "Write in channel" : "Reply in thread");
+            g_autofree char *hint = g_strconcat (" ", tab, " ", (char *) NULL);
 
             tty_setcolor (EDITOR_FRAME_COLOR);
             tty_gotoyx (other->y + other->lines, other->x);
@@ -1186,6 +1199,30 @@ chat_reply (WFeed *feed)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void
+chat_help (void)
+{
+    static const keymap_help_t items[] = {
+        { CK_Enter, N_ ("Send the message") },
+        { CK_ChatNewLine, N_ ("Add a line") },
+        { CK_Edit, N_ ("Edit the selected or the last message") },
+        { CK_Up, N_ ("Edit the last message if the input is empty") },
+        { CK_ChatThread, N_ ("Open the thread of the message") },
+        { CK_ChatReply, N_ ("Reply to the selected message") },
+        { CK_ChatEmoji, N_ ("Insert an emoji") },
+        { CK_ChatPreview, N_ ("Preview Markdown") },
+        { CK_Tab, N_ ("Switch panes") },
+        { CK_Cancel, N_ ("Close the current view") },
+        { CK_Quit, N_ ("Quit") },
+        { 0, NULL },
+    };
+    g_autofree char *text = keymap_help (chat_map, items);
+
+    message (0, _("Help"), "%s", text);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_execute (long command)
 {
@@ -1195,12 +1232,7 @@ chat_execute (long command)
     switch (command)
     {
     case CK_Help:
-        message (0, _("Help"), "%s",
-                 _("Enter sends the message. Alt-Enter adds a line.\n"
-                   "F4 edits the selected or last message. Up edits the last when input is empty.\n"
-                   "F3 opens a thread. F5 replies to the selected message.\n"
-                   "F6 opens Emoji. F9 previews Markdown.\n"
-                   "Tab switches panes. Esc closes the current view. F10 quits."));
+        chat_help ();
         return MSG_HANDLED;
 
     case CK_Edit:

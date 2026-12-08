@@ -6,6 +6,7 @@
 #include "lib/fileloc.h"
 #include "lib/keybind.h"
 #include "lib/mcconfig.h"
+#include "lib/strutil.h"
 #include "lib/widget.h"
 
 #include "keymap.h"
@@ -61,8 +62,15 @@ static const binding_t feed_keys[] = {
     { NULL, NULL },
 };
 
+static const binding_t emoji_keys[] = {
+    { "Help", "f1" },          { "Left", "left" },     { "Right", "right" },
+    { "Up", "up" },            { "Down", "down" },     { "Enter", "enter" },
+    { NULL, NULL },
+};
+
 const global_keymap_t *chat_map = NULL;
 const global_keymap_t *feed_map = NULL;
+const global_keymap_t *emoji_map = NULL;
 
 static const struct
 {
@@ -77,6 +85,7 @@ static const struct
     { KEYMAP_SECTION_RADIO, radio_keys, &radio_map },
     { "chat", chat_keys, &chat_map },
     { "feed", feed_keys, &feed_map },
+    { "emoji", emoji_keys, &emoji_map },
 };
 
 static GArray *arrays[G_N_ELEMENTS (sections)];
@@ -145,6 +154,52 @@ keymap_load (void)
         *sections[i].map = (const global_keymap_t *) arrays[i]->data;
     }
     mc_config_deinit (config);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+keymap_help (const global_keymap_t *keymap, const keymap_help_t *items)
+{
+    GString *help = g_string_new (NULL);
+    const keymap_help_t *item;
+    int width = 0, text_width = 0;
+
+    for (item = items; item->text != NULL; item++)
+    {
+        const char *key = keybind_lookup_keymap_shortcut (keymap, item->command);
+
+        if (key != NULL)
+        {
+            width = MAX (width, str_term_width1 (key));
+            text_width = MAX (text_width, str_term_width1 (_ (item->text)));
+        }
+    }
+
+    for (item = items; item->text != NULL; item++)
+    {
+        const char *key = keybind_lookup_keymap_shortcut (keymap, item->command);
+
+        if (key == NULL)
+            continue;
+        // message () centers each line: equal lines keep the columns.
+        if (help->len != 0)
+            g_string_append_c (help, '\n');
+        g_string_append (help, str_fit_to_term (key, width, J_LEFT));
+        g_string_append (help, "  ");
+        g_string_append (help, str_fit_to_term (_ (item->text), text_width, J_LEFT));
+    }
+    return g_string_free (help, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+keymap_hint (const global_keymap_t *keymap, long command, const char *separator, const char *text)
+{
+    const char *key = keybind_lookup_keymap_shortcut (keymap, command);
+
+    return key != NULL ? g_strconcat (key, separator, text, (char *) NULL) : g_strdup (text);
 }
 
 /* --------------------------------------------------------------------------------------------- */

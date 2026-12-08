@@ -18,7 +18,20 @@ enum
 
 extern const global_keymap_t *chat_map;
 extern const global_keymap_t *feed_map;
+extern const global_keymap_t *emoji_map;
+
+typedef struct
+{
+    long command;
+    const char *text;
+} keymap_help_t;
 
 void keymap_load (void);
 void keymap_free (void);
+
+/* One line per command that has a key. A NULL text ends the list. */
+char *keymap_help (const global_keymap_t *keymap, const keymap_help_t *items);
+/* "Key<separator>text", or the text alone if the command has no key. */
+char *keymap_hint (const global_keymap_t *keymap, long command, const char *separator,
+                   const char *text);
 #endif

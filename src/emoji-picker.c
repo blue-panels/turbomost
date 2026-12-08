@@ -11,6 +11,7 @@
 #include "lib/widget.h"
 
 #include "emoji-picker.h"
+#include "keymap.h"
 
 enum
 {
@@ -143,6 +144,25 @@ emoji_filter (Widget *w)
     emoji_hint (w);
 }
 
+static void
+emoji_help (void)
+{
+    static const keymap_help_t items[] = {
+        { CK_Down, N_ ("Go from the search to the grid, then down") },
+        { CK_Up, N_ ("Go up") },
+        { CK_Left, N_ ("Go left") },
+        { CK_Right, N_ ("Go right") },
+        { CK_Enter, N_ ("Insert the emoji") },
+        { 0, NULL },
+    };
+    g_autofree char *text = keymap_help (emoji_map, items);
+    g_autofree char *cancel = keymap_hint (dialog_map, CK_Cancel, " ",
+                                           _("or a click outside closes the window."));
+
+    message (0, _("Emoji help"), "%s\n%s\n%s\n%s", _("Type a name to filter the grid."), text,
+             _("A click inserts an emoji."), cancel);
+}
+
 static cb_ret_t
 emoji_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
 {
@@ -151,33 +171,29 @@ emoji_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *dat
     switch (msg)
     {
     case MSG_KEY:
-        switch (parm)
+        switch (keybind_lookup_keymap_command (emoji_map, parm))
         {
-        case KEY_F (1):
-            message (0, _("Emoji help"), "%s",
-                     _("Type a name to filter the grid. Down moves from search to the grid.\n"
-                       "Use the arrow keys to select an emoji. Enter or a click inserts it.\n"
-                       "Esc or a click outside closes the picker."));
+        case CK_Help:
+            emoji_help ();
             return MSG_HANDLED;
-        case KEY_LEFT:
+        case CK_Left:
             if (widget_get_state (WIDGET (picker->search), WST_FOCUSED))
                 return MSG_NOT_HANDLED;
             emoji_select (w, picker->selected - 1);
             return MSG_HANDLED;
-        case KEY_RIGHT:
+        case CK_Right:
             if (widget_get_state (WIDGET (picker->search), WST_FOCUSED))
                 return MSG_NOT_HANDLED;
             emoji_select (w, picker->selected + 1);
             return MSG_HANDLED;
-        case KEY_UP:
+        case CK_Up:
             emoji_select (w, picker->selected - emoji_columns (w));
             return MSG_HANDLED;
-        case KEY_DOWN:
+        case CK_Down:
             emoji_select (w, widget_get_state (WIDGET (picker->search), WST_FOCUSED)
                              ? picker->selected : picker->selected + emoji_columns (w));
             return MSG_HANDLED;
-        case '\n':
-        case KEY_ENTER:
+        case CK_Enter:
             if (picker->count > 0)
             {
                 DIALOG (w)->ret_value = B_USER + picker->matches[picker->selected];

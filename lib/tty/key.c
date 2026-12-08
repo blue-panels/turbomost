@@ -2888,7 +2888,7 @@ tty_keyname_to_keycode (const char *name, char **label)
         }
         if (use_shift != -1)
         {
-            if (k < 127)
+            if (k > 31 && k < 127)
                 g_string_append_c (s, (gchar) g_ascii_toupper ((gchar) k));
             else
             {

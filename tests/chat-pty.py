@@ -605,7 +605,8 @@ def exercise(executable, skins, cols, rows):
             laugh_col = chat.cell_column(laugh_row, "\U0001f602")
             chat.click(laugh_col + 1, laugh_row + 1)
             chat.expect("input", "a\U0001f642\U0001f602b")
-            chat.send("\x1b[17~")
+            button = chat.cell_column(rows - 6, "[Emoji]")
+            chat.click(button + 1, rows - 5)
             chat.until(lambda: any("Emoji" in row and "Search" in row for row in chat.screen.display),
                        "The grid did not reopen for searching")
             chat.send("rocket")

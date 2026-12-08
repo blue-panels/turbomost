@@ -57,6 +57,9 @@ static struct
     gboolean split_thread;
     WTextArea *area;
     WFeed *preview;
+    WButton *emoji_button;
+    WButton *md_button;
+    dlg_colors_t button_colors;
     gboolean showing_md;
     char *edit_id;
     char *edit_draft;
@@ -724,6 +727,18 @@ chat_frame (const Widget *w, const char *title, gboolean active)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static const char *
+chat_composer_title (void)
+{
+    if (chat.showing_md)
+        return " Preview ";
+    if (chat.edit_id != NULL)
+        return chat_saving_edit () ? " Saving edit " : " Edit message ";
+    return chat.thread_active ? " Reply " : " Compose ";
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_lines (void)
 {
@@ -744,23 +759,7 @@ chat_lines (void)
             chat_frame (WIDGET (chat.feed), title, channel_active);
         if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
             chat_frame (WIDGET (chat.thread_feed), " Thread | Esc: Back ", thread_active);
-        const char *compose = chat.showing_md ? " Preview "
-            : chat.edit_id != NULL ? (chat_saving_edit () ? " Saving edit " : " Edit message ")
-            : chat.thread_active ? " Reply " : " Compose ";
-
-        chat_frame (WIDGET (chat.area), compose, !tree_active);
-        if (area->cols >= 14)
-        {
-            tty_setcolor (chat.showing_md ? EDITOR_BOLD_COLOR : EDITOR_FRAME_ACTIVE_COLOR);
-            tty_gotoyx (area->y - 1, area->x + area->cols - 5);
-            tty_print_string ("[MD]");
-        }
-        if (area->cols >= (chat.edit_id != NULL ? 28 : 23))
-        {
-            tty_setcolor (EDITOR_FRAME_ACTIVE_COLOR);
-            tty_gotoyx (area->y - 1, area->x + area->cols - 13);
-            tty_print_string ("[Emoji]");
-        }
+        chat_frame (WIDGET (chat.area), chat_composer_title (), !tree_active);
         if (chat.split_thread)
         {
             const WRect *other = &WIDGET (chat.thread_active ? chat.feed : chat.thread_feed)->rect;
@@ -803,6 +802,23 @@ chat_clamp_tree_width (const WRect *r, int width)
     const int max_width = MAX (5, r->cols - 12);
 
     return CLAMP (width, MIN (12, max_width), max_width);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Place a button on the top frame of the composer, its right end at x, if the title leaves room. */
+static int
+chat_place_button (WButton *button, int x, gboolean framed)
+{
+    const WRect *area = &WIDGET (chat.area)->rect;
+    const int width = button_get_width (button);
+    const int left = x - width;
+    const gboolean fits = framed && left > area->x + str_term_width1 (chat_composer_title ());
+
+    widget_set_visibility (WIDGET (button), fits);
+    if (fits)
+        widget_set_size (WIDGET (button), area->y - 1, left, 1, width);
+    return left - 1;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -882,6 +898,11 @@ chat_layout (void)
         widget_set_visibility (WIDGET (chat.area), TRUE);
         widget_set_visibility (WIDGET (chat.preview), FALSE);
     }
+
+    const int button_x =
+        chat_place_button (chat.md_button, composer_x + composer_cols - 1, border != 0);
+
+    (void) chat_place_button (chat.emoji_button, button_x, border != 0);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -930,6 +951,42 @@ chat_pick_emoji (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static int
+chat_button_pressed (WButton *button, int action)
+{
+    (void) action;
+    if (button == chat.emoji_button)
+        chat_pick_emoji ();
+    else
+        chat_toggle_md ();
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const int *
+chat_button_colors (const Widget *w)
+{
+    chat.button_colors[DLG_COLOR_NORMAL] = w == CONST_WIDGET (chat.md_button) && chat.showing_md
+        ? EDITOR_BOLD_COLOR : EDITOR_FRAME_ACTIVE_COLOR;
+    return chat.button_colors;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static WButton *
+chat_button_new (const char *text)
+{
+    WButton *button = button_new (0, 0, B_USER, NARROW_BUTTON, text, chat_button_pressed);
+
+    // The composer keeps the focus, and Tab keeps to the panes.
+    widget_set_options (WIDGET (button), WOP_SELECTABLE | WOP_WANT_HOTKEY, FALSE);
+    WIDGET (button)->get_colors = chat_button_colors;
+    return button;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static gboolean
 chat_widget_hit (const Widget *w, int x, int y)
 {
@@ -951,7 +1008,8 @@ chat_over_control (int x, int y)
     for (guint i = 0; i < G_N_ELEMENTS (bars); i++)
         if (scrollbar_needed (bars[i]) && chat_widget_hit (WIDGET (bars[i]), x, y))
             return TRUE;
-    return FALSE;
+    return chat_widget_hit (WIDGET (chat.emoji_button), x, y)
+        || chat_widget_hit (WIDGET (chat.md_button), x, y);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -975,18 +1033,6 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 
     if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0 && !chat_over_control (x, y))
     {
-        if (border != 0 && area->cols >= (chat.edit_id != NULL ? 28 : 23) && y == area->y - 1
-            && x >= area->x + area->cols - 13 && x < area->x + area->cols - 6)
-        {
-            chat_pick_emoji ();
-            return;
-        }
-        if (border != 0 && area->cols >= 14 && y == area->y - 1
-            && x >= area->x + area->cols - 5 && x < area->x + area->cols - 1)
-        {
-            chat_toggle_md ();
-            return;
-        }
         if (chat.split_thread)
         {
             WFeed *inactive = chat.thread_active ? chat.feed : chat.thread_feed;
@@ -1362,6 +1408,8 @@ chat_run (void)
     chat.area = textarea_new (2, LIST_COLS + 1, AREA_LINES, 1, "");
     textarea_enable_scrollbar (chat.area);
     chat.preview = feed_new (2, LIST_COLS + 1, AREA_LINES, 1);
+    chat.emoji_button = chat_button_new ("Emoji");
+    chat.md_button = chat_button_new ("MD");
     chat.keybar = chat_keybar_new (chat.dlg);
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     if (mc_skin_color_is_set ("editor", "chatcompose"))
@@ -1374,6 +1422,8 @@ chat_run (void)
     group_add_widget (g, chat.thread_feed);
     group_add_widget (g, chat.area);
     group_add_widget (g, chat.preview);
+    group_add_widget (g, chat.emoji_button);
+    group_add_widget (g, chat.md_button);
     group_add_widget (g, chat.list->bar);
     group_add_widget (g, feed_scrollbar (chat.feed));
     group_add_widget (g, feed_scrollbar (chat.thread_feed));

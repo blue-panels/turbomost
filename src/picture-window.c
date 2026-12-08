@@ -188,6 +188,7 @@ picture_window_run (const char *path)
                              WPOS_KEEP_DEFAULT, TRUE, dialog_colors, picture_callback, picture_mouse,
                              NULL, str_trunc (name, cols - 4));
         WIDGET (dialog)->mouse.forced_capture = TRUE;
+        FRAME (dialog->bg)->single = TRUE;
         frame_set_footer (FRAME (dialog->bg), _ ("Enter: in a program"));
         result = dlg_run (dialog);
         widget_destroy (WIDGET (dialog));

@@ -1014,8 +1014,10 @@ def exercise_picture(executable, skins):
                            "The picture was not drawn")
 
             show()
-            top = next(y for y, row in enumerate(chat.screen.display) if "\u2554" in row)
             bottom = next(y for y, row in enumerate(chat.screen.display) if "Enter: in a program" in row)
+            left = chat.cell_column(bottom, "Enter: in a program") - 3
+            assert chat.screen.buffer[bottom][left].data == "\u2570"
+            top = max(y for y in range(bottom) if chat.screen.buffer[y][left].data == "\u256d")
             assert bottom - top == 11, (top, bottom)
             assert re.search(rb"\x1b\[%d;\d+H\x1b_G[^;]*a=p" % (top + 2), chat.output), "It is not in its window"
             del chat.output[:]

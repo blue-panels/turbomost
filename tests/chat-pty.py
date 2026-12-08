@@ -396,7 +396,27 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: "Edit message" in chat.screen.display[composer_y],
                        "Up did not start editing the last reply in the active thread")
             chat.expect("input", "thread-only reply")
-            chat.send("!\r")
+            chat.send(" wip\t")
+            chat.expect("input", "channel draft")
+            chat.until(lambda: "Compose" in chat.screen.display[composer_y][:thread_x],
+                       "The channel composer took over the edit of the thread")
+            chat.send("\t")
+            chat.expect("input", "reply wip")
+            assert "Edit message" in chat.screen.display[composer_y]
+            chat.click(30, 4)
+            chat.expect("input", "channel draft")
+            chat.click(thread_x + 2, 4)
+            chat.expect("input", "reply wip")
+            chat.click(4, 5)
+            chat.header("# dev")
+            chat.click(4, 4)
+            chat.header("# general")
+            chat.expect("input", "channel draft")
+            chat.click(30, rows - 3)
+            chat.send("\x1bOR")
+            chat.expect("input", "reply wip")
+            assert "Edit message" in chat.screen.display[composer_y]
+            chat.send("\x05" + "\x7f" * len(" wip") + "!\r")
             chat.expect("feed", "thread-only reply!")
             chat.send("\x1b")
             chat.header("# general")

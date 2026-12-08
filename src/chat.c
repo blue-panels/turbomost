@@ -32,6 +32,12 @@ typedef enum
     CHAT_RESIZE_TREE,
 } chat_resize_t;
 
+typedef struct
+{
+    char *id;
+    char *text;
+} chat_edit_t;
+
 static struct
 {
     WDialog *dlg;
@@ -55,7 +61,8 @@ static struct
     gboolean showing_md;
     char *edit_id;
     char *edit_draft;
-    gboolean edit_pending;
+    char *saving_id;
+    GHashTable *edits; // Unfinished edits of the inactive composers.
     GPtrArray *channels;
     mm_session_t *session;
     const char *connection_error;
@@ -135,6 +142,35 @@ chat_demo (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_edit_free (gpointer data)
+{
+    chat_edit_t *edit = data;
+
+    g_free (edit->id);
+    g_free (edit->text);
+    g_free (edit);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_edit_has_id (gpointer key, gpointer value, gpointer id)
+{
+    (void) key;
+    return g_strcmp0 (((const chat_edit_t *) value)->id, id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_saving_edit (void)
+{
+    return chat.edit_id != NULL && g_strcmp0 (chat.edit_id, chat.saving_id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_leave_edit (void)
 {
     g_clear_pointer (&chat.edit_id, g_free);
@@ -176,7 +212,7 @@ chat_begin_edit (const post_t *selected, gboolean require_empty)
     g_autofree char *text = textarea_get_text (chat.area);
 
     if ((require_empty && *text != '\0') || chat.channel == NULL
-        || chat.edit_id != NULL || chat.edit_pending)
+        || chat.edit_id != NULL || chat.saving_id != NULL)
         return FALSE;
 
     if (selected != NULL && !chat_can_edit (selected))
@@ -210,15 +246,15 @@ chat_begin_edit (const post_t *selected, gboolean require_empty)
 static void
 chat_save_edit (const char *text)
 {
-    if (chat.edit_pending)
+    if (chat.saving_id != NULL)
         return;
     if (chat.session != NULL)
     {
-        chat.edit_pending = TRUE;
+        chat.saving_id = g_strdup (chat.edit_id);
         textarea_set_read_only (chat.area, TRUE);
         if (!mm_session_edit (chat.session, chat.channel, chat.edit_id, text))
         {
-            chat.edit_pending = FALSE;
+            g_clear_pointer (&chat.saving_id, g_free);
             textarea_set_read_only (chat.area, FALSE);
         }
         widget_draw (WIDGET (chat.dlg));
@@ -429,11 +465,33 @@ chat_load_channel (int fd, void *data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static const char *
+chat_composer_key (void)
+{
+    if (chat.thread_active)
+        return chat.thread_id;
+    if (chat.channel == NULL)
+        return NULL;
+    return chat.channel->id != NULL ? chat.channel->id : chat.channel->name;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_save_draft (void)
 {
+    const char *key = chat_composer_key ();
     g_autofree char *draft = chat.edit_id != NULL ? g_strdup (chat.edit_draft)
                                                  : textarea_get_text (chat.area);
+
+    if (chat.edit_id != NULL && key != NULL)
+    {
+        chat_edit_t *edit = g_new0 (chat_edit_t, 1);
+
+        edit->id = g_strdup (chat.edit_id);
+        edit->text = textarea_get_text (chat.area);
+        g_hash_table_replace (chat.edits, g_strdup (key), edit);
+    }
 
     if (chat.thread_active)
         g_hash_table_replace (chat.thread_drafts, g_strdup (chat.thread_id), g_steal_pointer (&draft));
@@ -447,14 +505,34 @@ chat_save_draft (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_restore_draft (void)
+{
+    const char *key = chat_composer_key ();
+    const chat_edit_t *edit = key != NULL ? g_hash_table_lookup (chat.edits, key) : NULL;
+
+    chat_leave_edit ();
+    textarea_set_text (chat.area,
+                       chat.thread_active ? g_hash_table_lookup (chat.thread_drafts, chat.thread_id)
+                              : chat.channel != NULL ? chat.channel->draft : NULL);
+    if (edit != NULL)
+    {
+        chat.edit_id = g_strdup (edit->id);
+        chat.edit_draft = textarea_get_text (chat.area);
+        textarea_set_text (chat.area, edit->text);
+        textarea_move_end (chat.area);
+        textarea_set_read_only (chat.area, chat_saving_edit ());
+        g_hash_table_remove (chat.edits, key);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_focus_composer (gboolean thread)
 {
-    chat_leave_edit ();
     chat.thread_active = thread;
     chat.showing_md = FALSE;
-    textarea_set_text (chat.area,
-                       thread ? g_hash_table_lookup (chat.thread_drafts, chat.thread_id)
-                              : chat.channel != NULL ? chat.channel->draft : NULL);
+    chat_restore_draft ();
     chat_layout ();
     widget_select (WIDGET (chat.area));
     widget_draw (WIDGET (chat.dlg));
@@ -502,7 +580,6 @@ static void
 chat_select_channel (channel_t *channel)
 {
     chat_save_draft ();
-    chat_leave_edit ();
     chat.showing_md = FALSE;
     if (chat.thread_id != NULL)
     {
@@ -516,7 +593,7 @@ chat_select_channel (channel_t *channel)
     chat.channel = channel;
     feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat.session)
                                  : channel != NULL ? channel->posts : NULL);
-    textarea_set_text (chat.area, channel != NULL ? channel->draft : NULL);
+    chat_restore_draft ();
     chat_layout ();
     if (chat.session != NULL)
     {
@@ -541,13 +618,17 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
 
     if (event == MM_EDITED || event == MM_EDIT_FAILED)
     {
-        chat.edit_pending = FALSE;
-        if (chat.edit_id != NULL && channel == chat.channel)
+        const gboolean current = chat_saving_edit ();
+        g_autofree char *id = g_steal_pointer (&chat.saving_id);
+
+        if (current)
         {
             textarea_set_read_only (chat.area, FALSE);
             if (event == MM_EDITED)
                 chat_finish_edit ();
         }
+        else if (event == MM_EDITED)
+            g_hash_table_foreach_remove (chat.edits, chat_edit_has_id, id);
     }
 
     if (event == MM_TRACE && chat_showing_trace ())
@@ -671,7 +752,7 @@ chat_lines (void)
         if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
             chat_frame (WIDGET (chat.thread_feed), " Thread | Esc: Back ", thread_active);
         const char *compose = chat.showing_md ? " Preview "
-            : chat.edit_id != NULL ? (chat.edit_pending ? " Saving edit " : " Edit message ")
+            : chat.edit_id != NULL ? (chat_saving_edit () ? " Saving edit " : " Edit message ")
             : chat.thread_active ? " Reply " : " Compose ";
 
         chat_frame (WIDGET (chat.area), compose, !tree_active);
@@ -813,7 +894,7 @@ chat_layout (void)
 static void
 chat_toggle_md (void)
 {
-    if (chat.edit_id != NULL && chat.edit_pending)
+    if (chat_saving_edit ())
         return;
 
     chat.showing_md = !chat.showing_md;
@@ -837,7 +918,7 @@ chat_pick_emoji (void)
 {
     const char *symbol;
 
-    if (chat.edit_id != NULL && chat.edit_pending)
+    if (chat_saving_edit ())
         return;
     if (chat.showing_md)
         chat_toggle_md ();
@@ -1103,7 +1184,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         {
             if (chat.edit_id != NULL)
             {
-                if (!chat.edit_pending)
+                if (!chat_saving_edit ())
                     chat_finish_edit ();
             }
             else if (chat.thread_id != NULL)
@@ -1270,6 +1351,7 @@ chat_run (void)
     chat.glyph_closed = mc_skin_get ("widget-editor", "tree-closed-char", ">");
     chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "\xe2\x96\xbc");
     chat.channels = g_ptr_array_new_with_free_func (channel_free);
+    chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
     chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     if (*host == '\0')
     {
@@ -1342,6 +1424,8 @@ chat_run (void)
     g_free (chat.thread_id);
     g_free (chat.edit_id);
     g_free (chat.edit_draft);
+    g_free (chat.saving_id);
+    g_hash_table_unref (chat.edits);
     g_hash_table_unref (chat.thread_drafts);
     g_free (chat.glyph_closed);
     g_free (chat.glyph_open);

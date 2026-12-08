@@ -83,6 +83,7 @@ static struct
     gboolean showing_files;
     int files_pages;
     GPtrArray *found;  // mm_found_t of the demo
+    char *open_path;   // a file to be opened when it comes
     char *show_path;   // a picture to be shown when the dialog is idle
     char *goto_id;     // a post to select when its thread is loaded
     gboolean notifications;
@@ -772,7 +773,9 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         const char *path = mm_session_downloaded (chat.session);
 
         // What was saved elsewhere is not to be opened.
-        if (g_str_has_prefix (path, cache))
+        if (g_str_has_prefix (path, cache)
+            && !(attachment_viewable_file (path) && picture_window_arrived (path))
+            && g_strcmp0 (path, chat.open_path) == 0)
         {
             // Not from here: a window would run inside the answer of the network.
             g_free (chat.show_path);
@@ -2131,14 +2134,73 @@ chat_find_file (const char *id)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Where a file to be looked at is or will be. NULL if it has no place. */
+static char *
+chat_cache_file (const post_file_t *file, gboolean *here)
+{
+    char *path = attachment_cache_path (file);
+
+    if (path != NULL && file->data != NULL)
+    {
+        // The demo has the file itself.
+        gsize len;
+        const char *bytes = g_bytes_get_data (file->data, &len);
+
+        (void) g_file_set_contents (path, bytes, (gssize) len, NULL);
+    }
+    *here = path != NULL && g_file_test (path, G_FILE_TEST_EXISTS);
+    return path;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_takes_picture (const char *name)
+{
+    return attachment_viewable_name (name) && attachment_is_picture (name);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* From the picture shown to another one in the list of files */
+static char *
+chat_step_picture (int direction, gboolean *here)
+{
+    const files_row_t *row = files_table_step (chat.files, direction, chat_takes_picture);
+    const post_file_t *file = row != NULL ? chat_find_file (row->file_id) : NULL;
+    char *path;
+
+    // The list goes on with older posts.
+    if (direction > 0 && chat.session != NULL
+        && (row == NULL || table_get_current (chat.files) + 3 >= files_table_count ()))
+        mm_session_older (chat.session, chat.channel);
+    if (file == NULL)
+        return NULL;
+
+    path = chat_cache_file (file, here);
+    if (path != NULL && !*here && chat.session != NULL)
+        (void) mm_session_download (chat.session, file->id, path);
+    return path;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* Show a file that is here. */
 static void
 chat_view_file (const char *path)
 {
+    const gboolean from_list = widget_get_state (WIDGET (chat.files), WST_VISIBLE);
+    g_autofree char *external = NULL;
+
     if (!attachment_viewable_file (path))
+    {
         message (D_ERROR, _ ("Open file"), "%s", _ ("The file is not what its name says."));
-    else if (!attachment_is_picture (path) || !picture_window_run (path))
-        browser_open (path);
+        return;
+    }
+    external = attachment_is_picture (path)
+        ? picture_window_run (path, from_list ? chat_step_picture : NULL) : g_strdup (path);
+    if (external != NULL)
+        browser_open (external);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2155,16 +2217,10 @@ chat_open_file (const char *file_id)
         return;
     if (attachment_viewable_name (file->name))
     {
-        path = attachment_cache_path (file);
-        if (path != NULL && file->data != NULL)
-        {
-            // The demo has the file itself.
-            gsize len;
-            const char *bytes = g_bytes_get_data (file->data, &len);
+        gboolean here;
 
-            (void) g_file_set_contents (path, bytes, (gssize) len, NULL);
-        }
-        if (path != NULL && g_file_test (path, G_FILE_TEST_EXISTS))
+        path = chat_cache_file (file, &here);
+        if (here)
         {
             chat_view_file (path);
             return;
@@ -2179,8 +2235,11 @@ chat_open_file (const char *file_id)
         if (query_dialog (_ ("Save file"), question, 0, 2, _ ("&Save"), _ ("&Cancel")) != 0)
             return;
     }
-    if (path != NULL && chat.session != NULL)
-        (void) mm_session_download (chat.session, id, path);
+    if (path != NULL && chat.session != NULL && mm_session_download (chat.session, id, path))
+    {
+        g_free (chat.open_path);
+        chat.open_path = g_steal_pointer (&path);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2748,6 +2807,7 @@ chat_run (void)
     files_table_done ();
     g_free (chat.goto_id);
     g_free (chat.show_path);
+    g_free (chat.open_path);
     g_ptr_array_unref (chat.found);
     g_hash_table_unref (chat.edits);
     g_hash_table_unref (chat.attached);

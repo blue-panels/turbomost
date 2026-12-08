@@ -5,8 +5,14 @@
 
 #include "lib/global.h"
 
-/* Show the picture until a key or a click. FALSE if it cannot be shown here, or if the user asks
-   for another program to show it. */
-gboolean picture_window_run (const char *path);
+/* The path of the picture before this one (-1) or after it (1), NULL for none. It may be on its way:
+   picture_window_arrived () tells that it is here. */
+typedef char *(*picture_step_fn) (int direction, gboolean *here);
+
+/* Show the picture until a key or a click; with a step the arrows go to other pictures. Returns the
+   path of a picture for another program to show: the user asks for it, or the terminal cannot. */
+char *picture_window_run (const char *path, picture_step_fn step);
+/* A file has come. FALSE if no picture is shown now. */
+gboolean picture_window_arrived (const char *path);
 
 #endif

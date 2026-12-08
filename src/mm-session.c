@@ -1717,6 +1717,12 @@ mm_session_download (mm_session_t *session, const char *file_id, const char *pat
 
     if (!session->ready || !mm_available (session))
         return FALSE;
+    // Asked for again, it is still one file.
+    if (session->file_active != NULL && g_strcmp0 (session->file_active->path, path) == 0)
+        return TRUE;
+    for (GList *l = session->file_queue.head; l != NULL; l = g_list_next (l))
+        if (g_strcmp0 (((const mm_file_job_t *) l->data)->path, path) == 0)
+            return TRUE;
     job = g_new0 (mm_file_job_t, 1);
     job->file_id = g_strdup (file_id);
     job->path = g_strdup (path);

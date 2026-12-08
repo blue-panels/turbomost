@@ -1036,8 +1036,57 @@ def exercise_picture(executable, skins):
             chat.size(100, 30)
             chat.until(lambda: "10Quit" in chat.screen.display[-1], "The screen did not come back")
 
+            # In the list of files the arrows go from picture to picture, past a document.
+            document = Path(home) / "between.pdf"
+            document.write_bytes(b"%PDF-1.4\n")
+            picture = Path(home) / "picture.png"
+            for number, data in ((2, document), (3, None)):
+                if data is None:
+                    picture.write_bytes(png(120, 300))
+                xclip = tools / "xclip"
+                target, content = (("text/uri-list", f"echo {data.as_uri()}") if data else
+                                   ("image/png", 'cat "$HOME/picture.png"'))
+                xclip.write_text(f'#!/bin/sh\nif [ "$5" = TARGETS ]; then echo {target}; else {content}; fi\n',
+                                 encoding="utf-8")
+                time.sleep(1.1)  # the names of pasted pictures differ by the second
+                chat.click(40, 27)
+                chat.send("\x16")
+                chat.until(lambda: any("Esc: remove" in row for row in chat.screen.display), "Nothing pasted")
+                chat.send("\r")
+                chat.until(lambda: f"Files {number} " in chat.screen.display[1], "The file was not sent")
+            chat.send("\x1bf")
+            chat.until(lambda: "From" in chat.screen.display[2], "No list of files")
+            chat.click(30, 4)
+            arrows = lambda: any("Arrows: other" in row for row in chat.screen.display)
+            chat.until(arrows, "The picture did not open from the list")
+
+            def size():
+                row = next(y for y, line in enumerate(chat.screen.display) if "Arrows: other" in line)
+                left = chat.cell_column(row, "Arrows: other") - 3
+                return row - max(y for y in range(row) if chat.screen.buffer[y][left].data == "\u256d") - 1
+
+            chat.until(lambda: size() == 15, "The new picture is not 300 pixels high")
+            for key, lines in (("\x1bOB", 10), ("\x1bOB", 10), ("\x1bOC", 10), ("\x1bOA", 15),
+                               ("\x1bOD", 15), ("\x1bOC", 10)):
+                del chat.output[:]
+                chat.send(key)
+                chat.until(lambda: arrows() and size() == lines, f"{key!r} did not show the other picture")
+                time.sleep(0.1)
+                chat.read(0.05)
+                assert not opened.exists()
+            # What was under a larger picture is drawn again.
+            chat.send("x")
+            chat.until(lambda: not arrows(), "A key did not close the picture")
+            chat.until(lambda: "From" in chat.screen.display[2] and "between.pdf" in chat.screen.display[4],
+                       "The list did not come back")
+            chat.send("\x1b")
+            chat.expect("feed", ".png (")
+
             assert not opened.exists()
-            show()
+            chat.click(chat.cell_column(1, "Files") + 1, 2)
+            chat.until(lambda: "From" in chat.screen.display[2], "No list of files")
+            chat.send("\x1bOH\r")
+            chat.until(arrows, "Enter did not open the picture")
             chat.send("\r")
             chat.until(lambda: opened.exists() and opened.read_text().strip().endswith(".png"),
                        "Enter did not open the picture in a program")

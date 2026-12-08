@@ -547,7 +547,9 @@ test_files (const char *dir, const char *token)
     g_assert_false (g_file_test (path, G_FILE_TEST_EXISTS));
     g_assert_cmpuint (events[MM_FILE], ==, 0);
     g_assert_true (mm_session_download (session, "f2", path));
+    g_assert_true (mm_session_download (session, "f2", path));
     respond ("GET", "/files/f2", 200, "text");
+    g_assert_null (worker->file);
     g_assert_cmpuint (events[MM_FILE], ==, 1);
     g_assert_cmpstr (mm_session_downloaded (session), ==, path);
     g_assert_true (g_file_get_contents (path, &got, NULL, NULL));

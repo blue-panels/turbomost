@@ -193,6 +193,27 @@ files_table_current (const WTable *table)
 
 /* --------------------------------------------------------------------------------------------- */
 
+const files_row_t *
+files_table_step (WTable *table, int direction, gboolean (*takes) (const char *name))
+{
+    const int shown = table->qs_rows != NULL ? (int) table->qs_rows->len : (int) files_rows->len;
+
+    for (int i = table->current + direction; i >= 0 && i < shown; i += direction)
+    {
+        const int row = table->qs_rows != NULL ? g_array_index (table->qs_rows, int, i) : i;
+        const files_row_t *file = g_ptr_array_index (files_rows, row);
+
+        if (takes (file->name))
+        {
+            table_set_current (table, row);
+            return file;
+        }
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 files_table_done (void)
 {

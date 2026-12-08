@@ -732,19 +732,35 @@ mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static gboolean
+mm_spawn (char **argv)
+{
+    return g_spawn_async (NULL, argv, NULL,
+                          G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
+                          | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 mm_desktop_notify (const mm_session_t *session, const channel_t *channel)
 {
+    char player[] = "canberra-gtk-play";
+    char id[] = "--id=message-new-instant";
+    char *play[] = { player, id, NULL };
     char command[] = "notify-send";
-    char hint[] = "--hint=string:sound-name:message-new-instant";
+    char with_sound[] = "--hint=string:sound-name:message-new-instant";
+    char silent[] = "--hint=boolean:suppress-sound:true";
     char separator[] = "--";
     char message[] = "New Mattermost message";
-    char *argv[] = { command, hint, separator, channel->name, message, NULL };
+    char *argv[] = { command, with_sound, separator, channel->name, message, NULL };
 
-    if (session->notifications)
-        g_spawn_async (NULL, argv, NULL,
-                       G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
-                       NULL, NULL, NULL, NULL);
+    if (!session->notifications)
+        return;
+    // Not every desktop plays the sound it is asked for.
+    if (mm_spawn (play))
+        argv[1] = silent;
+    (void) mm_spawn (argv);
 }
 
 /* --------------------------------------------------------------------------------------------- */

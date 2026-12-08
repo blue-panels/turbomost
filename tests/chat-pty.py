@@ -1132,6 +1132,72 @@ def exercise_files(executable, skins):
             chat.click(chat.cell_column(row, "document") + 1, row + 1)
             chat.until(lambda: opened.exists() and "a document.pdf" in opened.read_text(),
                        "The document did not open")
+
+            # The tab of files
+            chat.click(30, 21)
+            chat.send("\x05" + "\x7f" * 20 + "words only\r")
+            chat.expect("feed", "words only")
+            assert "[ Files 2 ]" in chat.screen.display[1]
+            assert "[ Messages ]" in chat.screen.display[1]
+            chat.click(chat.cell_column(1, "Files") + 1, 2)
+            shown("From")
+            rows = [line[25:] for line in chat.screen.display[3:5]]
+            assert "a document.pdf" in rows[0] and "screen" in rows[1], rows
+            chat.until(lambda: "words only" not in chat.text("feed"), "The messages are still there")
+
+            # A click and Enter open a file, letters filter the names.
+            opened.unlink()
+            chat.click(30, 4)
+            chat.until(lambda: opened.exists() and "a document.pdf" in opened.read_text(),
+                       "A click did not open the file")
+            chat.send("scn")
+            shown("a document.pdf", False)
+            shown("screen")
+            opened.unlink()
+            chat.send("\r")
+            chat.until(lambda: opened.exists() and "screenshot-" in opened.read_text(),
+                       "Enter did not open the file filtered")
+            chat.send("\x1b")
+            shown("a document.pdf")
+
+            # From a file to its message
+            chat.send("\x1bOH\x1b[15~")
+            chat.expect("feed", "words only", "a document.pdf (")
+            chat.until(lambda: any(chat.screen.buffer[y][25].data == "\u258c" and "a document.pdf" in row
+                                   for y, row in enumerate(chat.screen.display)),
+                       "F5 did not select the message of the file")
+
+            # Esc and another channel bring the messages back, a message sent too.
+            chat.send("\x1bf")
+            shown("From")
+            chat.send("\x1b")
+            chat.expect("feed", "words only")
+            chat.send("\x1bf")
+            shown("From")
+            chat.click(4, 5)
+            chat.header("# dev")
+            shown("From", False)
+            assert "[ Files ]" in chat.screen.display[1]
+            chat.send("\x1bf")
+            shown("No files in the messages loaded")
+            chat.click(30, 21)
+            chat.send("from files\r")
+            chat.expect("feed", "from files")
+            # The thread and the files side by side
+            chat.click(4, 4)
+            chat.header("# general")
+            chat.click(30, 21)
+            chat.send("\x1bOR")
+            shown("Reply")
+            chat.send("\x1bf")
+            time.sleep(0.3)
+            chat.size(120, 30)
+            shown("From")
+            shown("Thread |")
+            chat.size(40, 10)
+            time.sleep(0.3)
+            chat.size(80, 24)
+            shown("10Quit")
             chat.finish()
         finally:
             chat.close()

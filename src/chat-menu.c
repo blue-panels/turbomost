@@ -63,6 +63,7 @@ menu_view_entries (void *data)
 {
     const gboolean *notifications = data;
     const item_t items[] = {
+        { N_ ("&Files of the channel"), CK_ChatFiles },
         { N_ ("&Skin..."), CK_ChatSkin },
         { N_ ("&Connection log"), CK_ChatLog },
         { *notifications ? N_ ("&Notifications: on") : N_ ("&Notifications: off"),

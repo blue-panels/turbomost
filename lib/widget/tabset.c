@@ -105,12 +105,7 @@ tabset_tab_width (const tabset_tab_t *tab)
 static gboolean
 tabset_overflow (const WTabset *t)
 {
-    int width = 0;
-    guint i;
-
-    for (i = 0; i < t->tabs->len; i++)
-        width += tabset_tab_width (tabset_tab (t, (int) i)) + (i > 0 ? t->gap : 0);
-    return width > WIDGET (t)->rect.cols;
+    return tabset_get_row_width (t) > CONST_WIDGET (t)->rect.cols;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -660,6 +655,22 @@ void
 tabset_set_gap (WTabset *t, int gap)
 {
     t->gap = MAX (gap, 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/**
+ * Get the columns a row of all the tabs takes.
+ */
+int
+tabset_get_row_width (const WTabset *t)
+{
+    int width = 0;
+    guint i;
+
+    for (i = 0; i < t->tabs->len; i++)
+        width += tabset_tab_width (tabset_tab (t, (int) i)) + (i > 0 ? t->gap : 0);
+    return width;
 }
 
 /* --------------------------------------------------------------------------------------------- */

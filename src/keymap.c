@@ -59,7 +59,8 @@ static const binding_t chat_keys[] = {
     { "Copy", "f8; ctrl-insert; ctrl-c" }, { "Cut", "shift-delete; ctrl-x" },
     { "Delete", "delete" },    { "NextUnread", "alt-n" },
     { "SearchAll", "shift-f7; f17; f19" }, { "PasteAny", "ctrl-v" },
-    { "Attach", "alt-a" },     { "OpenFile", "alt-o" }, { NULL, NULL },
+    { "Attach", "alt-a" },     { "OpenFile", "alt-o" }, { "Files", "alt-f" },
+    { NULL, NULL },
 };
 static const binding_t feed_keys[] = {
     { "Up", "up" },            { "Down", "down" },     { "PageUp", "pgup" },
@@ -103,7 +104,7 @@ keymap_register_commands (void)
     static const char *const names[] = {
         "Thread", "Reply", "Emoji", "Preview", "NewLine",
         "NextUnread", "Skin", "ConnectionLog", "Notifications", "SearchAll",
-        "Attach", "PasteAny", "OpenFile",
+        "Attach", "PasteAny", "OpenFile", "Files",
     };
     guint i;
 

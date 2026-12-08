@@ -51,6 +51,7 @@ void tabset_set_transparent (WTabset *t, gboolean transparent);
 void tabset_set_gap (WTabset *t, int gap);
 void tabset_set_vertical (WTabset *t, gboolean vertical);
 int tabset_get_width (const WTabset *t);
+int tabset_get_row_width (const WTabset *t);
 int tabset_tab_at (const WTabset *t, int x);
 int tabset_tab_at_line (const WTabset *t, int y);
 

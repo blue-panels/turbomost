@@ -3,7 +3,7 @@ json_glib = dependency('json-glib-1.0')
 gio = dependency('gio-2.0')
 
 turbomost = executable('turbomost',
-  'main.c', 'keymap.c', 'feed.c', 'chat.c', 'chat-menu.c', 'skin-picker.c', 'skin-color.c', 'search-window.c', 'fuzzy.c', 'attachment.c', 'picture-window.c', 'emoji-picker.c', 'clipboard.c', 'browser.c', 'model.c', 'login.c', 'oauth.c', 'desktop-login.c',
+  'main.c', 'keymap.c', 'feed.c', 'chat.c', 'chat-menu.c', 'skin-picker.c', 'skin-color.c', 'search-window.c', 'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'emoji-picker.c', 'clipboard.c', 'browser.c', 'model.c', 'login.c', 'oauth.c', 'desktop-login.c',
   'mm-api.c', 'mm-json.c', 'mm-session.c',
   c_args: ['-DSYSCONFDIR="@0@/"'.format(pkgsysconfdir), '-DDATADIR="@0@/"'.format(pkgdatadir),
            '-DLOCALEDIR="@0@"'.format(localedir)],

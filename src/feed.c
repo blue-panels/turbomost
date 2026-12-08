@@ -67,6 +67,9 @@ struct WFeed
     gboolean framed;
     int hover_x, hover_y;
     int reply_hover_color;
+    char *selected_char;
+    char *bullet_char;
+    char quote_char[7];  // a UTF-8 character of the frames
     GRegex *markdown_inline;
     int markdown_colors[FEED_STYLE_COUNT];
 };
@@ -302,12 +305,14 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
     {
         line = lead + (lead[1] == ' ' ? 2 : 1);
         base = FEED_QUOTE;
-        feed_markdown_append (text, styles, "\xe2\x94\x82 ", 4, base);
+        feed_markdown_append (text, styles, f->quote_char, strlen (f->quote_char), base);
+        feed_markdown_append (text, styles, " ", 1, base);
     }
     else if ((lead[0] == '-' || lead[0] == '*' || lead[0] == '+') && lead[1] == ' ')
     {
         feed_markdown_append (text, styles, line, (gsize) (lead - line), base);
-        feed_markdown_append (text, styles, "\xe2\x80\xa2 ", 4, base);
+        feed_markdown_append (text, styles, f->bullet_char, strlen (f->bullet_char), base);
+        feed_markdown_append (text, styles, " ", 1, base);
         line = lead + 2;
     }
 
@@ -576,7 +581,7 @@ feed_draw (WFeed *f)
         {
             widget_gotoyx (f, y, 0);
             tty_setcolor (f->selection_color);
-            tty_print_anychar (0x258c);
+            tty_print_string (str_term_trim (f->selected_char, 1));
         }
         const int row_x = feed_row_x (row, r->cols);
 
@@ -756,6 +761,8 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         g_ptr_array_free (f->rows, TRUE);
         g_free (f->root_id);
         g_free (f->selected_id);
+        g_free (f->selected_char);
+        g_free (f->bullet_char);
         g_clear_pointer (&f->preview, post_free);
         g_regex_unref (f->markdown_inline);
         return MSG_HANDLED;
@@ -888,6 +895,14 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static int
+feed_skin_color (const char *name, int fallback)
+{
+    return mc_skin_color_is_set ("editor", name) ? mc_skin_color_get ("editor", name) : fallback;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 WFeed *
 feed_new (int y, int x, int lines, int cols)
 {
@@ -914,11 +929,7 @@ feed_new (int y, int x, int lines, int cols)
     f->markdown_colors[FEED_LINK] = tty_color_pair_compose (EDITOR_NORMAL_COLOR,
                                                            EDITOR_NORMAL_COLOR, "underline", FALSE);
     f->markdown_colors[FEED_QUOTE] = EDITOR_FRAME_COLOR;
-    char magenta[] = "magenta";
-    g_autofree char *reply_bg = g_strdup (tty_color_pair_background (EDITOR_NORMAL_COLOR));
-    const tty_color_pair_t reply_color = { .fg = magenta, .bg = reply_bg };
-
-    f->markdown_colors[FEED_REPLY] = tty_try_alloc_color_pair (&reply_color, FALSE);
+    f->markdown_colors[FEED_REPLY] = feed_skin_color ("chatreply", EDITOR_FRAME_ACTIVE_COLOR);
     for (guint i = 0; i < FEED_STYLE_COUNT; i++)
         if (f->markdown_colors[i] < 0)
             f->markdown_colors[i] = EDITOR_NORMAL_COLOR;
@@ -926,12 +937,10 @@ feed_new (int y, int x, int lines, int cols)
                                                    EDITOR_NORMAL_COLOR, "underline", FALSE);
     if (f->reply_hover_color < 0)
         f->reply_hover_color = f->markdown_colors[FEED_REPLY];
-    char cyan[] = "brightcyan";
-    const tty_color_pair_t marker = { .fg = cyan, .bg = reply_bg };
-
-    f->selection_color = tty_try_alloc_color_pair (&marker, FALSE);
-    if (f->selection_color < 0)
-        f->selection_color = EDITOR_WHITESPACE_COLOR;
+    f->selection_color = feed_skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
+    f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
+    f->bullet_char = mc_skin_get ("widget-editor", "chat-bullet-char", "*");
+    f->quote_char[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_VERT], f->quote_char)] = '\0';
     f->frame_color = EDITOR_FRAME_COLOR;
     f->bar = scrollbar_new (y, x + cols - 1, lines, SCROLLBAR_VERTICAL);
     scrollbar_set_client (f->bar, WIDGET (f));

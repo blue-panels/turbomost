@@ -651,6 +651,41 @@ def exercise(executable, skins, cols, rows):
             chat.close()
 
 
+def exercise_custom(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        (data / "skins").mkdir(parents=True)
+        skin = (Path(skins) / "skins" / "default.ini").read_text(encoding="utf-8")
+        for key, value in (("lefttop", "A"), ("vert", "!"), ("chatreply", "red;"),
+                           ("chatselected", "green;"), ("chat-selected-char", "S"),
+                           ("chat-bullet-char", "B")):
+            skin, count = re.subn(rf"(?m)^(\s*{key} =).*$", rf"\1 {value}", skin, count=1)
+            assert count == 1, key
+        (data / "skins" / "custom.ini").write_text(skin, encoding="utf-8")
+        (data / "ini").write_text("[turbomost]\nskin=custom\n", encoding="utf-8")
+        chat = Chat(executable, skins, 100, 24, home)
+        try:
+            chat.header("# general")
+            assert chat.screen.display[1][24] == "A"
+            chat.send("\x1b[200~- item\n> quote\x1b[201~\r")
+            chat.expect("feed", "B item", "! quote")
+            row = next(y for y, line in enumerate(chat.screen.display) if "B item" in line)
+            chat.click(40, row + 1)
+            chat.until(lambda: chat.screen.buffer[row][25].data == "S", "The skin did not set the marker")
+            assert chat.screen.buffer[row][25].fg == "green"
+            chat.send("\x1b[15~")
+            chat.header("Thread")
+            chat.send("answer\r")
+            chat.expect("feed", "answer")
+            chat.send("\x1b")
+            chat.expect("feed", ">>> 1 reply")
+            row = next(y for y, line in enumerate(chat.screen.display) if ">>> 1 reply" in line)
+            assert chat.screen.buffer[row][chat.cell_column(row, ">>>")].fg == "red"
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_private_token(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -717,6 +752,8 @@ if __name__ == "__main__":
     program = os.path.abspath(sys.argv[1])
     if len(sys.argv) == 3:
         exercise_private_token(program, sys.argv[2])
+    elif sys.argv[3] == "--custom":
+        exercise_custom(program, sys.argv[2])
     elif sys.argv[3] == "--login":
         exercise_login(program, sys.argv[2])
     elif sys.argv[3] == "--login-password":

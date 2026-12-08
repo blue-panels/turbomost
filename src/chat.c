@@ -72,6 +72,10 @@ static struct
     GHashTable *thread_drafts;
     char *glyph_closed;
     char *glyph_open;
+    char *glyph_direct;
+    char *glyph_group;
+    char *glyph_public;
+    char *glyph_private;
 } chat;
 
 /* --------------------------------------------------------------------------------------------- */
@@ -352,13 +356,13 @@ chat_tree_refresh (const mctree_node_t *selected)
         if (mctree_node_expandable (node))
             marker = node->expanded ? chat.glyph_open : chat.glyph_closed;
         else if (channel != NULL && channel->type == 'D')
-            marker = "\xf0\x9f\x91\xa4"; /* Bust in silhouette */
+            marker = chat.glyph_direct;
         else if (channel != NULL && channel->type == 'G')
-            marker = "\xf0\x9f\x91\xa5"; /* Busts in silhouette */
+            marker = chat.glyph_group;
         else if (channel != NULL && channel->type == 'O')
-            marker = "#";
+            marker = chat.glyph_public;
         else if (channel != NULL && channel->type == 'P')
-            marker = "\xf0\x9f\x94\x92"; /* Lock */
+            marker = chat.glyph_private;
 
         if (channel != NULL && channel->mentions > 0)
             badge = g_strdup_printf (" [@%" G_GINT64_FORMAT "]", channel->mentions);
@@ -1341,7 +1345,11 @@ chat_run (void)
         mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
 
     chat.glyph_closed = mc_skin_get ("widget-editor", "tree-closed-char", ">");
-    chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "\xe2\x96\xbc");
+    chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "v");
+    chat.glyph_direct = mc_skin_get ("widget-editor", "chat-direct-char", "@");
+    chat.glyph_group = mc_skin_get ("widget-editor", "chat-group-char", "&");
+    chat.glyph_public = mc_skin_get ("widget-editor", "chat-public-char", "#");
+    chat.glyph_private = mc_skin_get ("widget-editor", "chat-private-char", "*");
     chat.channels = g_ptr_array_new_with_free_func (channel_free);
     chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
     chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
@@ -1421,4 +1429,8 @@ chat_run (void)
     g_hash_table_unref (chat.thread_drafts);
     g_free (chat.glyph_closed);
     g_free (chat.glyph_open);
+    g_free (chat.glyph_direct);
+    g_free (chat.glyph_group);
+    g_free (chat.glyph_public);
+    g_free (chat.glyph_private);
 }

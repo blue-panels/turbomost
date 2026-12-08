@@ -9,6 +9,9 @@ if python.found()
   test('chat-pty-private-token', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc'],
   )
+  test('chat-pty-custom', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--custom'],
+  )
   test('chat-pty-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login'],
   )

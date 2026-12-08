@@ -24,6 +24,9 @@ if python.found()
   test('chat-pty-servers', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--servers'],
   )
+  test('chat-pty-notify', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--notify'],
+  )
   test('chat-pty-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login'],
   )

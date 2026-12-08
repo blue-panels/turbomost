@@ -29,6 +29,7 @@
 #include "keymap.h"
 #include "login.h"
 #include "mm-session.h"
+#include "notify-window.h"
 #include "pick-window.h"
 #include "picture-window.h"
 #include "search-window.h"
@@ -2976,58 +2977,103 @@ chat_leave (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-chat_notify_rules (void)
+chat_save_config (void)
 {
-    static const notify_t common[] = { NOTIFY_DEFAULT, NOTIFY_MENTIONS, NOTIFY_NONE };
-    const char *common_items[] = { _ ("Direct messages and mentions"), _ ("Mentions only"),
-                                   _ ("Nothing") };
-    const char *channel_items[] = { _ ("As in all conversations"), _ ("Every message"),
-                                    _ ("Mentions only"), _ ("Nothing") };
-    channel_t *channel = chat.channel;
-    const notify_t rule = chat_notify_rule (CONFIG_APP_SECTION, "notify");
-    int all = rule == NOTIFY_MENTIONS ? 1 : rule == NOTIFY_NONE ? 2 : 0;
-    int one = channel != NULL ? (int) channel->notify : 0;
-    g_autofree char *title = channel != NULL ? g_strdup (str_trunc (channel->name, 40)) : NULL;
-    quick_widget_t widgets[] = {
-        QUICK_START_GROUPBOX (title),
-        QUICK_RADIO (G_N_ELEMENTS (channel_items), channel_items, &one, NULL),
-        QUICK_STOP_GROUPBOX,
-        QUICK_START_GROUPBOX (_ ("All conversations")),
-        QUICK_RADIO (G_N_ELEMENTS (common_items), common_items, &all, NULL),
-        QUICK_STOP_GROUPBOX,
-        QUICK_BUTTONS_OK_CANCEL,
-        QUICK_END,
-    };
-    quick_dialog_t dialog = {
-        .rect = { -1, -1, 0, MIN (COLS, 50) },
-        .title = _ ("Notifications"),
-        .widgets = widgets,
-    };
+    if (!mc_config_save_file (mc_global.main_config, NULL))
+        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
+}
 
-    if (chat.session == NULL || channel == NULL)
-    {
-        message (0, _ ("Notifications"), "%s", _ ("No conversation is open."));
-        return;
-    }
-    if (quick_dialog (&dialog) == B_CANCEL)
-        return;
+/* --------------------------------------------------------------------------------------------- */
 
-    // The network goes on while the dialog is open, but no channel is freed.
-    channel->notify = (notify_t) one;
-    chat_set_notify_rule (NOTIFY_SECTION, channel->id, channel->notify);
-    chat_set_notify_rule (CONFIG_APP_SECTION, "notify", common[all]);
+static void
+chat_set_common_rule (notify_t rule)
+{
+    chat_set_notify_rule (CONFIG_APP_SECTION, "notify", rule);
     for (guint i = 0; i < chat.servers->len; i++)
     {
         const chat_server_t *server = g_ptr_array_index (chat.servers, i);
 
         if (server->session != NULL)
-            mm_session_set_notify_rule (server->session, common[all]);
+            mm_session_set_notify_rule (server->session, rule);
     }
-    if (!mc_config_save_file (mc_global.main_config, NULL))
-        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
-    else if (!chat.notifications)
-        message (0, _ ("Notifications"), "%s",
-                 _ ("They are all off now. Turn them on in the menu View."));
+    chat_save_config ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_set_channel_rule (const notify_entry_t *entry)
+{
+    if (entry->channel != NULL)
+        entry->channel->notify = entry->rule;
+    // The channels of the demo have no IDs.
+    if (entry->id != NULL)
+    {
+        chat_set_notify_rule (NOTIFY_SECTION, entry->id, entry->rule);
+        chat_save_config ();
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_set_notifications (gboolean enabled)
+{
+    if (chat.notifications != enabled)
+        chat_toggle_notifications ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_notify_rules (void)
+{
+    static const notify_actions_t actions = {
+        chat_set_notifications, chat_set_common_rule, chat_set_channel_rule
+    };
+    g_autoptr (GPtrArray) entries = g_ptr_array_new_with_free_func (notify_entry_free);
+    g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+    g_auto (GStrv) keys = mc_config_get_keys (mc_global.main_config, NOTIFY_SECTION, NULL);
+    const channel_t *channel;
+
+    for (guint i = 0; i < MAX (1, chat.servers->len); i++)
+    {
+        const chat_server_t *server =
+            chat.servers->len != 0 ? g_ptr_array_index (chat.servers, i) : NULL;
+        const GPtrArray *channels = server == NULL ? chat.channels
+            : server->listed ? mm_session_channels (server->session) : NULL;
+
+        for (guint j = 0; channels != NULL && j < channels->len; j++)
+        {
+            channel_t *each = g_ptr_array_index ((GPtrArray *) channels, j);
+
+            g_ptr_array_add (entries, notify_entry_new (each, each->id,
+                                                        server != NULL ? server->name : NULL,
+                                                        each->notify));
+            if (each->id != NULL)
+                g_hash_table_add (ids, each->id);
+        }
+    }
+    // Rules of channels left and of servers with no connection
+    for (char **key = keys; key != NULL && *key != NULL; key++)
+    {
+        const notify_t rule = chat_notify_rule (NOTIFY_SECTION, *key);
+
+        if (rule != NOTIFY_DEFAULT && !g_hash_table_contains (ids, *key))
+            g_ptr_array_add (entries, notify_entry_new (NULL, *key, NULL, rule));
+    }
+
+    channel = notify_window_run (entries, chat_many_servers (), chat.notifications,
+                                 chat_notify_rule (CONFIG_APP_SECTION, "notify"), chat.channel,
+                                 &actions);
+    if (channel != NULL)
+    {
+        mctree_node_t *node = chat_tree_find (chat.tree->root, channel);
+
+        if (node != NULL)
+            chat_open_node (node);
+        widget_select (WIDGET (chat.area));
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */

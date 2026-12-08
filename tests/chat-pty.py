@@ -1352,6 +1352,78 @@ def exercise_servers(executable, skins):
             chat.close()
 
 
+def exercise_notify(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        ini = Path(home) / "turbomost" / "ini"
+        ini.parent.mkdir()
+        # A rule of a channel that is not there
+        ini.write_text("[turbomost]\n[notify]\nlostchannel=all\n", encoding="utf-8")
+        chat = Chat(executable, skins, 80, 24, home)
+        row = lambda name: next((r for r in chat.screen.display if name in r), "")
+
+        def shown(name, *texts):
+            chat.until(lambda: all(text in row(name) for text in texts),
+                       f"Expected {texts!r} in the row of {name}")
+
+        def closed(text):
+            chat.until(lambda: not any(text in r for r in chat.screen.display), f"{text} is still there")
+
+        try:
+            chat.header("# general")
+            chat.click(chat.cell_column(0, "Channel") + 1, 1)
+            shown("Notifications...", "Notifications...")
+            chat.send("o")
+            shown("ALL NOTIFICATIONS", "[x]", "On")
+            shown("COMMON RULE", "[x]", "Direct messages, mentions")
+            shown("lostchannel", "[x]", "Every message", "own")
+            shown("# dev", "[x]", "Mentions only", "common")
+
+            # The cursor is on the channel shown: turn it off and on, then change its rule.
+            chat.send(" ")
+            chat.until(lambda: any("# general" in r and "Nothing" in r and "own" in r
+                                   for r in chat.screen.display), "Space did not turn it off")
+            chat.send(" ")
+            chat.until(lambda: any("# general" in r and "Mentions only" in r and "common" in r
+                                   for r in chat.screen.display), "Space did not turn it on")
+            chat.send("\r")
+            shown("By the common rule", "By the common rule")
+            chat.send("\x1bOB\r")
+            chat.until(lambda: any("# general" in r and "Every message" in r and "own" in r
+                                   for r in chat.screen.display), "The rule did not change")
+
+            # The common rule and the switch
+            chat.send("\x1bOH\x1bOB\x1b[3~")
+            shown("COMMON RULE", "[ ]", "Nothing")
+            shown("# dev", "[ ]", "Nothing", "common")
+            assert "notify=none" in ini.read_text(encoding="utf-8")
+            chat.send("\x1bOA ")
+            shown("ALL NOTIFICATIONS", "[ ]", "Off")
+            assert "notifications=false" in ini.read_text(encoding="utf-8")
+
+            # Find by name, forget the rule of the lost channel, then go to a channel.
+            chat.send("lost")
+            closed("# dev")
+            chat.send("\x1bOF\r")
+            shown("By the common rule", "By the common rule")
+            chat.send("\x1bOH\r")
+            shown("lostchannel", "common")
+            assert "lostchannel" not in ini.read_text(encoding="utf-8")
+            chat.send("\x1b")
+            time.sleep(0.5)
+            shown("# dev", "common")
+            chat.size(120, 30)
+            shown("# dev", "common")
+            chat.send("dev")
+            closed("lostchannel")
+            chat.send("\x1bOF")
+            button = next(y for y, r in enumerate(chat.screen.display) if "Go to" in r)
+            chat.click(chat.cell_column(button, "Go to") + 1, button + 1)
+            chat.header("# dev")
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_login(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -1412,6 +1484,8 @@ if __name__ == "__main__":
         exercise_menu(program, sys.argv[2])
     elif sys.argv[3] == "--servers":
         exercise_servers(program, sys.argv[2])
+    elif sys.argv[3] == "--notify":
+        exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":
         exercise_login(program, sys.argv[2])
     elif sys.argv[3] == "--login-password":

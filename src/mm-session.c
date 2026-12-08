@@ -736,9 +736,10 @@ static void
 mm_desktop_notify (const mm_session_t *session, const channel_t *channel)
 {
     char command[] = "notify-send";
+    char hint[] = "--hint=string:sound-name:message-new-instant";
     char separator[] = "--";
     char message[] = "New Mattermost message";
-    char *argv[] = { command, separator, channel->name, message, NULL };
+    char *argv[] = { command, hint, separator, channel->name, message, NULL };
 
     if (session->notifications)
         g_spawn_async (NULL, argv, NULL,

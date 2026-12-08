@@ -812,12 +812,9 @@ def exercise_menu(executable, skins):
             assert "skin=sand256" in (data / "ini").read_text(encoding="utf-8")
 
             view("n")
-            chat.until(lambda: "notifications=false" in (data / "ini").read_text(encoding="utf-8"),
-                       "The menu did not turn notifications off")
-            chat.click(chat.cell_column(0, "View") + 1, 1)
-            shown("Notifications: off")
+            shown("ALL THE OTHERS")
             chat.send("\x1b")
-            shown("Notifications: off", False)
+            shown("ALL THE OTHERS", False)
 
             # Typing in the tree finds a channel, and opens none until Enter.
             chat.send("\tdev")
@@ -1382,7 +1379,6 @@ def exercise_notify(executable, skins):
             shown("Notifications...", "Notifications...")
             chat.send("o")
             # Only what is marked
-            shown("ALL NOTIFICATIONS", "[x]", "On")
             shown("ALL THE OTHERS", "[x]", "Mentions only")
             shown("lostchannel", "[x]", "Every message")
             inside = lambda name: any(name in r[4:-4] and "[" in r[:8] for r in chat.screen.display)
@@ -1406,16 +1402,18 @@ def exercise_notify(executable, skins):
             closed("As the others")
             marked("Mentions only")
 
-            # The common rule and the switch
-            chat.send("\x1bOH\x1bOB\x1b[3~")
+            # The common rule leaves what is marked.
+            chat.send("\x1bOH\x1b[3~")
+            shown("ALL THE OTHERS", "[ ]", "Nothing")
+            chat.send(" ")
+            shown("ALL THE OTHERS", "[x]", "Mentions only")
+            chat.send(" ")
             shown("ALL THE OTHERS", "[ ]", "Nothing")
             assert "notify=none" in ini.read_text(encoding="utf-8")
-            chat.send("\x1bOA ")
-            shown("ALL NOTIFICATIONS", "[ ]", "Off")
-            assert "notifications=false" in ini.read_text(encoding="utf-8")
+            marked("Mentions only")
 
             # A sound is heard as the cursor comes to it, and Esc keeps the one there was.
-            chat.send("\x1bOB\x1bOB\r")
+            chat.send("\x1bOB\r")
             shown("Another file...", "Another file...")
             chat.send("\x1bOB\x1bOB\x1bOB")
             chat.until(lambda: log.exists() and "aaa-horn.wav" in log.read_text(), "The sound was not played")

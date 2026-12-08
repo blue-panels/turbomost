@@ -47,6 +47,12 @@ static const item_t channel_items[] = {
     { NULL, CK_IgnoreKey },
     { N_ ("N&otifications..."), CK_ChatNotifyRules },
 };
+static const item_t view_items[] = {
+    { N_ ("&Files of the channel"), CK_ChatFiles },
+    { N_ ("&Skin..."), CK_ChatSkin },
+    { N_ ("&Connection log"), CK_ChatLog },
+    { N_ ("&Notifications..."), CK_ChatNotifyRules },
+};
 static const item_t help_items[] = {
     { N_ ("&Keys"), CK_Help },
     { N_ ("&About"), CK_About },
@@ -68,23 +74,6 @@ menu_entries (const item_t *items, guint count)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static GList *
-menu_view_entries (void *data)
-{
-    const gboolean *notifications = data;
-    const item_t items[] = {
-        { N_ ("&Files of the channel"), CK_ChatFiles },
-        { N_ ("&Skin..."), CK_ChatSkin },
-        { N_ ("&Connection log"), CK_ChatLog },
-        { *notifications ? N_ ("&Notifications: on") : N_ ("&Notifications: off"),
-          CK_ChatNotifications },
-    };
-
-    return menu_entries (items, G_N_ELEMENTS (items));
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
 static char *
 menu_shortcut (long command)
 {
@@ -94,10 +83,9 @@ menu_shortcut (long command)
 /* --------------------------------------------------------------------------------------------- */
 
 WMenuBar *
-chat_menu_add (WDialog *dialog, const gboolean *notifications)
+chat_menu_add (WDialog *dialog)
 {
     WMenuBar *bar = menubar_new (NULL);
-    menu_t *view;
 
     dialog->get_shortcut = menu_shortcut;
     // The menus take their shortcuts from the owner of the bar.
@@ -108,9 +96,7 @@ chat_menu_add (WDialog *dialog, const gboolean *notifications)
     ADD (_ ("&File"), file_items);
     ADD (_ ("&Message"), message_items);
     ADD (_ ("&Channel"), channel_items);
-    view = menu_new (_ ("&View"), menu_view_entries ((void *) notifications), NULL);
-    menu_set_remake (view, menu_view_entries, (void *) notifications);
-    menubar_add_menu (bar, view);
+    ADD (_ ("&View"), view_items);
     ADD (_ ("&Help"), help_items);
 #undef ADD
 

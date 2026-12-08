@@ -22,8 +22,7 @@ enum
     NOTIFY_COLS = 100,
 
     // The rows before those of the conversations
-    ROW_ENABLED = 0,
-    ROW_COMMON,
+    ROW_COMMON = 0,
     ROW_SOUND,
     ROW_FIRST,
 
@@ -43,7 +42,6 @@ static struct
     GPtrArray *entries;  // those shown, of the above
     const channel_t *current;
     const notify_actions_t *actions;
-    gboolean enabled;
     notify_t common;
     channel_t *go_to;
     char *name;  // of the row asked for last
@@ -142,15 +140,13 @@ notify_get_text (const void *data, int row, int col)
     {
     case COL_NAME:
         g_free (window.name);
-        window.name = row == ROW_ENABLED ? g_strdup (_ ("ALL NOTIFICATIONS"))
-            : row == ROW_COMMON ? g_strdup (_ ("ALL THE OTHERS"))
+        window.name = row == ROW_COMMON ? g_strdup (_ ("ALL THE OTHERS"))
             : row == ROW_SOUND ? g_strdup (_ ("SOUND"))
             : entry->channel != NULL ? g_strdup (entry->channel->name)
             : g_strdup_printf (_ ("(not loaded) %s"), entry->id);
         return window.name;
     case COL_WHAT:
-        return row == ROW_ENABLED ? (window.enabled ? _ ("On") : _ ("Off"))
-            : row == ROW_SOUND ? window.sound_name
+        return row == ROW_SOUND ? window.sound_name
             : row == ROW_COMMON ? notify_rule_name (window.common)
             : entry->rule == NOTIFY_DEFAULT ? _ ("As the others") : notify_rule_name (entry->rule);
     case COL_SERVER:
@@ -178,8 +174,6 @@ notify_get_checked (const void *data, int row, int col)
 {
     (void) data;
     (void) col;
-    if (row == ROW_ENABLED)
-        return window.enabled;
     if (row == ROW_SOUND)
         return strcmp (window.sound, SOUND_NONE) != 0;
     if (row == ROW_COMMON)
@@ -214,12 +208,7 @@ notify_set_checked (void *data, int row, int col, gboolean value)
 {
     (void) data;
     (void) col;
-    if (row == ROW_ENABLED)
-    {
-        window.enabled = value;
-        window.actions->set_enabled (value);
-    }
-    else if (row == ROW_SOUND)
+    if (row == ROW_SOUND)
     {
         window.actions->set_sound (value ? "" : SOUND_NONE);
         notify_load_sound ();
@@ -254,11 +243,6 @@ notify_change (void)
     notify_t shown[G_N_ELEMENTS (rules)];
     int count = 0, current = 0, chosen;
 
-    if (row == ROW_ENABLED)
-    {
-        notify_toggle ();
-        return;
-    }
     if (row == ROW_SOUND)
     {
         g_autofree char *sound = sound_picker_run (window.sound);
@@ -394,8 +378,7 @@ notify_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
             notify_add ();
             return MSG_HANDLED;
         }
-        if (parm == KEY_DC && widget_get_state (WIDGET (window.table), WST_FOCUSED)
-            && table_get_current (window.table) != ROW_ENABLED)
+        if (parm == KEY_DC && widget_get_state (WIDGET (window.table), WST_FOCUSED))
         {
             notify_set_checked (NULL, table_get_current (window.table), COL_ON, FALSE);
             widget_draw (w);
@@ -446,8 +429,8 @@ notify_group (void *data, int row)
 /* --------------------------------------------------------------------------------------------- */
 
 channel_t *
-notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notify_t common,
-                   const channel_t *current, const notify_actions_t *actions)
+notify_window_run (GPtrArray *entries, gboolean servers, notify_t common, const channel_t *current,
+                   const notify_actions_t *actions)
 {
     static const table_column_def_t columns[] = {
         [COL_ON] = { 3, J_LEFT, TABLE_COL_CHECK },
@@ -492,7 +475,6 @@ notify_window_run (GPtrArray *entries, gboolean servers, gboolean enabled, notif
         if (notify_is_marked (g_ptr_array_index (entries, i)))
             g_ptr_array_add (window.entries, g_ptr_array_index (entries, i));
     window.actions = actions;
-    window.enabled = enabled;
     window.common = common;
     window.go_to = NULL;
     notify_load_sound ();

@@ -6,7 +6,7 @@
 #include "lib/global.h"
 #include "lib/widget.h"
 
-/* The menu sends its commands to the dialog. It reads notifications each time it drops. */
-WMenuBar *chat_menu_add (WDialog *dialog, const gboolean *notifications);
+/* The menu sends its commands to the dialog. */
+WMenuBar *chat_menu_add (WDialog *dialog);
 
 #endif

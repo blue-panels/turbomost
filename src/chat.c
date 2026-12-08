@@ -104,7 +104,6 @@ static struct
     gboolean pick_people;
     char *show_path;   // a picture to be shown when the dialog is idle
     char *goto_id;     // a post to select when its thread is loaded
-    gboolean notifications;
     char *edit_id;
     char *edit_draft;
     char *saving_id;
@@ -915,6 +914,10 @@ chat_notify_rule (const char *section, const char *key)
 static notify_t
 chat_common_rule (void)
 {
+    // Once there was a switch for all of them.
+    if (mc_config_has_param (mc_global.main_config, CONFIG_APP_SECTION, "notifications")
+        && !mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications", TRUE))
+        return NOTIFY_NONE;
     return mc_config_has_param (mc_global.main_config, CONFIG_APP_SECTION, "notify")
         ? chat_notify_rule (CONFIG_APP_SECTION, "notify") : NOTIFY_MENTIONS;
 }
@@ -1847,27 +1850,6 @@ chat_toggle_log (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-chat_toggle_notifications (void)
-{
-    g_autoptr (GError) error = NULL;
-
-    chat.notifications = !chat.notifications;
-    for (guint i = 0; i < chat.servers->len; i++)
-    {
-        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
-
-        if (server->session != NULL)
-            mm_session_set_notifications (server->session, chat.notifications);
-    }
-    mc_config_set_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications",
-                        chat.notifications);
-    if (!mc_config_save_file (mc_global.main_config, &error))
-        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-static void
 chat_copy (void)
 {
     const post_t *post = chat_selected_post ();
@@ -2684,7 +2666,6 @@ chat_server_connect (chat_server_t *server)
         chat.connection_error = "Unable to start Mattermost HTTP transport.";
     else
     {
-        mm_session_set_notifications (server->session, chat.notifications);
         g_autofree char *sound = chat_get_sound ();
 
         mm_session_set_sound (server->session, sound);
@@ -3013,6 +2994,7 @@ chat_save_config (void)
 static void
 chat_set_common_rule (notify_t rule)
 {
+    (void) mc_config_del_key (mc_global.main_config, CONFIG_APP_SECTION, "notifications");
     mc_config_set_string (mc_global.main_config, CONFIG_APP_SECTION, "notify", notify_names[rule]);
     for (guint i = 0; i < chat.servers->len; i++)
     {
@@ -3061,19 +3043,10 @@ chat_set_channel_rule (const notify_entry_t *entry)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-chat_set_notifications (gboolean enabled)
-{
-    if (chat.notifications != enabled)
-        chat_toggle_notifications ();
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-static void
 chat_notify_rules (void)
 {
     static const notify_actions_t actions = {
-        chat_set_notifications, chat_set_common_rule, chat_set_channel_rule, chat_get_sound,
+        chat_set_common_rule, chat_set_channel_rule, chat_get_sound,
         chat_set_sound
     };
     g_autoptr (GPtrArray) entries = g_ptr_array_new_with_free_func (notify_entry_free);
@@ -3108,7 +3081,7 @@ chat_notify_rules (void)
             g_ptr_array_add (entries, notify_entry_new (NULL, *key, NULL, rule));
     }
 
-    channel = notify_window_run (entries, chat_many_servers (), chat.notifications,
+    channel = notify_window_run (entries, chat_many_servers (),
                                  chat_common_rule (), chat.channel,
                                  &actions);
     if (channel != NULL)
@@ -3211,6 +3184,7 @@ chat_execute (long command)
         chat_leave ();
         return MSG_HANDLED;
 
+    case CK_ChatNotifications:
     case CK_ChatNotifyRules:
         chat_notify_rules ();
         return MSG_HANDLED;
@@ -3225,10 +3199,6 @@ chat_execute (long command)
 
     case CK_ChatLog:
         chat_toggle_log ();
-        return MSG_HANDLED;
-
-    case CK_ChatNotifications:
-        chat_toggle_notifications ();
         return MSG_HANDLED;
 
     case CK_ChatEmoji:
@@ -3561,8 +3531,6 @@ chat_run (void)
     for (guint i = 0; i < hosts->len; i++)
         (void) chat_server_add (g_ptr_array_index (hosts, i));
     chat_load_glyphs ();
-    chat.notifications =
-        mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications", TRUE);
     chat.channels = g_ptr_array_new_with_free_func (channel_free);
     chat.found = g_ptr_array_new_with_free_func (g_free);
     chat.attached = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
@@ -3609,7 +3577,7 @@ chat_run (void)
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     chat_load_colors ();
     textarea_set_placeholder (chat.area, _ ("Message"));
-    chat.menu = chat_menu_add (chat.dlg, &chat.notifications);
+    chat.menu = chat_menu_add (chat.dlg);
     widget_want_tab (WIDGET (chat.dlg), TRUE);
     chat_tree_build ();
     group_add_widget (g, chat.list);

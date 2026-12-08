@@ -144,6 +144,9 @@ class Chat:
 
 
 def exercise(executable, skins, cols, rows):
+    # The skin of the wide screen is darkfar, with round corners.
+    lefttop, righttop, leftbottom, rightbottom = ("\u256d\u256e\u2570\u256f" if cols == 120
+                                                  else "\u250c\u2510\u2514\u2518")
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
         clip = data / "clipboard"
@@ -167,7 +170,7 @@ def exercise(executable, skins, cols, rows):
         try:
             chat.until(lambda: "turbomost" in chat.screen.display[0], "Startup")
             chat.header("# general")
-            chat.until(lambda: "\u250c # general \u2500" in chat.screen.display[1],
+            chat.until(lambda: lefttop + " # general \u2500" in chat.screen.display[1],
                        "The channel title needs spaces on both sides")
             chat.expect("input", "Message")
             chat.until(lambda: all(label in chat.screen.display[-1]
@@ -314,8 +317,8 @@ def exercise(executable, skins, cols, rows):
             chat.size(40, 10)
             chat.header("# general")
             chat.expect("input", "aaaaaaaa")
-            assert chat.screen.display[1][0] == "\u250c"
-            assert chat.screen.display[-1][-1] == "\u2518"
+            assert chat.screen.display[1][0] == lefttop
+            assert chat.screen.display[-1][-1] == rightbottom
             chat.click(4, 5)
             chat.header("# dev")
             chat.click(4, 4)
@@ -354,13 +357,13 @@ def exercise(executable, skins, cols, rows):
                        "The channel tree did not scroll down")
             assert "# general" in chat.screen.display[2][14:]
             chat.size(cols, rows)
-            chat.until(lambda: chat.screen.display[1][24] == "\u250c", "Chat did not restore its frames")
+            chat.until(lambda: chat.screen.display[1][24] == lefttop, "Chat did not restore its frames")
             chat.send("\x1b[<0;24;5M\x1b[<32;30;5M\x1b[<0;30;5m")
-            chat.until(lambda: chat.screen.display[1][30] == "\u250c"
-                       and chat.screen.display[rows - 6][30] == "\u250c",
+            chat.until(lambda: chat.screen.display[1][30] == lefttop
+                       and chat.screen.display[rows - 6][30] == lefttop,
                        "Dragging the tree divider did not move both right-hand panes")
             chat.send("\x1b[<0;30;5M\x1b[<32;24;5M\x1b[<0;24;5m")
-            chat.until(lambda: chat.screen.display[1][24] == "\u250c",
+            chat.until(lambda: chat.screen.display[1][24] == lefttop,
                        "Dragging back did not restore the tree width")
             chat.click(4, 4)
             chat.header("# general")
@@ -372,8 +375,8 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: "Reply" in chat.screen.display[composer_y][thread_x - 4:],
                        "The thread composer did not appear")
             assert "Compose" not in chat.screen.display[composer_y][:thread_x]
-            assert chat.screen.display[-2][24] == "\u2514"
-            thread_frame_x = chat.screen.display[1].rindex("\u250c")
+            assert chat.screen.display[-2][24] == leftbottom
+            thread_frame_x = chat.screen.display[1].rindex(lefttop)
             active_frame = chat.screen.buffer[1][thread_frame_x].fg
             inactive_frame = chat.screen.buffer[1][24].fg
             assert active_frame != inactive_frame
@@ -587,8 +590,8 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: any("\U0001f91d" in row for row in chat.screen.display),
                        "The last row of the emoji grid did not appear")
             picker_top = next(y for y, row in enumerate(chat.screen.display) if "Emoji · Search" in row)
-            picker_left = chat.cell_column(picker_top, "\u250c")
-            assert chat.screen.buffer[picker_top][picker_left + 35].data == "\u2510"
+            picker_left = chat.cell_column(picker_top, lefttop)
+            assert chat.screen.buffer[picker_top][picker_left + 35].data == righttop
             for y in range(picker_top + 3, picker_top + 9):
                 assert chat.screen.buffer[y][picker_left + 35].data == "\u2502"
                 for x in range(picker_left + 3, picker_left + 32, 4):

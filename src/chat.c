@@ -82,6 +82,7 @@ static struct
     mm_session_t *session;
     const char *connection_error;
     mctree_model_t *tree;
+    const char *team;  // the only team, named on the frame and not in the tree
     channel_t *channel;
     char *thread_id;
     GHashTable *thread_drafts;
@@ -395,7 +396,7 @@ chat_tree_refresh (const mctree_node_t *selected)
         else if (channel != NULL && channel->unread > 0)
             badge = g_strdup_printf (" [%" G_GINT64_FORMAT "]", channel->unread);
 
-        label = g_strdup_printf ("%*s%s%s%s%s", row->depth * 2, "", marker,
+        label = g_strdup_printf ("%*s%s%s%s%s", row->depth, "", marker,
                                  *marker != '\0' ? " " : "", name, badge != NULL ? badge : "");
 
         listbox_add_item_take (chat.list, LISTBOX_APPEND_AT_END, 0, label, node, FALSE);
@@ -448,6 +449,20 @@ chat_tree_build (const GPtrArray *channels)
     mctree_node_expand (chat.tree,
                         mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
 
+    chat.team = NULL;
+    for (i = 0; channels != NULL && i < channels->len; i++)
+    {
+        const channel_t *c = g_ptr_array_index ((GPtrArray *) channels, i);
+        const channel_t *first_channel = g_ptr_array_index ((GPtrArray *) channels, 0);
+
+        chat.team = first_channel->team;
+        if (g_strcmp0 (c->team_id, first_channel->team_id) != 0)
+        {
+            chat.team = NULL;
+            break;
+        }
+    }
+
     for (i = 0; channels != NULL && i < channels->len; i++)
     {
         channel_t *c = g_ptr_array_index ((GPtrArray *) channels, i);
@@ -462,7 +477,7 @@ chat_tree_build (const GPtrArray *channels)
         else
             category = "Public Channels";
 
-        if (c->team_id != NULL)
+        if (c->team_id != NULL && chat.team == NULL)
             parent = chat_tree_branch (parent, c->team_id, c->team);
         parent = chat_tree_branch (parent, category, NULL);
         node = mctree_model_add_node (chat.tree, parent, MCTREE_NODE_SCALAR,
@@ -786,12 +801,14 @@ chat_lines (void)
     const gboolean thread_active = !tree_active && chat.thread_active;
     g_autofree char *channel_title = chat.channel != NULL
         ? g_strdup_printf (" %s ", chat.channel->name) : NULL;
+    g_autofree char *tree_title = g_strdup_printf (" %s ", chat.team != NULL ? chat.team
+                                                   : chat.session != NULL ? "Channels" : "Core Team");
     const char *title = chat_showing_trace () ? " Connection "
         : channel_title != NULL ? channel_title : " Messages ";
 
     if (chat_has_frames ())
     {
-        chat_frame (WIDGET (chat.list), chat.session != NULL ? " Channels " : " Core Team ", tree_active);
+        chat_frame (WIDGET (chat.list), tree_title, tree_active);
         if (widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
             chat_frame (WIDGET (chat.feed), title, channel_active);
         if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))

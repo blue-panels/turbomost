@@ -41,6 +41,15 @@ ROLES = {
 }
 
 
+# The colors of emoji come with the font: these are of Noto. What stands on the plain background
+# must differ from it enough to be seen.
+EMOJI = {
+    "\U0001f464": ((25, 118, 210), 3),
+    "\U0001f465": ((25, 118, 210), 3),
+    "\U0001f4ce": ((109, 161, 177), 2),
+}
+
+
 class Skin:
     def __init__(self, path):
         self.ini = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",),
@@ -134,6 +143,15 @@ def main(directory):
             if value < wanted:
                 failures.append(f"{path.stem}: {role} {foreground} on {background}:"
                                 f" the contrast is {value:.1f}, not {wanted:.1f}")
+        background = skin.role("text")[1]
+        for key in ("chat-direct-char", "chat-group-char", "chat-file-char"):
+            glyph = skin.ini.get("widget-editor", key, fallback="")
+            color, wanted = EMOJI.get(glyph, (None, 0))
+            if color is not None:
+                value = min(contrast(color, skin.rgb(background, palette, True)) for palette in PALETTES)
+                if value < wanted:
+                    failures.append(f"{path.stem}: {key} {glyph} on {background}:"
+                                    f" the contrast is {value:.1f}, not {wanted}")
     print("\n".join(failures))
     return 1 if failures else 0
 

@@ -1,0 +1,100 @@
+/* turbomost: the menu of the chat. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "lib/global.h"
+#include "lib/widget.h"
+
+#include "chat-menu.h"
+#include "keymap.h"
+
+typedef struct
+{
+    const char *label;  // NULL for a separator
+    long command;
+} item_t;
+
+static const item_t file_items[] = {
+    { N_ ("&Quit"), CK_Quit },
+};
+static const item_t message_items[] = {
+    { N_ ("&Reply"), CK_ChatReply },
+    { N_ ("Open &thread"), CK_ChatThread },
+    { N_ ("&Edit"), CK_Edit },
+    { N_ ("&Copy text"), CK_Copy },
+    { NULL, CK_IgnoreKey },
+    { N_ ("E&moji..."), CK_ChatEmoji },
+    { N_ ("Markdown &preview"), CK_ChatPreview },
+};
+static const item_t channel_items[] = {
+    { N_ ("&Find"), CK_Find },
+    { N_ ("Next &unread"), CK_ChatNextUnread },
+};
+static const item_t help_items[] = {
+    { N_ ("&Keys"), CK_Help },
+    { N_ ("&About"), CK_About },
+};
+
+/* --------------------------------------------------------------------------------------------- */
+
+static GList *
+menu_entries (const item_t *items, guint count)
+{
+    GList *entries = NULL;
+
+    for (guint i = 0; i < count; i++)
+        entries = g_list_append (entries, items[i].label != NULL
+                                 ? menu_entry_new (_ (items[i].label), items[i].command)
+                                 : menu_separator_new ());
+    return entries;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static GList *
+menu_view_entries (void *data)
+{
+    const gboolean *notifications = data;
+    const item_t items[] = {
+        { N_ ("&Skin..."), CK_ChatSkin },
+        { N_ ("&Connection log"), CK_ChatLog },
+        { *notifications ? N_ ("&Notifications: on") : N_ ("&Notifications: off"),
+          CK_ChatNotifications },
+    };
+
+    return menu_entries (items, G_N_ELEMENTS (items));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+menu_shortcut (long command)
+{
+    return g_strdup (keybind_lookup_keymap_shortcut (chat_map, command));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+WMenuBar *
+chat_menu_add (WDialog *dialog, const gboolean *notifications)
+{
+    WMenuBar *bar = menubar_new (NULL);
+    menu_t *view;
+
+    dialog->get_shortcut = menu_shortcut;
+    // The menus take their shortcuts from the owner of the bar.
+    group_add_widget_autopos (GROUP (dialog), bar, WIDGET (bar)->pos_flags, NULL);
+
+#define ADD(name, items)                                                                           \
+    menubar_add_menu (bar, menu_new (name, menu_entries (items, G_N_ELEMENTS (items)), NULL))
+    ADD (_ ("&File"), file_items);
+    ADD (_ ("&Message"), message_items);
+    ADD (_ ("&Channel"), channel_items);
+    view = menu_new (_ ("&View"), menu_view_entries ((void *) notifications), NULL);
+    menu_set_remake (view, menu_view_entries, (void *) notifications);
+    menubar_add_menu (bar, view);
+    ADD (_ ("&Help"), help_items);
+#undef ADD
+
+    return bar;
+}

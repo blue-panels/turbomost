@@ -21,6 +21,8 @@ gboolean feed_select_last_visible (WFeed *f);
 void feed_hover (WFeed *f, int x, int y);
 const char *feed_link_at (const WFeed *f, int x, int y);
 gboolean feed_reply_hit (const WFeed *f, int x, int y);
+/* Take the colors and the characters of the skin loaded now */
+void feed_apply_skin (WFeed *f);
 void feed_set_preview (WFeed *f, const char *text);
 void feed_set_thread (WFeed *f, const char *root_id);
 /* Show @posts (post_t), which stay the caller's, from the newest */

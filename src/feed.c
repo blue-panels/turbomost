@@ -885,23 +885,9 @@ feed_skin_color (const char *name, int fallback)
 
 /* --------------------------------------------------------------------------------------------- */
 
-WFeed *
-feed_new (int y, int x, int lines, int cols)
+void
+feed_apply_skin (WFeed *f)
 {
-    const WRect r = { y, x, lines, cols };
-    WFeed *f = g_new0 (WFeed, 1);
-
-    widget_init (WIDGET (f), &r, feed_callback, feed_mouse_callback);
-    WIDGET (f)->options |= WOP_SELECTABLE;
-    WIDGET (f)->keymap = feed_map;
-    f->rows = g_ptr_array_new_with_free_func (row_free);
-    f->markdown_inline = g_regex_new ("\\\\([[:punct:]])|\x60([^\x60]+)\x60"
-                                     "|\\*\\*([^*]+)\\*\\*|__([^_]+)__"
-                                     "|(?<![\\w*])\\*([^*]+)\\*(?![\\w*])"
-                                     "|(?<![\\w_])_([^_]+)_(?![\\w_])"
-                                     "|\\[([^]\\[]+)\\]\\(([^()[:space:]]+)\\)"
-                                     "|(?<![\\w:/])((?i:https?)://[^[:space:]<>()\\[\\]\"]+)",
-                                     G_REGEX_OPTIMIZE, 0, NULL);
     f->markdown_colors[FEED_PLAIN] = EDITOR_NORMAL_COLOR;
     f->markdown_colors[FEED_BOLD] = tty_color_pair_compose (EDITOR_NORMAL_COLOR,
                                                            EDITOR_NORMAL_COLOR, "bold", FALSE);
@@ -921,11 +907,37 @@ feed_new (int y, int x, int lines, int cols)
     if (f->reply_hover_color < 0)
         f->reply_hover_color = f->markdown_colors[FEED_REPLY];
     f->selection_color = feed_skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
+    g_free (f->selected_char);
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
+    g_free (f->bullet_char);
     f->bullet_char = mc_skin_get ("widget-editor", "chat-bullet-char", "*");
     f->quote_char[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_VERT], f->quote_char)] = '\0';
+    scrollbar_set_look (f->bar, &mc_skin_scrollbar_vert);
+    feed_layout (f);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+WFeed *
+feed_new (int y, int x, int lines, int cols)
+{
+    const WRect r = { y, x, lines, cols };
+    WFeed *f = g_new0 (WFeed, 1);
+
+    widget_init (WIDGET (f), &r, feed_callback, feed_mouse_callback);
+    WIDGET (f)->options |= WOP_SELECTABLE;
+    WIDGET (f)->keymap = feed_map;
+    f->rows = g_ptr_array_new_with_free_func (row_free);
+    f->markdown_inline = g_regex_new ("\\\\([[:punct:]])|\x60([^\x60]+)\x60"
+                                     "|\\*\\*([^*]+)\\*\\*|__([^_]+)__"
+                                     "|(?<![\\w*])\\*([^*]+)\\*(?![\\w*])"
+                                     "|(?<![\\w_])_([^_]+)_(?![\\w_])"
+                                     "|\\[([^]\\[]+)\\]\\(([^()[:space:]]+)\\)"
+                                     "|(?<![\\w:/])((?i:https?)://[^[:space:]<>()\\[\\]\"]+)",
+                                     G_REGEX_OPTIMIZE, 0, NULL);
     f->bar = scrollbar_new (y, x + cols - 1, lines, SCROLLBAR_VERTICAL);
     scrollbar_set_client (f->bar, WIDGET (f));
+    feed_apply_skin (f);
     return f;
 }
 

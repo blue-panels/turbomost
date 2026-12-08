@@ -729,6 +729,111 @@ def exercise_custom(executable, skins):
             chat.close()
 
 
+def exercise_menu(executable, skins):
+    with tempfile.TemporaryDirectory() as home:
+        data = Path(home) / "turbomost"
+        chat = Chat(executable, skins, 80, 24, home)
+        screen = lambda: "\n".join(chat.screen.display)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in screen()) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def view(letter):
+            chat.click(chat.cell_column(0, "View") + 1, 1)
+            shown("Connection log")
+            chat.send(letter)
+
+        try:
+            chat.header("# general")
+            assert all(name in chat.screen.display[0]
+                       for name in ("File", "Message", "Channel", "View", "Help", "demo"))
+            chat.send("draft")
+            chat.expect("input", "draft")
+
+            # Tab must not take the focus from the menu.
+            chat.send("\x1b[12~")
+            shown("Quit  F10")
+            chat.send("\t\x1bOC")
+            shown("Copy text         F8")
+            chat.send("\x1b")
+            shown("Copy text", False)
+            chat.send("!")
+            chat.expect("input", "draft!")
+
+            # A click outside closes the menu and does nothing else.
+            chat.click(chat.cell_column(0, "View") + 1, 1)
+            shown("Connection log")
+            chat.click(4, 5)
+            shown("Connection log", False)
+            chat.header("# general")
+
+            background = lambda: chat.screen.buffer[8][45].bg
+            before = background()
+            view("s")
+            shown(" Skin ")
+            chat.send("\x13sand")
+            rounded = lambda: chat.screen.display[1][0] == "\u256d"
+            chat.until(lambda: background() != before and rounded(), "The skin was not previewed")
+            chat.send("\x1b")
+            time.sleep(1.2)
+            chat.send("\x1b")
+            chat.until(lambda: background() == before and " Skin " not in screen(),
+                       "Escape did not bring the skin back")
+            view("s")
+            shown(" Skin ")
+            chat.send("\x13sand")
+            chat.until(lambda: background() != before and rounded(), "The skin was not previewed again")
+            chat.send("\r")
+            shown(" Skin ", False)
+            assert "skin=sand256" in (data / "ini").read_text(encoding="utf-8")
+
+            view("n")
+            chat.until(lambda: "notifications=false" in (data / "ini").read_text(encoding="utf-8"),
+                       "The menu did not turn notifications off")
+            chat.click(chat.cell_column(0, "View") + 1, 1)
+            shown("Notifications: off")
+            chat.send("\x1b")
+            shown("Notifications: off", False)
+
+            # A search opens no channel until Enter.
+            chat.send("\x1b[18~dev")
+            shown("/dev")
+            chat.header("# general")
+            chat.send("\x1b")
+            shown("/dev", False)
+            chat.header("# general")
+            chat.send("?")
+            chat.expect("input", "draft!?")
+            chat.send("\x1b[18~dev")
+            shown("/dev")
+            chat.send("\r")
+            chat.header("# dev")
+            chat.send("to dev")
+            chat.expect("input", "to dev")
+
+            row = next(y for y, line in enumerate(chat.screen.display) if "boris" in line)
+            chat.click(40, row + 2)
+            chat.send("\x1b[19~")
+            clip = data / "clipboard"
+            chat.until(lambda: clip.exists() and "ломал" in clip.read_text(encoding="utf-8"),
+                       "F8 did not copy the selected message")
+
+            # Every size of the window has room for the menu or goes without it.
+            chat.size(40, 10)
+            chat.until(lambda: chat.screen.display[0].startswith("  File"), "The menu is lost")
+            chat.size(12, 3)
+            chat.send("\x1b[12~")
+            time.sleep(0.2)
+            chat.send("\x1b")
+            time.sleep(1.2)
+            chat.size(80, 24)
+            shown("Help")
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_private_token(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -759,7 +864,7 @@ def exercise_login(executable, skins):
             chat.until(lambda: any("*" * len(fixture) in row for row in chat.screen.display),
                        "Token was not masked in the login dialog")
             chat.send("\x1b[1;2H\x1b[2;5~\r")
-            chat.until(lambda: "turbomost" in chat.screen.display[0], "Login did not save")
+            chat.until(lambda: "File" in chat.screen.display[0], "Login did not save")
             assert token.read_text(encoding="utf-8") == fixture
             assert token.stat().st_mode & 0o777 == 0o600
             assert "host=https://127.0.0.1:1" in (data / "ini").read_text(encoding="utf-8")
@@ -797,6 +902,8 @@ if __name__ == "__main__":
         exercise_private_token(program, sys.argv[2])
     elif sys.argv[3] == "--custom":
         exercise_custom(program, sys.argv[2])
+    elif sys.argv[3] == "--menu":
+        exercise_menu(program, sys.argv[2])
     elif sys.argv[3] == "--login":
         exercise_login(program, sys.argv[2])
     elif sys.argv[3] == "--login-password":

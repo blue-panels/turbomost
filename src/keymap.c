@@ -54,7 +54,8 @@ static const binding_t chat_keys[] = {
     { "NewLine", "alt-enter; shift-enter" },           { "Up", "up" },
     { "Tab", "tab; shift-tab; ctrl-tab; ctrl-shift-tab; backtab" },
     { "Left", "left" },        { "Right", "right" },   { "PageUp", "pgup" },
-    { "PageDown", "pgdn" },    { NULL, NULL },
+    { "PageDown", "pgdn" },    { "Menu", "f2" },       { "Find", "f7" },
+    { "Copy", "f8" },          { "NextUnread", "alt-n" }, { NULL, NULL },
 };
 static const binding_t feed_keys[] = {
     { "Up", "up" },            { "Down", "down" },     { "PageUp", "pgup" },
@@ -95,7 +96,10 @@ static GArray *arrays[G_N_ELEMENTS (sections)];
 static void
 keymap_register_commands (void)
 {
-    static const char *const names[] = { "Thread", "Reply", "Emoji", "Preview", "NewLine" };
+    static const char *const names[] = {
+        "Thread", "Reply", "Emoji", "Preview", "NewLine",
+        "NextUnread", "Skin", "ConnectionLog", "Notifications",
+    };
     guint i;
 
     for (i = 0; i < G_N_ELEMENTS (names); i++)

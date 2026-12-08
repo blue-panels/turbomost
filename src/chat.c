@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "lib/global.h"
+#include "lib/event.h"
 #include "lib/mcconfig.h"
 #include "lib/mctree/mctree-model.h"
 #include "lib/skin.h"
@@ -17,10 +18,12 @@
 #include "lib/widget/textarea.h"
 
 #include "chat.h"
+#include "chat-menu.h"
 #include "emoji-picker.h"
 #include "feed.h"
 #include "keymap.h"
 #include "mm-session.h"
+#include "skin-picker.h"
 
 #define LIST_COLS  24
 #define AREA_LINES 3
@@ -42,6 +45,7 @@ typedef struct
 static struct
 {
     WDialog *dlg;
+    WMenuBar *menu;
     WButtonBar *keybar;
     WListbox *list;
     widget_mouse_cb_fn list_mouse;
@@ -62,6 +66,8 @@ static struct
     WButton *md_button;
     dlg_colors_t button_colors;
     gboolean showing_md;
+    gboolean showing_log;
+    gboolean notifications;
     char *edit_id;
     char *edit_draft;
     char *saving_id;
@@ -84,6 +90,7 @@ static struct
 /* --------------------------------------------------------------------------------------------- */
 
 static void chat_layout (void);
+static lcback_ret_t chat_channel_action (WListbox *list);
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -342,6 +349,7 @@ chat_tree_refresh (const mctree_node_t *selected)
     int current = 0;
     const int previous_top = chat.list->top;
     const gboolean same_selection = selected == chat_tree_current ();
+    g_autofree char *search = chat.list->search != NULL ? g_strdup (chat.list->search->str) : NULL;
     guint i;
 
     listbox_remove_list (chat.list);
@@ -381,6 +389,11 @@ chat_tree_refresh (const mctree_node_t *selected)
             current = (int) i;
     }
     g_array_free (rows, TRUE);
+    if (search != NULL)
+    {
+        send_message (chat.list, NULL, MSG_ACTION, CK_Search, NULL);
+        g_string_assign (chat.list->search, search);
+    }
     listbox_set_current (chat.list, current);
     listbox_scroll_to (chat.list, same_selection ? previous_top : chat.list->top);
 }
@@ -452,7 +465,17 @@ chat_tree_build (const GPtrArray *channels)
 static gboolean
 chat_showing_trace (void)
 {
-    return chat.session != NULL && (chat.channel == NULL || !chat.channel->loaded);
+    return chat.session != NULL
+        && (chat.showing_log || chat.channel == NULL || !chat.channel->loaded);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_show_feed (void)
+{
+    feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat.session)
+                                 : chat.channel != NULL ? chat.channel->posts : NULL);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -553,7 +576,6 @@ chat_set_thread (const char *root_id)
     chat_save_draft ();
     g_free (chat.thread_id);
     chat.thread_id = g_strdup (root_id);
-    widget_want_tab (WIDGET (chat.dlg), root_id != NULL);
     feed_set_thread (chat.thread_feed, chat.thread_id);
     feed_set_posts (chat.thread_feed, root_id != NULL ? chat.channel->posts : NULL);
     chat_focus_composer (root_id != NULL);
@@ -592,14 +614,13 @@ chat_select_channel (channel_t *channel)
     {
         g_clear_pointer (&chat.thread_id, g_free);
         chat.thread_active = FALSE;
-        widget_want_tab (WIDGET (chat.dlg), FALSE);
         feed_set_posts (chat.thread_feed, NULL);
         feed_set_thread (chat.thread_feed, NULL);
         chat_layout ();
     }
     chat.channel = channel;
-    feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat.session)
-                                 : channel != NULL ? channel->posts : NULL);
+    chat.showing_log = FALSE;
+    chat_show_feed ();
     chat_restore_draft ();
     chat_layout ();
     if (chat.session != NULL)
@@ -655,7 +676,7 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     else if (channel != NULL && channel == chat.channel)
     {
         if (event == MM_HISTORY)
-            feed_set_posts (chat.feed, channel->posts);
+            chat_show_feed ();
         else if (event == MM_OLDER_HISTORY)
             feed_history_changed (chat.feed);
         else if (event == MM_POST || event == MM_EDITED)
@@ -687,35 +708,22 @@ chat_has_frames (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The status stands at the right of the menu bar, and over it when it is long. */
 static void
-chat_header (void)
+chat_status (void)
 {
     const WRect *r = &WIDGET (chat.dlg)->rect;
+    const char *status = chat.session != NULL ? mm_session_status (chat.session)
+        : chat.connection_error != NULL ? chat.connection_error : "turbomost (demo)";
+    const int cols = MIN (str_term_width1 (status) + 2, r->cols);
 
-    if (r->lines < 2)
+    if (r->lines < 2 || cols < 3 || widget_get_state (WIDGET (chat.menu), WST_FOCUSED))
         return;
 
-    g_autofree char *title = NULL;
-    if (chat.session != NULL || chat.connection_error != NULL)
-    {
-        const char *status = chat.session != NULL ? mm_session_status (chat.session)
-                                                 : chat.connection_error;
-        title = g_strdup_printf (" turbomost   %s", status);
-    }
-    else
-    {
-        g_autofree char *line = keymap_hint (chat_map, CK_ChatNewLine, " ", "new line");
-        g_autofree char *thread = keymap_hint (chat_map, CK_ChatThread, " ", "thread");
-        g_autofree char *quit = keymap_hint (chat_map, CK_Quit, " ", "quit");
-
-        title = chat_has_keybar (r)
-            ? g_strconcat (" turbomost (demo)   ", line, (char *) NULL)
-            : g_strconcat (" turbomost (demo)   ", thread, "  ", quit, "  ", line, (char *) NULL);
-    }
     tty_setcolor (STATUSBAR_COLOR);
-    tty_fill_region (r->y, r->x, 1, r->cols, ' ');
-    tty_gotoyx (r->y, r->x);
-    tty_print_string (str_fit_to_term (title, r->cols, J_LEFT_FIT));
+    tty_fill_region (r->y, r->x + r->cols - cols, 1, cols, ' ');
+    tty_gotoyx (r->y, r->x + r->cols - cols + 1);
+    tty_print_string (str_fit_to_term (status, cols - 2, J_LEFT_FIT));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1039,6 +1047,12 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     const int x = w->rect.x + event->x;
     const int y = w->rect.y + event->y;
 
+    if (widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
+        || (msg == MSG_MOUSE_DOWN && y == w->rect.y && w->rect.lines >= 2))
+    {
+        event->result.abort = TRUE;
+        return;
+    }
     if (msg == MSG_MOUSE_MOVE)
     {
         feed_hover (chat.feed, x, y);
@@ -1149,6 +1163,198 @@ chat_tree_turn (gboolean expand)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void
+chat_free_glyphs (void)
+{
+    g_free (chat.glyph_closed);
+    g_free (chat.glyph_open);
+    g_free (chat.glyph_direct);
+    g_free (chat.glyph_group);
+    g_free (chat.glyph_public);
+    g_free (chat.glyph_private);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_load_glyphs (void)
+{
+    chat_free_glyphs ();
+    chat.glyph_closed = mc_skin_get ("widget-editor", "tree-closed-char", ">");
+    chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "v");
+    chat.glyph_direct = mc_skin_get ("widget-editor", "chat-direct-char", "@");
+    chat.glyph_group = mc_skin_get ("widget-editor", "chat-group-char", "&");
+    chat.glyph_public = mc_skin_get ("widget-editor", "chat-public-char", "#");
+    chat.glyph_private = mc_skin_get ("widget-editor", "chat-private-char", "*");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_load_colors (void)
+{
+    const gboolean own = mc_skin_color_is_set ("editor", "chatcompose");
+
+    memcpy (chat.tree_colors, dialog_colors, sizeof (chat.tree_colors));
+    chat.tree_colors[DLG_COLOR_NORMAL] = EDITOR_NORMAL_COLOR;
+    chat.tree_colors[DLG_COLOR_HOT_NORMAL] = CORE_NORMAL_COLOR;
+    chat.tree_colors[DLG_COLOR_FRAME] = EDITOR_FRAME_COLOR;
+    textarea_set_colors (chat.area,
+                         own ? mc_skin_color_get ("editor", "chatcompose") : CORE_INPUT_COLOR,
+                         own ? mc_skin_color_get ("editor", "chatcomposequiet")
+                             : CORE_INPUT_UNCHANGED_COLOR);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_apply_skin (void)
+{
+    chat_load_glyphs ();
+    chat_load_colors ();
+    feed_apply_skin (chat.feed);
+    feed_apply_skin (chat.thread_feed);
+    feed_apply_skin (chat.preview);
+    scrollbar_set_look (chat.list->bar, &mc_skin_scrollbar_vert);
+    scrollbar_set_look (chat.area->scrollbar, &mc_skin_scrollbar_vert);
+    scrollbar_set_look (chat.menu->bar, &mc_skin_scrollbar_vert);
+    chat_tree_refresh (chat_tree_current ());
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_toggle_log (void)
+{
+    if (chat.session == NULL)
+    {
+        message (0, _ ("Connection log"), "%s", _ ("There is no connection in the demo."));
+        return;
+    }
+    if (!chat.showing_log && chat.thread_id != NULL)
+        chat_set_thread (NULL);
+    chat.showing_log = !chat.showing_log;
+    chat_show_feed ();
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_toggle_notifications (void)
+{
+    g_autoptr (GError) error = NULL;
+
+    chat.notifications = !chat.notifications;
+    if (chat.session != NULL)
+        mm_session_set_notifications (chat.session, chat.notifications);
+    mc_config_set_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications",
+                        chat.notifications);
+    if (!mc_config_save_file (mc_global.main_config, &error))
+        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_copy (void)
+{
+    const post_t *post = feed_selected_post (chat_active_feed ());
+
+    if (post == NULL)
+    {
+        message (0, _ ("Copy"), "%s", _ ("Select a message first."));
+        return;
+    }
+    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_text_to_file", post->text);
+    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_file_to_ext_clip", NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The channels under a node, in the order of the tree */
+static void
+chat_tree_collect (mctree_node_t *node, gboolean expand, GPtrArray *nodes)
+{
+    if (node->data != NULL)
+        g_ptr_array_add (nodes, node);
+    else if (expand)
+        mctree_node_expand (chat.tree, node);
+    for (guint i = 0; i < mctree_node_child_count (node); i++)
+        chat_tree_collect (g_ptr_array_index (node->children, i), expand, nodes);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_find_channel (void)
+{
+    g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
+
+    if (!widget_get_state (WIDGET (chat.list), WST_VISIBLE) || listbox_is_empty (chat.list))
+        return;
+
+    chat_tree_collect (chat.tree->root, TRUE, nodes);
+    chat_tree_refresh (chat_tree_current ());
+    chat.list->quick_search = TRUE;
+    widget_select (WIDGET (chat.list));
+    send_message (chat.list, NULL, MSG_ACTION, CK_Search, NULL);
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_find_cancel (void)
+{
+    g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
+
+    listbox_search_stop (chat.list);
+    chat_tree_collect (chat.tree->root, FALSE, nodes);
+    for (guint i = 0; i < nodes->len; i++)
+    {
+        const mctree_node_t *node = g_ptr_array_index (nodes, i);
+
+        if (node->data == chat.channel)
+            chat_tree_refresh (node);
+    }
+    widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_next_unread (void)
+{
+    g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
+    guint current = 0;
+
+    chat_tree_collect (chat.tree->root, FALSE, nodes);
+    for (guint i = 0; i < nodes->len; i++)
+        if (((mctree_node_t *) g_ptr_array_index (nodes, i))->data == chat.channel)
+            current = i;
+
+    for (guint i = 1; i < nodes->len; i++)
+    {
+        mctree_node_t *node = g_ptr_array_index (nodes, (current + i) % nodes->len);
+        channel_t *channel = node->data;
+
+        if (channel->unread > 0 || channel->mentions > 0)
+        {
+            for (mctree_node_t *parent = node->parent; parent != NULL; parent = parent->parent)
+                mctree_node_expand (chat.tree, parent);
+            chat_select_channel (channel);
+            chat_tree_refresh (node);
+            widget_draw (WIDGET (chat.dlg));
+            return;
+        }
+    }
+    message (0, _ ("Next unread"), "%s", _ ("There are no unread messages."));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_enter (void)
 {
@@ -1175,6 +1381,8 @@ chat_cancel (void)
         if (!chat_saving_edit ())
             chat_finish_edit ();
     }
+    else if (chat.showing_log)
+        chat_toggle_log ();
     else if (chat.thread_id != NULL)
         chat_set_thread (NULL);
 }
@@ -1209,8 +1417,12 @@ chat_help (void)
         { CK_Up, N_ ("Edit the last message if the input is empty") },
         { CK_ChatThread, N_ ("Open the thread of the message") },
         { CK_ChatReply, N_ ("Reply to the selected message") },
+        { CK_Copy, N_ ("Copy the selected message") },
         { CK_ChatEmoji, N_ ("Insert an emoji") },
         { CK_ChatPreview, N_ ("Preview Markdown") },
+        { CK_Find, N_ ("Find a channel") },
+        { CK_ChatNextUnread, N_ ("Go to the next unread channel") },
+        { CK_Menu, N_ ("Open the menu") },
         { CK_Tab, N_ ("Switch panes") },
         { CK_Cancel, N_ ("Close the current view") },
         { CK_Quit, N_ ("Quit") },
@@ -1243,6 +1455,40 @@ chat_execute (long command)
     case CK_Quit:
         chat.dlg->ret_value = B_CANCEL;
         dlg_close (chat.dlg);
+        return MSG_HANDLED;
+
+    case CK_Menu:
+        if (WIDGET (chat.dlg)->rect.lines >= 2)
+            menubar_activate (chat.menu, TRUE, -1);
+        return MSG_HANDLED;
+
+    case CK_About:
+        message (0, _ ("About"), "turbomost %s\n%s\n%s", PACKAGE_VERSION,
+                 _ ("A Mattermost client on the widgets of bluerig."), "GPL-3.0-or-later");
+        return MSG_HANDLED;
+
+    case CK_Copy:
+        chat_copy ();
+        return MSG_HANDLED;
+
+    case CK_Find:
+        chat_find_channel ();
+        return MSG_HANDLED;
+
+    case CK_ChatNextUnread:
+        chat_next_unread ();
+        return MSG_HANDLED;
+
+    case CK_ChatSkin:
+        skin_picker_run (chat_apply_skin);
+        return MSG_HANDLED;
+
+    case CK_ChatLog:
+        chat_toggle_log ();
+        return MSG_HANDLED;
+
+    case CK_ChatNotifications:
+        chat_toggle_notifications ();
         return MSG_HANDLED;
 
     case CK_ChatEmoji:
@@ -1312,9 +1558,10 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_DRAW:
         tty_setcolor (EDITOR_NORMAL_COLOR);
         tty_fill_region (w->rect.y, w->rect.x, w->rect.lines, w->rect.cols, ' ');
-        chat_header ();
         chat_lines ();
-        return dlg_default_callback (w, sender, msg, parm, data);
+        (void) dlg_default_callback (w, sender, msg, parm, data);
+        chat_status ();
+        return MSG_HANDLED;
 
     case MSG_CHANGED_FOCUS:
         widget_draw (w);
@@ -1322,6 +1569,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
 
     case MSG_RESIZE:
         (void) dlg_default_callback (w, sender, msg, parm, data);
+        menubar_arrange (chat.menu);
         chat_layout ();
         return MSG_HANDLED;
 
@@ -1339,25 +1587,31 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         {
             const mctree_node_t *node = chat_tree_current ();
             channel_t *c = node != NULL ? node->data : NULL;
+
+            // Opening a channel marks it read: do not open those a search passes.
+            if (chat.list->search != NULL)
+                return MSG_HANDLED;
             if (c != NULL && c != chat.channel)
             {
                 chat_select_channel (c);
                 widget_draw (w);
             }
+            if (parm == CK_Enter)
+                (void) chat_channel_action (chat.list);
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.feed))
         {
             if (data != NULL)
                 chat_open_thread (data);
-            else if (chat.session != NULL)
+            else if (chat.session != NULL && !chat_showing_trace ())
                 mm_session_older (chat.session, chat.channel);
             return MSG_HANDLED;
         }
         return MSG_NOT_HANDLED;
 
     case MSG_ACTION:
-        if (sender == WIDGET (chat.keybar))
+        if (sender == WIDGET (chat.keybar) || sender == WIDGET (chat.menu))
         {
             if (chat.session != NULL)
                 mm_session_resume (chat.session);
@@ -1366,12 +1620,33 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         return dlg_default_callback (w, sender, msg, parm, data);
 
     case MSG_PASTE:
-        return chat.showing_md ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
+        return chat.showing_md || widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
+            ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
 
     case MSG_KEY:
         if (chat.session != NULL)
             mm_session_resume (chat.session);
-        return chat_execute (keybind_lookup_keymap_command (chat_map, parm));
+        // The menu and the search in the list take every key.
+        if (chat.list->search != NULL && parm == ESC_CHAR)
+        {
+            chat_find_cancel ();
+            return MSG_HANDLED;
+        }
+        if (widget_get_state (WIDGET (chat.menu), WST_FOCUSED) || chat.list->search != NULL)
+            return MSG_NOT_HANDLED;
+        {
+            const long command = keybind_lookup_keymap_command (chat_map, parm);
+
+            if (command == CK_Tab && chat.thread_id == NULL)
+            {
+                if (parm == '\t')
+                    group_select_next_widget (GROUP (w));
+                else
+                    group_select_prev_widget (GROUP (w));
+                return MSG_HANDLED;
+            }
+            return chat_execute (command);
+        }
 
     default:
         return dlg_default_callback (w, sender, msg, parm, data);
@@ -1439,6 +1714,8 @@ chat_keybar_new (WDialog *dialog)
         long command;
         const char *label;
     } actions[] = {
+        { CK_Menu, N_ ("Menu") },        { CK_Find, N_ ("Find") },
+        { CK_Copy, N_ ("Copy") },
         { CK_Help, N_ ("Help") },        { CK_ChatThread, N_ ("Thread") },
         { CK_Edit, N_ ("Edit") },        { CK_ChatReply, N_ ("Reply") },
         { CK_ChatEmoji, N_ ("Emoji") },  { CK_ChatPreview, N_ ("MD") },
@@ -1466,12 +1743,9 @@ chat_run (void)
     g_autofree char *host =
         mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "host", "");
 
-    chat.glyph_closed = mc_skin_get ("widget-editor", "tree-closed-char", ">");
-    chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "v");
-    chat.glyph_direct = mc_skin_get ("widget-editor", "chat-direct-char", "@");
-    chat.glyph_group = mc_skin_get ("widget-editor", "chat-group-char", "&");
-    chat.glyph_public = mc_skin_get ("widget-editor", "chat-public-char", "#");
-    chat.glyph_private = mc_skin_get ("widget-editor", "chat-private-char", "*");
+    chat_load_glyphs ();
+    chat.notifications =
+        mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "notifications", TRUE);
     chat.channels = g_ptr_array_new_with_free_func (channel_free);
     chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
     chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
@@ -1486,10 +1760,6 @@ chat_run (void)
                            chat_mouse, NULL, NULL);
     g = GROUP (chat.dlg);
     chat.list = listbox_new (1, 0, 1, LIST_COLS, FALSE, chat_channel_action);
-    memcpy (chat.tree_colors, dialog_colors, sizeof (chat.tree_colors));
-    chat.tree_colors[DLG_COLOR_NORMAL] = EDITOR_NORMAL_COLOR;
-    chat.tree_colors[DLG_COLOR_HOT_NORMAL] = CORE_NORMAL_COLOR;
-    chat.tree_colors[DLG_COLOR_FRAME] = EDITOR_FRAME_COLOR;
     WIDGET (chat.list)->get_colors = chat_tree_colors;
     chat.list_mouse = WIDGET (chat.list)->mouse_callback;
     WIDGET (chat.list)->mouse_callback = chat_tree_mouse;
@@ -1502,10 +1772,10 @@ chat_run (void)
     chat.md_button = chat_button_new ("MD");
     chat.keybar = chat_keybar_new (chat.dlg);
     widget_set_visibility (WIDGET (chat.preview), FALSE);
-    if (mc_skin_color_is_set ("editor", "chatcompose"))
-        textarea_set_colors (chat.area, mc_skin_color_get ("editor", "chatcompose"),
-                             mc_skin_color_get ("editor", "chatcomposequiet"));
+    chat_load_colors ();
     textarea_set_placeholder (chat.area, _ ("Message"));
+    chat.menu = chat_menu_add (chat.dlg, &chat.notifications);
+    widget_want_tab (WIDGET (chat.dlg), TRUE);
     chat_tree_build (chat.channels);
     group_add_widget (g, chat.list);
     group_add_widget (g, chat.feed);
@@ -1533,6 +1803,7 @@ chat_run (void)
             chat.connection_error = "Unable to start Mattermost HTTP transport.";
         else
         {
+            mm_session_set_notifications (chat.session, chat.notifications);
             chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
             if (chat.channel_timer >= 0)
                 add_select_channel (chat.channel_timer, chat_load_channel, NULL);
@@ -1558,10 +1829,5 @@ chat_run (void)
     g_free (chat.saving_id);
     g_hash_table_unref (chat.edits);
     g_hash_table_unref (chat.thread_drafts);
-    g_free (chat.glyph_closed);
-    g_free (chat.glyph_open);
-    g_free (chat.glyph_direct);
-    g_free (chat.glyph_group);
-    g_free (chat.glyph_public);
-    g_free (chat.glyph_private);
+    chat_free_glyphs ();
 }

@@ -64,6 +64,7 @@ struct mm_session_t
     channel_t *selected;
     gint64 retry_at;
     gboolean stopped;
+    gboolean notifications;
     gboolean ready;
     const char *status;
     mm_event_fn notify;
@@ -731,7 +732,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
                 view->unread++;
                 view->mentions += mentioned ? 1 : 0;
             }
-            if (mentioned || channel->type == 'D' || channel->type == 'G')
+            if (session->notifications
+                && (mentioned || channel->type == 'D' || channel->type == 'G'))
             {
                 char command[] = "notify-send";
                 char separator[] = "--";
@@ -766,7 +768,7 @@ mm_ws_event (ws_event_t event, const char *payload, void *data)
         break;
     case WS_RETRYING:
         session->ws_online = FALSE;
-        session->ws_status = "REST connected | WebSocket reconnecting";
+        session->ws_status = "WebSocket reconnecting";
         break;
     case WS_REJECTED:
         session->stopped = TRUE;
@@ -774,7 +776,7 @@ mm_ws_event (ws_event_t event, const char *payload, void *data)
         mm_status (session, "WebSocket access denied. Restart with turbomost --login.");
         return;
     case WS_UNAVAILABLE:
-        session->ws_status = "REST connected | WebSocket unavailable";
+        session->ws_status = "WebSocket unavailable";
         break;
     default:
         return;
@@ -799,7 +801,7 @@ mm_start_ws (mm_session_t *session)
     challenge = mm_json_ws_challenge (token);
     session->ws = ws_worker_new (url, challenge, mm_ws_event, session);
     if (session->ws == NULL)
-        session->ws_status = "REST connected | WebSocket unavailable";
+        session->ws_status = "WebSocket unavailable";
 }
 
 static gboolean
@@ -1111,6 +1113,7 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->trace = g_ptr_array_new_with_free_func (post_free);
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->notifications = TRUE;
     session->notify = notify;
     session->notify_data = data;
     session->status = "Connecting to Mattermost...";
@@ -1165,6 +1168,14 @@ mm_session_status (const mm_session_t *session)
 {
     return session->ws_status != NULL && g_strcmp0 (session->status, "REST connected") == 0
         ? session->ws_status : session->status;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_set_notifications (mm_session_t *session, gboolean enable)
+{
+    session->notifications = enable;
 }
 
 /* --------------------------------------------------------------------------------------------- */

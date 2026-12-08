@@ -363,7 +363,7 @@ main (void)
              "[{\"channel_id\":\"general\",\"msg_count\":11}]");
 
     g_assert_cmpuint (events[MM_CHANNELS], ==, 1);
-    g_assert_cmpstr (mm_session_status (session), ==, "REST connected | WebSocket unavailable");
+    g_assert_cmpstr (mm_session_status (session), ==, "WebSocket unavailable");
     ws_notify (WS_CONNECTING, NULL, ws_data);
     ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
     g_assert_cmpstr (mm_session_status (session), ==, "WebSocket connected");

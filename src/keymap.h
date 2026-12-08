@@ -14,6 +14,10 @@ enum
     CK_ChatEmoji,
     CK_ChatPreview,
     CK_ChatNewLine,
+    CK_ChatNextUnread,
+    CK_ChatSkin,
+    CK_ChatLog,
+    CK_ChatNotifications,
 };
 
 extern const global_keymap_t *chat_map;

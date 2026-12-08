@@ -29,6 +29,7 @@ void mm_session_free (mm_session_t *session);
 const GPtrArray *mm_session_channels (const mm_session_t *session);
 const GPtrArray *mm_session_trace (const mm_session_t *session);
 const char *mm_session_status (const mm_session_t *session);
+void mm_session_set_notifications (mm_session_t *session, gboolean enable);
 void mm_session_resume (mm_session_t *session);
 void mm_session_select (mm_session_t *session, channel_t *channel);
 void mm_session_older (mm_session_t *session, channel_t *channel);

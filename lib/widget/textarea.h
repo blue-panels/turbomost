@@ -32,6 +32,8 @@ typedef struct WTextArea
     int content_width, full_rows;
     WScrollBar *scrollbar;
     gboolean scrollbar_pressed;
+    gboolean scrollbar_on_frame;  // it lies on the column right of the field
+    int scrollbar_color;
     char *placeholder;         // drawn dim while the field is empty, never its text; NULL for none
 } WTextArea;
 
@@ -43,6 +45,8 @@ void textarea_set_text (WTextArea *area, const char *text);
 char *textarea_get_text (const WTextArea *area);
 void textarea_set_read_only (WTextArea *area, gboolean read_only);
 void textarea_enable_scrollbar (WTextArea *area);
+void textarea_set_scrollbar_on_frame (WTextArea *area, gboolean on_frame);
+void textarea_set_scrollbar_color (WTextArea *area, int color);
 int textarea_visual_lines (const WTextArea *area);
 void textarea_set_colors (WTextArea *area, int focused, int quiet);
 void textarea_set_placeholder (WTextArea *area, const char *text);

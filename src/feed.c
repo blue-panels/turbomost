@@ -64,6 +64,8 @@ struct WFeed
     GPtrArray *rows;  // row_t, made for the width
     int top;
     WScrollBar *bar;
+    gboolean bar_on_frame;
+    int bar_color;
     int hover_x, hover_y;
     int reply_hover_color;
     char *selected_char;
@@ -555,7 +557,6 @@ static void
 feed_draw (WFeed *f)
 {
     const WRect *r = &WIDGET (f)->rect;
-    const gboolean focused = widget_get_state (WIDGET (f), WST_FOCUSED);
     const int max = feed_max_top (f);
     int y;
 
@@ -611,11 +612,11 @@ feed_draw (WFeed *f)
 
     if (max > 0)
     {
-        const int bar_x = r->x + r->cols - 1;
+        const int bar_x = r->x + r->cols - (f->bar_on_frame ? 0 : 1);
         const WRect bar = { r->y, bar_x, r->lines, 1 };
 
         scrollbar_show (f->bar, &bar, (long) f->rows->len, r->lines, f->top,
-                        focused ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
+                        f->bar_color);
     }
     else
         scrollbar_set_range (f->bar, 0, 0, 0);
@@ -925,6 +926,7 @@ feed_new (int y, int x, int lines, int cols)
     f->quote_char[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_VERT], f->quote_char)] = '\0';
     f->bar = scrollbar_new (y, x + cols - 1, lines, SCROLLBAR_VERTICAL);
     scrollbar_set_client (f->bar, WIDGET (f));
+    f->bar_color = EDITOR_FRAME_COLOR;
     return f;
 }
 
@@ -934,6 +936,22 @@ WScrollBar *
 feed_scrollbar (WFeed *f)
 {
     return f->bar;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_set_bar_on_frame (WFeed *f, gboolean on_frame)
+{
+    f->bar_on_frame = on_frame;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_set_bar_color (WFeed *f, int color)
+{
+    f->bar_color = color;
 }
 
 /* --------------------------------------------------------------------------------------------- */

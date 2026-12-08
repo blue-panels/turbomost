@@ -4,6 +4,13 @@ mm_request_test = executable('mm-request-test', 'mm-request.c', '../src/mm-api.c
 )
 test('mm-request', mm_request_test)
 
+mm_session_test = executable('mm-session-test', 'mm-session.c',
+  '../src/mm-api.c', '../src/mm-json.c', '../src/mm-session.c', '../src/model.c',
+  dependencies: [libmc_dep, json_glib],
+  link_with: http_transport,
+)
+test('mm-session', mm_session_test)
+
 loopback_python = import('python').find_installation(required: false)
 if loopback_python.found()
   http_loopback_test = executable('http-loopback-test', 'http-loopback.c',

@@ -1,0 +1,1228 @@
+/* turbomost: asynchronous Mattermost REST session. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include <string.h>
+
+#include "mm-api.h"
+#include "mm-json.h"
+#include "mm-session.h"
+#include "net/http-worker.h"
+#include "net/ws-worker.h"
+
+typedef enum
+{
+    MM_ME,
+    MM_TEAMS,
+    MM_TEAM_CHANNELS,
+    MM_MEMBERS,
+    MM_USERS,
+    MM_POSTS,
+    MM_BEFORE,
+    MM_SYNC,
+    MM_THREAD,
+    MM_SEND,
+    MM_EDIT,
+    MM_VIEW,
+} mm_operation_t;
+
+typedef struct
+{
+    mm_operation_t operation;
+    char *path;
+    char *body;
+    char *team_id;
+    char *post_id;
+    char *edit_base;
+    char *team;
+    channel_t *channel;
+    post_t *pending;
+} mm_job_t;
+
+struct mm_session_t
+{
+    char *host;
+    char *token_file;
+    const http_curl_t *curl;
+    http_worker_t *worker;
+    ws_worker_t *ws;
+    const char *ws_status;
+    gboolean ws_online;
+    gboolean ws_seen;
+    GQueue queue;
+    mm_job_t *active;
+    guint64 serial;
+    GPtrArray *channels;
+    GPtrArray *trace;
+    GHashTable *teams;
+    GHashTable *users;
+    char *me;
+    channel_t *selected;
+    gint64 retry_at;
+    gboolean stopped;
+    gboolean ready;
+    const char *status;
+    mm_event_fn notify;
+    void *notify_data;
+};
+
+static void mm_start_next (mm_session_t *session);
+static gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post,
+                               const char *edit_base);
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const char *
+mm_job_method (const mm_job_t *job)
+{
+    return job->operation == MM_EDIT ? "PUT" : job->body != NULL ? "POST" : "GET";
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_trace (mm_session_t *session, const mm_job_t *job, const char *result)
+{
+    g_autofree char *line = g_strdup_printf ("%s /api/v4%s%s%s", mm_job_method (job), job->path,
+                                              result != NULL ? "  ->  " : "",
+                                              result != NULL ? result : "");
+
+    if (session->trace->len == 100)
+        g_ptr_array_remove_index (session->trace, 0);
+    g_ptr_array_add (session->trace, post_new (g_get_real_time () / 1000, "HTTP", line));
+    session->notify (MM_TRACE, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_status (mm_session_t *session, const char *status)
+{
+    session->status = status;
+    session->notify (MM_STATUS, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_job_free (mm_job_t *job)
+{
+    g_free (job->path);
+    g_free (job->body);
+    g_free (job->team_id);
+    g_free (job->post_id);
+    g_free (job->edit_base);
+    g_free (job->team);
+    g_free (job);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static mm_job_t *
+mm_queue (mm_session_t *session, mm_operation_t operation, char *path, char *body, gboolean first)
+{
+    mm_job_t *job = g_new0 (mm_job_t, 1);
+
+    job->operation = operation;
+    job->path = path;
+    job->body = body;
+    if (first)
+        g_queue_push_head (&session->queue, job);
+    else
+        g_queue_push_tail (&session->queue, job);
+    return job;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+mm_url_part (const char *value)
+{
+    return g_uri_escape_string (value, NULL, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static channel_t *
+mm_find_channel (const mm_session_t *session, const char *id)
+{
+    guint i;
+
+    for (i = 0; i < session->channels->len; i++)
+    {
+        channel_t *channel = g_ptr_array_index (session->channels, i);
+
+        if (strcmp (channel->id, id) == 0)
+            return channel;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_job_failed (mm_session_t *session, mm_job_t *job)
+{
+    if (job->operation == MM_POSTS || job->operation == MM_BEFORE)
+        job->channel->loading = FALSE;
+    if (job->operation == MM_EDIT)
+        session->notify (MM_EDIT_FAILED, job->channel, session->notify_data);
+    if (job->pending != NULL && job->pending->delivery != POST_DELIVERED)
+    {
+        job->pending->delivery = POST_FAILED;
+        session->notify (MM_POST, job->channel, session->notify_data);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_clear_queue (mm_session_t *session)
+{
+    mm_job_t *job;
+
+    while ((job = g_queue_pop_head (&session->queue)) != NULL)
+    {
+        mm_job_failed (session, job);
+        mm_job_free (job);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gint64
+mm_retry_after (const mm_session_t *session, const http_response_t *response)
+{
+    guint i;
+
+    for (i = 0; i < response->headers->len; i++)
+    {
+        const http_header_t *header = g_ptr_array_index (response->headers, i);
+        guint64 seconds;
+        time_t date;
+
+        if (g_ascii_strcasecmp (header->name, "Retry-After") != 0)
+            continue;
+
+        if (g_ascii_string_to_unsigned (header->value, 10, 0, G_MAXINT64 / G_USEC_PER_SEC / 2,
+                                        &seconds, NULL))
+            return MAX (1, (gint64) seconds);
+
+        date = session->curl->curl_getdate (header->value, NULL);
+        if (date != (time_t) -1)
+            return CLAMP ((gint64) date - g_get_real_time () / G_USEC_PER_SEC, 1,
+                          G_MAXINT64 / G_USEC_PER_SEC / 2);
+    }
+    return 60;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_queue_users (mm_session_t *session, GHashTable *ids)
+{
+    GHashTableIter iter;
+    gpointer id;
+    JsonBuilder *builder;
+    JsonGenerator *generator;
+    JsonNode *root;
+    char *body;
+
+    if (g_hash_table_size (ids) == 0)
+        return;
+
+    builder = json_builder_new ();
+    json_builder_begin_array (builder);
+    g_hash_table_iter_init (&iter, ids);
+    while (g_hash_table_iter_next (&iter, &id, NULL))
+        json_builder_add_string_value (builder, id);
+    json_builder_end_array (builder);
+
+    root = json_builder_get_root (builder);
+    generator = json_generator_new ();
+    json_generator_set_root (generator, root);
+    body = json_generator_to_data (generator, NULL);
+    g_object_unref (generator);
+    json_node_unref (root);
+    g_object_unref (builder);
+
+    mm_queue (session, MM_USERS, g_strdup ("/users/ids"), body, TRUE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+mm_people (mm_session_t *session, JsonArray *array, gboolean teams)
+{
+    guint i;
+
+    for (i = 0; i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *object;
+        const char *id, *name;
+
+        if (!JSON_NODE_HOLDS_OBJECT (node))
+            return FALSE;
+        object = json_node_get_object (node);
+        id = mm_json_string (object, "id");
+        name = mm_json_string (object, teams ? "display_name" : "username");
+        if (id == NULL || *id == '\0' || name == NULL || *name == '\0')
+            return FALSE;
+
+        if (teams)
+        {
+            g_autofree char *part = mm_url_part (id);
+            mm_job_t *job;
+
+            g_hash_table_replace (session->teams, g_strdup (id), model_label (name));
+            job = mm_queue (session, MM_TEAM_CHANNELS,
+                            g_strdup_printf ("/users/me/teams/%s/channels", part), NULL, FALSE);
+            job->team_id = g_strdup (id);
+            job->team = g_strdup (g_hash_table_lookup (session->teams, id));
+            mm_queue (session, MM_MEMBERS,
+                      g_strdup_printf ("/users/me/teams/%s/channels/members", part), NULL, FALSE);
+        }
+        else
+            g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+    }
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_refresh_names (mm_session_t *session)
+{
+    guint i;
+
+    for (i = 0; i < session->channels->len; i++)
+    {
+        channel_t *channel = g_ptr_array_index (session->channels, i);
+        const char *name;
+        gboolean changed = FALSE;
+        guint j;
+
+        name = channel->peer_id != NULL
+            ? g_hash_table_lookup (session->users, channel->peer_id) : NULL;
+        if (name != NULL && g_strcmp0 (name, channel->name) != 0)
+        {
+            g_free (channel->name);
+            channel->name = g_strdup (name);
+        }
+
+        for (j = 0; j < channel->posts->len; j++)
+        {
+            post_t *post = g_ptr_array_index (channel->posts, j);
+
+            name = post->user_id != NULL ? g_hash_table_lookup (session->users, post->user_id) : NULL;
+            if (name != NULL && g_strcmp0 (name, post->author) != 0)
+            {
+                g_free (post->author);
+                post->author = g_strdup (name);
+                changed = TRUE;
+            }
+        }
+        if (changed)
+            session->notify (MM_POST, channel, session->notify_data);
+    }
+    if (session->ready)
+        session->notify (MM_CHANNELS, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_add_channels (mm_session_t *session, const mm_job_t *job, GPtrArray *channels)
+{
+    g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
+    while (channels->len != 0)
+    {
+        channel_t *channel = g_ptr_array_steal_index (channels, 0);
+
+        if (mm_find_channel (session, channel->id) != NULL)
+        {
+            channel_free (channel);
+            continue;
+        }
+        channel->team = g_strdup (job->team);
+        channel->team_id = g_strdup (job->team_id);
+        if (channel->type == 'D')
+        {
+            g_auto (GStrv) peers = g_strsplit (channel->handle, "__", 2);
+
+            if (peers[1] != NULL)
+            {
+                const char *peer = strcmp (peers[0], session->me) == 0 ? peers[1] : peers[0];
+
+                channel->peer_id = g_strdup (peer);
+                if (!g_hash_table_contains (session->users, peer))
+                    g_hash_table_add (ids, channel->peer_id);
+            }
+        }
+        g_ptr_array_add (session->channels, channel);
+    }
+
+    mm_refresh_names (session);
+    mm_queue_users (session, ids);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_view (mm_session_t *session, channel_t *channel)
+{
+    mm_job_t *job = mm_queue (session, MM_VIEW, g_strdup ("/channels/members/me/view"),
+                              mm_json_view_body (channel->id), FALSE);
+    job->channel = channel;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
+{
+    g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+    channel_t *channel = job->channel;
+    guint i, insert = 0;
+    const guint count = posts->len;
+
+    while (posts->len != 0)
+    {
+        post_t *post = g_ptr_array_steal_index (posts, 0);
+        gboolean duplicate = FALSE;
+        const char *author = g_hash_table_lookup (session->users, post->user_id);
+
+        channel->since_ms = MAX (channel->since_ms, post->update_ms);
+
+        for (i = 0; i < channel->posts->len; i++)
+        {
+            const post_t *existing = g_ptr_array_index (channel->posts, i);
+
+            if (g_strcmp0 (existing->id, post->id) == 0)
+            {
+                duplicate = TRUE;
+                break;
+            }
+        }
+        if (duplicate)
+        {
+            mm_merge_post (session, channel, post, NULL);
+            continue;
+        }
+
+        if (author != NULL)
+        {
+            g_free (post->author);
+            post->author = g_strdup (author);
+        }
+        else
+            g_hash_table_add (ids, post->user_id);
+        g_ptr_array_insert (channel->posts, (gint) insert++, post);
+    }
+
+    channel->loading = FALSE;
+    channel->loaded = TRUE;
+    channel->older = count >= 60 && insert > 0;
+    session->notify (job->operation == MM_BEFORE ? MM_OLDER_HISTORY : MM_HISTORY,
+                     channel, session->notify_data);
+    mm_queue_users (session, ids);
+    if (job->operation == MM_POSTS && session->selected == channel)
+        mm_view (session, channel);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static post_t *
+mm_find_post (channel_t *channel, const char *id, const char *pending_id)
+{
+    post_t *pending = NULL;
+    guint i;
+
+    for (i = 0; i < channel->posts->len; i++)
+    {
+        post_t *post = g_ptr_array_index (channel->posts, i);
+
+        if (id != NULL && g_strcmp0 (post->id, id) == 0)
+            return post;
+        if (pending_id != NULL && *pending_id != '\0' && g_strcmp0 (post->pending_id, pending_id) == 0)
+            pending = post;
+    }
+    return pending;
+}
+
+static gboolean
+mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base)
+{
+    post_t *existing = mm_find_post (channel, post->id,
+                                     g_strcmp0 (post->user_id, session->me) == 0
+                                     ? post->pending_id : NULL);
+    const char *author = g_hash_table_lookup (session->users, post->user_id);
+    guint i;
+
+    channel->since_ms = MAX (channel->since_ms, post->update_ms);
+    if (existing != NULL)
+    {
+        const gboolean pending = existing->id == NULL;
+        const gboolean patch_matches = edit_base != NULL && g_strcmp0 (existing->text, edit_base) == 0;
+        // Message edits and unrelated metadata updates have separate timestamps.
+        const gboolean newer_text = post->edit_ms > existing->edit_ms
+            || (post->edit_ms == existing->edit_ms
+                && (post->update_ms > existing->update_ms || patch_matches));
+
+        if (pending)
+        {
+            existing->id = g_steal_pointer (&post->id);
+            existing->time_ms = post->time_ms;
+        }
+        if (!existing->deleted && (pending || newer_text))
+        {
+            g_free (existing->text);
+            existing->text = g_steal_pointer (&post->text);
+            existing->edit_ms = post->edit_ms;
+        }
+        if (pending || post->update_ms >= existing->update_ms)
+            existing->reply_count = post->reply_count;
+        existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
+        existing->deleted |= post->deleted;
+        existing->delivery = POST_DELIVERED;
+        post_free (post);
+        return FALSE;
+    }
+
+    if (author != NULL)
+    {
+        g_free (post->author);
+        post->author = g_strdup (author);
+    }
+    else
+    {
+        g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
+        g_hash_table_add (ids, post->user_id);
+        mm_queue_users (session, ids);
+    }
+    for (i = 0; i < channel->posts->len; i++)
+    {
+        const post_t *next = g_ptr_array_index (channel->posts, i);
+
+        if (next->time_ms > post->time_ms)
+            break;
+    }
+    g_ptr_array_insert (channel->posts, (gint) i, post);
+    return TRUE;
+}
+
+static JsonObject *
+mm_ws_object (JsonParser *parser, const char *payload)
+{
+    JsonNode *root;
+
+    if (payload == NULL || !json_parser_load_from_data (parser, payload, -1, NULL))
+        return NULL;
+    root = json_parser_get_root (parser);
+    return root != NULL && JSON_NODE_HOLDS_OBJECT (root) ? json_node_get_object (root) : NULL;
+}
+
+static void
+mm_ws_sync (mm_session_t *session)
+{
+    guint i;
+
+    for (i = 0; i < session->channels->len; i++)
+    {
+        channel_t *channel = g_ptr_array_index (session->channels, i);
+        g_autofree char *id = NULL;
+        mm_job_t *job;
+
+        if (!channel->loaded)
+            continue;
+        id = mm_url_part (channel->id);
+        job = mm_queue (session, MM_SYNC,
+                        g_strdup_printf ("/channels/%s/posts?since=%" G_GINT64_FORMAT,
+                                         id, MAX (G_GINT64_CONSTANT (1), channel->since_ms)), NULL, FALSE);
+        job->channel = channel;
+    }
+    mm_start_next (session);
+}
+
+static gboolean
+mm_ws_mentioned (const char *payload, const char *user_id)
+{
+    g_autoptr (JsonParser) parser = json_parser_new ();
+    JsonNode *root;
+    JsonArray *array;
+    guint i;
+
+    if (payload == NULL || !json_parser_load_from_data (parser, payload, -1, NULL))
+        return FALSE;
+    root = json_parser_get_root (parser);
+    if (root == NULL || !JSON_NODE_HOLDS_ARRAY (root))
+        return FALSE;
+    array = json_node_get_array (root);
+    for (i = 0; i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+
+        if (json_node_get_value_type (node) == G_TYPE_STRING
+            && g_strcmp0 (json_node_get_string (node), user_id) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void
+mm_ws_message (mm_session_t *session, const char *payload)
+{
+    g_autoptr (JsonParser) parser = json_parser_new ();
+    g_autoptr (JsonParser) post_parser = NULL;
+    JsonObject *root = mm_ws_object (parser, payload);
+    JsonNode *node;
+    JsonObject *data, *object;
+    const char *event, *id;
+    channel_t *channel;
+    post_t *post;
+
+    if (root == NULL || session->stopped)
+        return;
+    event = mm_json_string (root, "event");
+    if (mm_json_integer (root, "seq_reply") == 1)
+    {
+        if (g_strcmp0 (mm_json_string (root, "status"), "OK") != 0)
+        {
+            ws_worker_stop (session->ws);
+            session->stopped = TRUE;
+            mm_clear_queue (session);
+            mm_status (session, "WebSocket authentication failed. Restart with turbomost --login.");
+            return;
+        }
+        if (!session->ws_online && session->ws_seen)
+            mm_ws_sync (session);
+        session->ws_online = TRUE;
+        session->ws_seen = TRUE;
+        session->ws_status = "WebSocket connected";
+        return;
+    }
+    if (!session->ws_online)
+        return;
+    node = json_object_get_member (root, "data");
+    if (event == NULL || node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
+        return;
+    data = json_node_get_object (node);
+    if (strcmp (event, "channel_viewed") == 0)
+    {
+        id = mm_json_string (data, "channel_id");
+        channel = id != NULL ? mm_find_channel (session, id) : NULL;
+        if (channel != NULL)
+        {
+            channel->unread = 0;
+            channel->mentions = 0;
+            session->notify (MM_CHANNELS, NULL, session->notify_data);
+        }
+        return;
+    }
+    if (strcmp (event, "posted") != 0 && strcmp (event, "post_edited") != 0
+        && strcmp (event, "post_deleted") != 0)
+        return;
+
+    post_parser = json_parser_new ();
+    object = mm_ws_object (post_parser, mm_json_string (data, "post"));
+    id = object != NULL ? mm_json_string (object, "channel_id") : NULL;
+    channel = id != NULL ? mm_find_channel (session, id) : NULL;
+    if (channel == NULL || (post = mm_json_post (object)) == NULL)
+        return;
+    post->deleted |= strcmp (event, "post_deleted") == 0;
+    if (post->edit_ms == 0 && strcmp (event, "post_edited") == 0)
+        post->edit_ms = post->update_ms;
+    const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
+    if (mm_merge_post (session, channel, post, NULL) && incoming && strcmp (event, "posted") == 0)
+    {
+        channel->total_posts++;
+        if (session->selected == channel)
+            mm_view (session, channel);
+        else
+        {
+            gboolean mentioned = mm_ws_mentioned (mm_json_string (data, "mentions"), session->me);
+
+            channel->unread++;
+            if (mentioned)
+                channel->mentions++;
+            if (mentioned || channel->type == 'D' || channel->type == 'G')
+            {
+                char command[] = "notify-send";
+                char separator[] = "--";
+                char message[] = "New Mattermost message";
+                char *argv[] = { command, separator, channel->name, message, NULL };
+
+                g_spawn_async (NULL, argv, NULL,
+                               G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL
+                               | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, NULL);
+            }
+            session->notify (MM_CHANNELS, NULL, session->notify_data);
+        }
+    }
+    session->notify (MM_POST, channel, session->notify_data);
+    mm_start_next (session);
+}
+
+static void
+mm_ws_event (ws_event_t event, const char *payload, void *data)
+{
+    mm_session_t *session = data;
+    const char *previous = session->ws_status;
+
+    switch (event)
+    {
+    case WS_TEXT:
+        mm_ws_message (session, payload);
+        break;
+    case WS_CONNECTING:
+        session->ws_online = FALSE;
+        session->ws_status = "Connecting WebSocket...";
+        break;
+    case WS_RETRYING:
+        session->ws_online = FALSE;
+        session->ws_status = "REST connected | WebSocket reconnecting";
+        break;
+    case WS_REJECTED:
+        session->stopped = TRUE;
+        mm_clear_queue (session);
+        mm_status (session, "WebSocket access denied. Restart with turbomost --login.");
+        return;
+    case WS_UNAVAILABLE:
+        session->ws_status = "REST connected | WebSocket unavailable";
+        break;
+    default:
+        return;
+    }
+    if (session->ws_status != previous)
+        session->notify (MM_STATUS, NULL, session->notify_data);
+}
+
+static void
+mm_start_ws (mm_session_t *session)
+{
+    g_autofree char *token = mm_api_read_token (session->token_file, NULL);
+    g_autofree char *host = g_strdup (session->host + strlen ("https://"));
+    g_autofree char *url = NULL;
+    g_autofree char *challenge = NULL;
+
+    if (token == NULL)
+        return;
+    if (g_str_has_suffix (host, "/"))
+        host[strlen (host) - 1] = '\0';
+    url = g_strdup_printf ("wss://%s/api/v4/websocket", host);
+    challenge = mm_json_ws_challenge (token);
+    session->ws = ws_worker_new (url, challenge, mm_ws_event, session);
+    if (session->ws == NULL)
+        session->ws_status = "REST connected | WebSocket unavailable";
+}
+
+static gboolean
+mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
+{
+    JsonObject *object = JSON_NODE_HOLDS_OBJECT (root) ? json_node_get_object (root) : NULL;
+    JsonArray *array = JSON_NODE_HOLDS_ARRAY (root) ? json_node_get_array (root) : NULL;
+
+    switch (job->operation)
+    {
+    case MM_ME:
+        if (object != NULL)
+        {
+            const char *id = mm_json_string (object, "id");
+            const char *name = mm_json_string (object, "username");
+
+            if (id != NULL && *id != '\0' && name != NULL)
+            {
+                session->me = g_strdup (id);
+                g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+                mm_queue (session, MM_TEAMS, g_strdup ("/users/me/teams"), NULL, FALSE);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    case MM_TEAMS:
+    case MM_USERS:
+        if (array == NULL || !mm_people (session, array, job->operation == MM_TEAMS))
+            return FALSE;
+        if (job->operation == MM_USERS)
+            mm_refresh_names (session);
+        return TRUE;
+    case MM_TEAM_CHANNELS:
+    {
+        g_autoptr (GPtrArray) channels = mm_json_channels (root, NULL);
+
+        if (channels == NULL)
+            return FALSE;
+        mm_add_channels (session, job, channels);
+        return TRUE;
+    }
+    case MM_MEMBERS:
+        if (array != NULL)
+        {
+            guint i;
+
+            for (i = 0; i < json_array_get_length (array); i++)
+            {
+                JsonNode *node = json_array_get_element (array, i);
+                JsonObject *member = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+                const char *id = member != NULL ? mm_json_string (member, "channel_id") : NULL;
+                channel_t *channel = id != NULL ? mm_find_channel (session, id) : NULL;
+
+                if (channel != NULL)
+                {
+                    channel->unread =
+                        MAX (0, channel->total_posts - MAX (0, mm_json_integer (member, "msg_count")));
+                    channel->mentions = MAX (0, mm_json_integer (member, "mention_count"));
+                }
+            }
+            return TRUE;
+        }
+        return FALSE;
+    case MM_SYNC:
+    case MM_THREAD:
+    {
+        g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
+
+        if (posts == NULL)
+            return FALSE;
+        while (posts->len != 0)
+            mm_merge_post (session, job->channel, g_ptr_array_steal_index (posts, 0), NULL);
+        session->notify (MM_POST, job->channel, session->notify_data);
+        return TRUE;
+    }
+    case MM_POSTS:
+    case MM_BEFORE:
+    {
+        g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
+
+        if (posts == NULL)
+            return FALSE;
+        mm_add_posts (session, job, posts);
+        return TRUE;
+    }
+    case MM_EDIT:
+        if (object != NULL && g_strcmp0 (mm_json_string (object, "id"), job->post_id) == 0)
+        {
+            post_t *post = mm_json_post (object);
+
+            if (post != NULL)
+            {
+                if (post->edit_ms == 0)
+                    post->edit_ms = post->update_ms;
+                mm_merge_post (session, job->channel, post, job->edit_base);
+                session->notify (MM_EDITED, job->channel, session->notify_data);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    case MM_SEND:
+        if (object != NULL)
+        {
+            post_t *post = mm_json_post (object);
+
+            if (post != NULL)
+            {
+                post_t *existing = mm_find_post (job->channel, post->id, NULL);
+
+                if (existing != NULL && existing != job->pending)
+                {
+                    guint index;
+
+                    if (g_ptr_array_find (job->channel->posts, existing, &index))
+                        g_ptr_array_steal_index (job->channel->posts, index);
+                    if (existing->edit_ms > post->edit_ms
+                        || (existing->edit_ms == post->edit_ms && existing->update_ms >= post->update_ms))
+                    {
+                        post_free (post);
+                        post = existing;
+                    }
+                    else
+                        post_free (existing);
+                }
+                if (existing == job->pending && (post->edit_ms < existing->edit_ms
+                     || (post->edit_ms == existing->edit_ms && post->update_ms <= existing->update_ms)))
+                {
+                    post_free (post);
+                    return TRUE;
+                }
+                g_free (job->pending->id);
+                job->pending->id = g_steal_pointer (&post->id);
+                g_free (job->pending->text);
+                job->pending->text = g_steal_pointer (&post->text);
+                job->pending->update_ms = post->update_ms;
+                job->pending->edit_ms = post->edit_ms;
+                job->pending->deleted = post->deleted;
+                job->channel->since_ms = MAX (job->channel->since_ms, post->update_ms);
+                job->pending->time_ms = post->time_ms;
+                job->pending->delivery = POST_DELIVERED;
+                post_free (post);
+                session->notify (MM_POST, job->channel, session->notify_data);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    case MM_VIEW:
+        job->channel->unread = 0;
+        job->channel->mentions = 0;
+        session->notify (MM_CHANNELS, NULL, session->notify_data);
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_done (GPtrArray *done, void *data)
+{
+    mm_session_t *session = data;
+    const http_done_t *result = g_ptr_array_index (done, 0);
+    http_response_t *response = result->response;
+    mm_job_t *job = session->active;
+    g_autofree char *summary = mm_api_response_summary (response);
+    g_autoptr (GError) error = NULL;
+    JsonParser *parser;
+    gboolean ok;
+
+    mm_trace (session, job, summary);
+    parser = mm_json_response (response, &error);
+    ok = parser != NULL && mm_result (session, job, json_parser_get_root (parser));
+    g_clear_object (&parser);
+
+    if (!ok)
+    {
+        const long status = response->status;
+
+        session->stopped |= status == 401 || status == 403 || (status != 429 && !session->ready);
+        if (status == 429)
+        {
+            session->retry_at = g_get_monotonic_time ()
+                + mm_retry_after (session, response) * G_USEC_PER_SEC;
+            if (job->body == NULL)
+            {
+                // Resume reads on the next user action after Retry-After.
+                g_queue_push_head (&session->queue, job);
+                job = NULL;
+            }
+        }
+        if (job != NULL)
+            mm_job_failed (session, job);
+        if (session->stopped)
+        {
+            ws_worker_stop (session->ws);
+            mm_clear_queue (session);
+        }
+
+        // Never expose an error string supplied by the server or curl on the screen.
+        mm_status (session, status == 401 ? "Session expired. Restart with turbomost --login."
+                    : status == 403 ? "Access denied. Check permissions and restart."
+                    : status == 429 ? "Rate limited. Wait before trying again."
+                    : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
+                    : job != NULL && job->operation == MM_EDIT ? "Message update failed."
+                    : "Mattermost request failed.");
+    }
+    else if (g_queue_is_empty (&session->queue) && !session->ready && !session->stopped)
+    {
+        session->ready = TRUE;
+        mm_start_ws (session);
+        mm_status (session, "REST connected");
+        session->notify (MM_CHANNELS, NULL, session->notify_data);
+    }
+    else if (session->ready && !session->stopped)
+        mm_status (session, "REST connected");
+
+    session->active = NULL;
+    if (job != NULL)
+        mm_job_free (job);
+    g_ptr_array_free (done, TRUE);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+mm_available (mm_session_t *session)
+{
+    return !session->stopped && g_get_monotonic_time () >= session->retry_at;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+mm_start_next (mm_session_t *session)
+{
+    if (session->active != NULL || !mm_available (session))
+        return;
+
+    while (!g_queue_is_empty (&session->queue))
+    {
+        mm_job_t *job = g_queue_pop_head (&session->queue);
+        g_autoptr (GError) error = NULL;
+        http_request_t *request;
+
+        if ((job->operation == MM_VIEW || job->operation == MM_POSTS || job->operation == MM_BEFORE)
+            && session->selected != job->channel)
+        {
+            if (job->operation != MM_VIEW)
+                job->channel->loading = FALSE;
+            mm_job_free (job);
+            continue;
+        }
+        request = mm_api_request_new (session->host, session->token_file,
+                                      mm_job_method (job),
+                                      job->path, job->body, &error);
+        if (request == NULL)
+        {
+            session->stopped = TRUE;
+            mm_job_failed (session, job);
+            mm_job_free (job);
+            mm_clear_queue (session);
+            mm_status (session, "Check the HTTPS host and private token file, then restart.");
+            return;
+        }
+        session->active = job;
+        mm_trace (session, job, NULL);
+        http_worker_start (session->worker, ++session->serial, request);
+        return;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+mm_session_t *
+mm_session_new (const char *host, const char *token_file, const char *cache_dir,
+                mm_event_fn notify, void *data, GError **error)
+{
+    g_autofree char *curl_error = NULL;
+    const http_curl_t *curl = http_curl_load (&curl_error);
+    mm_session_t *session;
+
+    if (curl == NULL)
+    {
+        g_set_error_literal (error, G_IO_CHANNEL_ERROR, G_IO_CHANNEL_ERROR_FAILED,
+                             "Mattermost needs a supported libcurl.");
+        return NULL;
+    }
+
+    session = g_new0 (mm_session_t, 1);
+    session->worker = http_worker_new (curl, cache_dir, HTTP_RESPONSE_MAX_BYTES, mm_done, session, error);
+    if (session->worker == NULL)
+    {
+        g_free (session);
+        return NULL;
+    }
+
+    session->host = g_strdup (host);
+    session->curl = curl;
+    session->token_file = g_strdup (token_file);
+    session->channels = g_ptr_array_new_with_free_func (channel_free);
+    session->trace = g_ptr_array_new_with_free_func (post_free);
+    session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->notify = notify;
+    session->notify_data = data;
+    session->status = "Connecting to Mattermost...";
+    mm_queue (session, MM_ME, g_strdup ("/users/me"), NULL, FALSE);
+    mm_start_next (session);
+    return session;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_free (mm_session_t *session)
+{
+    if (session == NULL)
+        return;
+
+    ws_worker_free (session->ws);
+    http_worker_free (session->worker);
+    if (session->active != NULL)
+        mm_job_free (session->active);
+    g_queue_clear_full (&session->queue, (GDestroyNotify) mm_job_free);
+    g_ptr_array_unref (session->channels);
+    g_ptr_array_unref (session->trace);
+    g_hash_table_unref (session->teams);
+    g_hash_table_unref (session->users);
+    g_free (session->token_file);
+    g_free (session->host);
+    g_free (session->me);
+    g_free (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const GPtrArray *
+mm_session_channels (const mm_session_t *session)
+{
+    return session->channels;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const GPtrArray *
+mm_session_trace (const mm_session_t *session)
+{
+    return session->trace;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const char *
+mm_session_status (const mm_session_t *session)
+{
+    return session->ws_status != NULL && g_strcmp0 (session->status, "REST connected") == 0
+        ? session->ws_status : session->status;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_resume (mm_session_t *session)
+{
+    if (session->retry_at == 0 || !mm_available (session))
+        return;
+
+    session->retry_at = 0;
+    mm_status (session, session->ready ? "REST connected" : "Connecting to Mattermost...");
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_select (mm_session_t *session, channel_t *channel)
+{
+    session->selected = channel;
+    if (channel == NULL || !mm_available (session))
+        return;
+
+    if (channel->loaded)
+        mm_view (session, channel);
+    else if (!channel->loading)
+    {
+        g_autofree char *id = mm_url_part (channel->id);
+        mm_job_t *job = mm_queue (session, MM_POSTS,
+                                  g_strdup_printf ("/channels/%s/posts?page=0&per_page=60", id),
+                                  NULL, FALSE);
+
+        job->channel = channel;
+        channel->loading = TRUE;
+    }
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_older (mm_session_t *session, channel_t *channel)
+{
+    guint i;
+
+    if (channel == NULL || channel != session->selected || channel->loading || !channel->older
+        || !mm_available (session))
+        return;
+
+    for (i = 0; i < channel->posts->len; i++)
+    {
+        const post_t *post = g_ptr_array_index (channel->posts, i);
+
+        if (post->id != NULL)
+        {
+            g_autofree char *id = mm_url_part (channel->id);
+            g_autofree char *before = mm_url_part (post->id);
+            mm_job_t *job = mm_queue (session, MM_BEFORE,
+                                      g_strdup_printf ("/channels/%s/posts?per_page=60&before=%s",
+                                                       id, before), NULL, FALSE);
+
+            job->channel = channel;
+            channel->loading = TRUE;
+            mm_start_next (session);
+            break;
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+mm_session_thread (mm_session_t *session, channel_t *channel, const char *root_id)
+{
+    g_autofree char *id = NULL;
+    mm_job_t *job;
+
+    if (!session->ready || !mm_available (session))
+        return;
+    id = mm_url_part (root_id);
+    job = mm_queue (session, MM_THREAD, g_strdup_printf ("/posts/%s/thread", id), NULL, FALSE);
+    job->channel = channel;
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_owns_post (const mm_session_t *session, const post_t *post)
+{
+    return session->me != NULL && g_strcmp0 (session->me, post->user_id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id, const char *message)
+{
+    g_autofree char *id = NULL;
+    post_t *post;
+    mm_job_t *job;
+
+    if (channel == NULL || post_id == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    post = mm_find_post (channel, post_id, NULL);
+    if (post == NULL || post->deleted || post->delivery != POST_DELIVERED
+        || !mm_session_owns_post (session, post))
+        return FALSE;
+
+    id = mm_url_part (post_id);
+    job = mm_queue (session, MM_EDIT, g_strdup_printf ("/posts/%s/patch", id),
+                    mm_json_edit_body (message), FALSE);
+    job->post_id = g_strdup (post_id);
+    job->edit_base = g_strdup (post->text);
+    job->channel = channel;
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
+                 const char *root_id)
+{
+    g_autofree char *pending_id = NULL;
+    post_t *post;
+    const char *author;
+    mm_job_t *job;
+
+    if (channel == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+
+    pending_id = g_uuid_string_random ();
+    author = g_hash_table_lookup (session->users, session->me);
+    post = post_new (g_get_real_time () / 1000, author, message);
+    post->user_id = g_strdup (session->me);
+    post->pending_id = g_strdup (pending_id);
+    post->root_id = g_strdup (root_id);
+    post->delivery = POST_PENDING;
+    job = mm_queue (session, MM_SEND, g_strdup ("/posts"),
+                    mm_json_post_body (channel->id, message, pending_id, root_id), FALSE);
+    job->pending = post;
+    job->channel = channel;
+    g_ptr_array_add (channel->posts, post);
+    session->notify (MM_POST, channel, session->notify_data);
+    mm_start_next (session);
+    return TRUE;
+}

@@ -1,0 +1,42 @@
+/* turbomost: asynchronous Mattermost REST session. GPL-3.0-or-later, see COPYING. */
+
+#ifndef TURBOMOST_MM_SESSION_H
+#define TURBOMOST_MM_SESSION_H
+
+#include "model.h"
+
+typedef struct mm_session_t mm_session_t;
+
+typedef enum
+{
+    MM_STATUS,
+    MM_TRACE,
+    MM_CHANNELS,
+    MM_HISTORY,
+    MM_OLDER_HISTORY,
+    MM_EDITED,
+    MM_EDIT_FAILED,
+    MM_POST,
+} mm_event_t;
+
+// Called by the UI thread through the HTTP worker's select channel.
+typedef void (*mm_event_fn) (mm_event_t event, channel_t *channel, void *data);
+
+mm_session_t *mm_session_new (const char *host, const char *token_file, const char *cache_dir,
+                              mm_event_fn notify, void *data, GError **error);
+void mm_session_free (mm_session_t *session);
+
+const GPtrArray *mm_session_channels (const mm_session_t *session);
+const GPtrArray *mm_session_trace (const mm_session_t *session);
+const char *mm_session_status (const mm_session_t *session);
+void mm_session_resume (mm_session_t *session);
+void mm_session_select (mm_session_t *session, channel_t *channel);
+void mm_session_older (mm_session_t *session, channel_t *channel);
+void mm_session_thread (mm_session_t *session, channel_t *channel, const char *root_id);
+gboolean mm_session_owns_post (const mm_session_t *session, const post_t *post);
+gboolean mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id,
+                          const char *message);
+gboolean mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
+                          const char *root_id);
+
+#endif

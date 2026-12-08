@@ -1,0 +1,336 @@
+/* Exercise the REST session with scripted HTTP responses on the UI thread. */
+
+#include <config.h>
+#undef G_DISABLE_ASSERT
+
+#include <glib/gstdio.h>
+
+#include "src/mm-session.h"
+#include "src/net/http-worker.h"
+#include "src/net/ws-worker.h"
+#include "src/net/http-file.h"
+
+static ws_notify_fn ws_notify;
+static void *ws_data;
+
+ws_worker_t *
+ws_worker_new (const char *url, const char *challenge, ws_notify_fn notify, void *data)
+{
+    g_assert_true (g_str_has_prefix (url, "wss://"));
+    g_assert_nonnull (challenge);
+    ws_notify = notify;
+    ws_data = data;
+    return NULL;
+}
+
+void
+ws_worker_stop (ws_worker_t *worker)
+{
+    g_assert_null (worker);
+}
+
+void
+ws_worker_free (ws_worker_t *worker)
+{
+    g_assert_null (worker);
+    ws_notify = NULL;
+    ws_data = NULL;
+}
+
+struct http_worker_t
+{
+    http_worker_done_fn done;
+    void *data;
+    http_request_t *request;
+    guint64 id;
+};
+
+static http_worker_t *worker;
+static guint events[MM_POST + 1];
+
+http_worker_t *
+http_worker_new (const http_curl_t *curl, const char *spill_dir, gint quota,
+                 http_worker_done_fn done, void *data, GError **error)
+{
+    (void) curl;
+    (void) spill_dir;
+    (void) quota;
+    (void) error;
+    worker = g_new0 (http_worker_t, 1);
+    worker->done = done;
+    worker->data = data;
+    return worker;
+}
+
+void
+http_worker_free (http_worker_t *w)
+{
+    g_assert_true (w == worker);
+    http_request_free (w->request);
+    g_free (w);
+    worker = NULL;
+}
+
+void
+http_worker_start (http_worker_t *w, guint64 id, http_request_t *request)
+{
+    g_assert_null (w->request);
+    w->request = request;
+    w->id = id;
+}
+
+static void
+done_free (gpointer data)
+{
+    http_done_t *result = data;
+
+    http_response_free (result->response);
+    g_free (result);
+}
+
+static void
+notify (mm_event_t event, channel_t *channel, void *data)
+{
+    (void) channel;
+    (void) data;
+    events[event]++;
+}
+
+static void
+respond (const char *method, const char *path, int status, const char *body)
+{
+    g_autofree char *url = g_strconcat ("https://mattermost.invalid/api/v4", path, (char *) NULL);
+    GPtrArray *done = g_ptr_array_new_with_free_func (done_free);
+    http_body_kept_t *quota = http_body_kept_new (1024 * 1024);
+    http_done_t *result = g_new0 (http_done_t, 1);
+
+    g_assert_nonnull (worker->request);
+    g_assert_cmpstr (worker->request->method, ==, method);
+    g_assert_cmpstr (worker->request->url, ==, url);
+    g_clear_pointer (&worker->request, http_request_free);
+
+    result->id = worker->id;
+    result->response = http_response_new (quota);
+    result->response->state = HTTP_STATE_COMPLETE;
+    result->response->status = status;
+    if (status == 429)
+        http_response_header_line (result->response, "Retry-After: 120", 16);
+    g_assert_true (http_body_append (result->response->body, body, strlen (body), NULL, NULL));
+    http_body_kept_unref (quota);
+    g_ptr_array_add (done, result);
+    worker->done (done, worker->data);
+}
+
+static char *
+history_page (void)
+{
+    GString *page = g_string_new ("{\"order\":[");
+    int i;
+
+    for (i = 60; i >= 1; i--)
+        g_string_append_printf (page, "%s\"p%d\"", i == 60 ? "" : ",", i);
+    g_string_append (page, "],\"posts\":{");
+    for (i = 1; i <= 60; i++)
+        g_string_append_printf (page,
+                                "%s\"p%d\":{\"id\":\"p%d\",\"user_id\":\"bob\","
+                                "\"create_at\":1700000000999,\"message\":\"message %d\"}",
+                                i == 1 ? "" : ",", i, i, i);
+    return g_string_free (g_string_append (page, "}}"), FALSE);
+}
+
+int
+main (void)
+{
+    g_autoptr (GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp ("turbomost-session-XXXXXX", &error);
+    g_autofree char *token = NULL;
+    g_autofree char *page = history_page ();
+    mm_session_t *session;
+    const GPtrArray *channels;
+    const GPtrArray *trace;
+    channel_t *general, *direct;
+    const post_t *post;
+
+    g_assert_no_error (error);
+    token = g_build_filename (dir, "token", NULL);
+    g_assert_true (http_file_write_private (token, "fixture", 7, &error));
+    g_assert_no_error (error);
+    session = mm_session_new ("https://mattermost.invalid", token, dir, notify, NULL, &error);
+    g_assert_no_error (error);
+    g_assert_nonnull (session);
+    trace = mm_session_trace (session);
+    g_assert_cmpuint (trace->len, ==, 1);
+    post = g_ptr_array_index ((GPtrArray *) trace, 0);
+    g_assert_cmpstr (post->text, ==, "GET /api/v4/users/me");
+
+    respond ("GET", "/users/me", 200, "{\"id\":\"me\",\"username\":\"ivan\"}");
+    post = g_ptr_array_index ((GPtrArray *) trace, 1);
+    g_assert_cmpstr (post->text, ==, "GET /api/v4/users/me  ->  HTTP 200 (0 ms)");
+    respond ("GET", "/users/me/teams", 200, "[{\"id\":\"core\",\"display_name\":\"Core Team\"}]");
+    respond ("GET", "/users/me/teams/core/channels", 200,
+             "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\","
+             "\"display_name\":\"General\",\"total_msg_count\":17},"
+             "{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"}]");
+    respond ("POST", "/users/ids", 200, "[{\"id\":\"bob\",\"username\":\"robert\"}]");
+    respond ("GET", "/users/me/teams/core/channels/members", 200,
+             "[{\"channel_id\":\"general\",\"msg_count\":11}]");
+
+    g_assert_cmpuint (events[MM_CHANNELS], ==, 1);
+    g_assert_cmpstr (mm_session_status (session), ==, "REST connected | WebSocket unavailable");
+    ws_notify (WS_CONNECTING, NULL, ws_data);
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+    g_assert_cmpstr (mm_session_status (session), ==, "WebSocket connected");
+    channels = mm_session_channels (session);
+    g_assert_cmpuint (channels->len, ==, 2);
+    general = g_ptr_array_index ((GPtrArray *) channels, 0);
+    direct = g_ptr_array_index ((GPtrArray *) channels, 1);
+    g_assert_cmpstr (general->team, ==, "Core Team");
+    g_assert_cmpstr (direct->name, ==, "robert");
+    g_assert_cmpint (general->unread, ==, 6);
+
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpint (general->unread, ==, 0);
+    post = g_ptr_array_index (general->posts, 0);
+    g_assert_cmpstr (post->id, ==, "p1");
+    g_assert_cmpstr (post->author, ==, "robert");
+    g_assert_cmpint (post->time_ms, ==, G_GINT64_CONSTANT (1700000000999));
+    post = g_ptr_array_index (general->posts, 59);
+    g_assert_cmpstr (post->id, ==, "p60");
+
+    mm_session_older (session, general);
+    respond ("GET", "/channels/general/posts?per_page=60&before=p1", 200,
+             "{\"order\":[\"p0\"],\"posts\":{\"p0\":{\"id\":\"p0\",\"user_id\":\"bob\","
+             "\"create_at\":1699999999999,\"message\":\"older\"}}}");
+    g_assert_cmpuint (events[MM_OLDER_HISTORY], ==, 1);
+    post = g_ptr_array_index (general->posts, 0);
+    g_assert_cmpstr (post->id, ==, "p0");
+    mm_session_older (session, general);
+    g_assert_null (worker->request);
+
+    g_assert_true (mm_session_send (session, general, "posted", NULL));
+    mm_session_select (session, direct);
+    g_assert_true (direct->loading);
+    mm_session_select (session, NULL);
+    ws_notify (WS_TEXT, "{\"event\":\"posted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"new\\\",\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000001000,\\\"message\\\":\\\"posted\\\"}\"}}", ws_data);
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"new\",\"user_id\":\"me\",\"create_at\":1700000001000,\"message\":\"posted\"}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "new");
+    g_assert_cmpint (post->delivery, ==, POST_DELIVERED);
+    g_assert_null (worker->request);
+    g_assert_false (direct->loading);
+
+    g_assert_cmpuint (general->posts->len, ==, 62);
+    ws_notify (WS_TEXT, "{\"event\":\"post_edited\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"new\\\",\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000001000,\\\"update_at\\\":1700000002000,"
+               "\\\"message\\\":\\\"edited\\\"}\"}}", ws_data);
+    g_assert_cmpstr (post->text, ==, "edited");
+    ws_notify (WS_TEXT, "{\"event\":\"post_deleted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"new\\\",\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000001000,\\\"delete_at\\\":1700000003000,"
+               "\\\"message\\\":\\\"edited\\\"}\"}}", ws_data);
+    g_assert_true (post->deleted);
+
+    ws_notify (WS_RETRYING, NULL, ws_data);
+    g_assert_nonnull (strstr (mm_session_status (session), "reconnecting"));
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+    g_autofree char *sync_path = g_strdup_printf ("/channels/general/posts?since=%" G_GINT64_FORMAT,
+                                                 general->since_ms);
+    respond ("GET", sync_path, 200,
+             "{\"order\":[\"missed\"],\"posts\":{\"missed\":{\"id\":\"missed\",\"user_id\":\"bob\","
+             "\"create_at\":1700000010000,\"message\":\"while offline\"}}}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "missed");
+
+    mm_session_thread (session, general, "missed");
+    respond ("GET", "/posts/missed/thread", 200,
+             "{\"order\":[\"reply\",\"missed\"],\"posts\":{"
+             "\"missed\":{\"id\":\"missed\",\"user_id\":\"bob\",\"create_at\":1700000010000,"
+             "\"message\":\"while offline\"},"
+             "\"reply\":{\"id\":\"reply\",\"root_id\":\"missed\",\"user_id\":\"bob\","
+             "\"create_at\":1700000011000,\"message\":\"in thread\"}}}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->root_id, ==, "missed");
+    g_assert_true (mm_session_send (session, general, "thread reply", "missed"));
+    gsize body_len;
+    const char *body = g_bytes_get_data (worker->request->body, &body_len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) body_len, "\"root_id\":\"missed\""));
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"thread-reply\",\"root_id\":\"missed\",\"user_id\":\"me\","
+             "\"create_at\":1700000012000,\"update_at\":1700000019000,\"message\":\"thread reply\"}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->root_id, ==, "missed");
+    g_assert_cmpint (post->delivery, ==, POST_DELIVERED);
+
+    g_assert_false (mm_session_edit (session, general, "missed", "someone else's post"));
+    g_assert_null (worker->request);
+    g_assert_true (mm_session_edit (session, general, "thread-reply", "fixed reply"));
+    body = g_bytes_get_data (worker->request->body, &body_len);
+    g_assert_cmpmem (body, body_len, "{\"message\":\"fixed reply\"}", strlen ("{\"message\":\"fixed reply\"}"));
+    respond ("PUT", "/posts/thread-reply/patch", 200,
+             "{\"id\":\"thread-reply\",\"root_id\":\"missed\",\"user_id\":\"me\","
+             "\"create_at\":1700000012000,\"edit_at\":1700000013000,\"update_at\":1700000013000,"
+             "\"message\":\"fixed reply\"}");
+    g_assert_cmpstr (post->text, ==, "fixed reply");
+    g_assert_cmpuint (events[MM_EDITED], ==, 1);
+    ws_notify (WS_TEXT, "{\"event\":\"posted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"thread-reply\\\",\\\"root_id\\\":\\\"missed\\\","
+               "\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000012000,\\\"update_at\\\":1700000019000,"
+               "\\\"message\\\":\\\"thread reply\\\"}\"}}", ws_data);
+    g_assert_cmpstr (post->text, ==, "fixed reply");
+    g_assert_true (mm_session_edit (session, general, "thread-reply", "second change"));
+    respond ("PUT", "/posts/thread-reply/patch", 400, "{}");
+    g_assert_cmpstr (post->text, ==, "fixed reply");
+    g_assert_cmpuint (events[MM_EDIT_FAILED], ==, 1);
+
+    g_assert_true (mm_session_edit (session, general, "thread-reply", "second change"));
+    ws_notify (WS_TEXT, "{\"event\":\"post_edited\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"thread-reply\\\",\\\"root_id\\\":\\\"missed\\\","
+               "\\\"channel_id\\\":\\\"general\\\",\\\"user_id\\\":\\\"me\\\","
+               "\\\"create_at\\\":1700000012000,\\\"edit_at\\\":1700000015000,"
+               "\\\"update_at\\\":1700000015000,\\\"message\\\":\\\"newer edit\\\"}\"}}", ws_data);
+    respond ("PUT", "/posts/thread-reply/patch", 200,
+             "{\"id\":\"thread-reply\",\"root_id\":\"missed\",\"user_id\":\"me\","
+             "\"create_at\":1700000012000,\"edit_at\":1700000014000,\"update_at\":1700000014000,"
+             "\"message\":\"second change\"}");
+    g_assert_cmpstr (post->text, ==, "newer edit");
+    g_assert_cmpuint (events[MM_EDITED], ==, 2);
+
+    g_assert_true (mm_session_edit (session, general, "thread-reply", "same timestamp"));
+    respond ("PUT", "/posts/thread-reply/patch", 200,
+             "{\"id\":\"thread-reply\",\"root_id\":\"missed\",\"user_id\":\"me\","
+             "\"create_at\":1700000012000,\"edit_at\":1700000015000,\"update_at\":1700000015000,"
+             "\"message\":\"same timestamp\"}");
+    g_assert_cmpstr (post->text, ==, "same timestamp");
+
+    g_assert_true (mm_session_send (session, general, "keep this draft", NULL));
+    respond ("POST", "/posts", 401, "{}");
+    post = g_ptr_array_index ((GPtrArray *) trace, trace->len - 1);
+    g_assert_cmpstr (post->text, ==, "POST /api/v4/posts  ->  HTTP 401 (0 ms)");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->text, ==, "keep this draft");
+    g_assert_cmpint (post->delivery, ==, POST_FAILED);
+    g_assert_nonnull (strstr (mm_session_status (session), "expired"));
+    mm_session_select (session, direct);
+    g_assert_null (worker->request);
+    g_assert_false (mm_session_send (session, general, "do not retry", NULL));
+    mm_session_free (session);
+
+    session = mm_session_new ("https://mattermost.invalid", token, dir, notify, NULL, &error);
+    g_assert_no_error (error);
+    respond ("GET", "/users/me", 429, "{}");
+    g_assert_nonnull (strstr (mm_session_status (session), "Rate limited"));
+    mm_session_resume (session);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+
+    g_assert_cmpint (g_unlink (token), ==, 0);
+    g_assert_cmpint (g_rmdir (dir), ==, 0);
+    return 0;
+}

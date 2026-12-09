@@ -29,6 +29,7 @@ jobs:
           meson test -C build-full --print-errorlogs
           meson install -C build-full
           ./install/bin/turbomost --help
+          ./install/bin/turbomost --version
 
       - name: Build ncurses configuration
         run: |

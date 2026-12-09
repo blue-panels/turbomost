@@ -1,0 +1,74 @@
+name: Release
+
+# A tag turbomost-X.Y.Z builds the archive of the sources, tests it, and puts it into a draft
+# release with its checksum. The notes are written by hand, then the draft is published.
+on:
+  push:
+    tags:
+      - 'turbomost-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.repository == 'blue-panels/turbomost'
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build gettext pkg-config
+          sudo apt-get install -y libglib2.0-dev libjson-glib-dev libgpm-dev libslang2-dev libx11-dev zlib1g-dev
+          sudo apt-get install -y libcurl4t64 python3-pyte dbus libglib2.0-bin
+
+      - name: Build and test the archive
+        run: |
+          version="${TAG#turbomost-}"
+          meson setup build
+          project=$(meson introspect build --projectinfo | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+          if [ "$project" != "$version" ]; then
+              echo "::error::The tag is $version, meson.build says $project"
+              exit 1
+          fi
+          meson dist -C build --formats=xztar
+          mkdir dist
+          mv build/meson-dist/turbomost-$version.tar.xz dist/
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${TAG#turbomost-}"
+          archive="dist/turbomost-$version.tar.xz"
+          notes="Release notes pending. sha256: $(sha256sum "$archive" | cut -d' ' -f1)"
+
+          # A rerun must not stop here.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$archive" --clobber
+          else
+              gh release create "$TAG" "$archive" --draft --title "turbomost $version" --notes "$notes"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-logs-release
+          path: build/meson-logs/*.txt

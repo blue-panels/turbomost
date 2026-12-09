@@ -33,14 +33,19 @@ main (int argc, char **argv)
     GError *error = NULL;
     const char *datadir = g_getenv ("TURBOMOST_DATADIR");
 
+    if (argc == 2 && strcmp (argv[1], "--version") == 0)
+    {
+        printf ("turbomost %s\n", PACKAGE_VERSION);
+        return EXIT_SUCCESS;
+    }
     if (argc == 2 && strcmp (argv[1], "--help") == 0)
     {
-        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password]");
+        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --version]");
         return EXIT_SUCCESS;
     }
     if (argc != 1 && !login && !login_oauth && !login_token && !password)
     {
-        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password]\n", stderr);
+        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --version]\n", stderr);
         return EXIT_FAILURE;
     }
 

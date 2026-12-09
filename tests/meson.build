@@ -47,7 +47,7 @@ else
   warning('Python 3 with pyte is required for the chat PTY tests')
 endif
 
-mm_request_test = executable('mm-request-test', 'mm-request.c', '../src/mm-api.c',
+mm_request_test = executable('mm-request-test', 'mm-request.c', '../src/mm/api.c',
   dependencies: libmc_dep,
   link_with: http_transport,
 )
@@ -56,7 +56,9 @@ test('mm-request', mm_request_test)
 test('fuzzy', executable('fuzzy-test', 'fuzzy.c', '../src/fuzzy.c', dependencies: libmc_dep))
 
 mm_session_test = executable('mm-session-test', 'mm-session.c',
-  '../src/mm-api.c', '../src/mm-json.c', '../src/mm-session.c', '../src/model.c', '../src/fuzzy.c',
+  '../src/mm/api.c', '../src/mm/json.c', '../src/mm/session.c', '../src/mm/result.c',
+  '../src/mm/ws.c', '../src/mm/channels.c',
+  '../src/mm/posts.c', '../src/mm/search.c', '../src/mm/notify.c', '../src/model.c', '../src/fuzzy.c',
   dependencies: [libmc_dep, json_glib],
   link_with: http_transport,
 )
@@ -77,14 +79,14 @@ if loopback_python.found()
 endif
 
 oauth_test = executable('oauth-test', 'oauth.c',
-  '../src/oauth.c', '../src/mm-api.c', '../src/mm-json.c', '../src/model.c',
+  '../src/oauth.c', '../src/mm/api.c', '../src/mm/json.c', '../src/model.c',
   dependencies: [libmc_dep, json_glib, gio],
   link_with: http_transport,
 )
 test('oauth', oauth_test)
 
 desktop_login_test = executable('desktop-login-test', 'desktop-login.c',
-  '../src/desktop-login.c', '../src/oauth.c', '../src/mm-api.c', '../src/mm-json.c', '../src/model.c',
+  '../src/desktop-login.c', '../src/oauth.c', '../src/mm/api.c', '../src/mm/json.c', '../src/model.c',
   dependencies: [libmc_dep, json_glib, gio],
   link_with: http_transport,
 )

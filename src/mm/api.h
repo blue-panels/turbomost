@@ -3,7 +3,7 @@
 #ifndef TURBOMOST_MM_API_H
 #define TURBOMOST_MM_API_H
 
-#include "net/http-request.h"
+#include "src/net/http-request.h"
 
 gboolean mm_api_host_valid (const char *host);
 gboolean mm_api_token_valid (const char *token);

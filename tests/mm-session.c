@@ -5,7 +5,7 @@
 
 #include <glib/gstdio.h>
 
-#include "src/mm-session.h"
+#include "src/mm/session.h"
 #include "src/net/http-worker.h"
 #include "src/net/ws-worker.h"
 #include "src/net/http-file.h"

@@ -5,7 +5,7 @@
 #undef G_DISABLE_ASSERT
 #include <glib/gstdio.h>
 
-#include "src/mm-api.h"
+#include "src/mm/api.h"
 #include "src/net/http-file.h"
 
 int

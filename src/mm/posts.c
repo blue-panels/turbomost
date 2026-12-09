@@ -1,0 +1,416 @@
+/* turbomost: the Mattermost session: posts and files. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "src/mm/private.h"
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_view (mm_session_t *session, channel_t *channel)
+{
+    mm_job_t *job = mm_queue (session, MM_VIEW, g_strdup ("/channels/members/me/view"),
+                              mm_json_view_body (channel->id), FALSE);
+    job->channel = channel;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_sync_channel (mm_session_t *session, channel_t *channel)
+{
+    g_autofree char *id = mm_url_part (channel->id);
+    mm_job_t *job = mm_queue (session, MM_SYNC,
+                              g_strdup_printf ("/channels/%s/posts?since=%" G_GINT64_FORMAT,
+                                               id, MAX (G_GINT64_CONSTANT (1), channel->since_ms)),
+                              NULL, FALSE);
+
+    job->channel = channel;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
+{
+    g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+    channel_t *channel = job->channel;
+    guint i, insert = 0;
+    const guint count = posts->len;
+    char *oldest = count != 0
+        ? g_strdup (((const post_t *) g_ptr_array_index (posts, 0))->id) : NULL;
+
+    while (posts->len != 0)
+    {
+        post_t *post = g_ptr_array_steal_index (posts, 0);
+        gboolean duplicate = FALSE;
+        const char *author = g_hash_table_lookup (session->users, post->user_id);
+
+        if (job->operation == MM_POSTS)
+            channel->since_ms = MAX (channel->since_ms, post->update_ms);
+
+        for (i = 0; i < channel->posts->len; i++)
+        {
+            const post_t *existing = g_ptr_array_index (channel->posts, i);
+
+            if (g_strcmp0 (existing->id, post->id) == 0)
+            {
+                duplicate = TRUE;
+                break;
+            }
+        }
+        if (duplicate)
+        {
+            mm_merge_post (session, channel, post, NULL);
+            insert = MAX (insert, i + 1);
+            continue;
+        }
+
+        if (author != NULL)
+        {
+            g_free (post->author);
+            post->author = g_strdup (author);
+        }
+        else
+            g_hash_table_add (ids, post->user_id);
+        // Live events may have cached posts on either side of this one.
+        while (insert < channel->posts->len
+               && ((const post_t *) g_ptr_array_index (channel->posts, insert))->time_ms < post->time_ms)
+            insert++;
+        g_ptr_array_insert (channel->posts, (gint) insert++, post);
+    }
+
+    channel->loading = FALSE;
+    channel->loaded = TRUE;
+    if (job->operation == MM_POSTS)
+    {
+        channel->sync_epoch = job->epoch;
+        // The page may predate the current connection.
+        if (session->ws_online && job->epoch != session->ws_epoch)
+            mm_sync_channel (session, channel);
+    }
+    channel->older = count >= 60 && g_strcmp0 (oldest, channel->oldest_id) != 0;
+    if (oldest != NULL)
+    {
+        g_free (channel->oldest_id);
+        channel->oldest_id = oldest;
+    }
+    session->notify (job->operation == MM_BEFORE ? MM_OLDER_HISTORY : MM_HISTORY,
+                     channel, session->notify_data);
+    mm_queue_users (session, ids);
+    if (job->operation == MM_POSTS && session->selected == channel)
+        mm_view (session, channel);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+post_t *
+mm_find_post (channel_t *channel, const char *id, const char *pending_id)
+{
+    post_t *pending = NULL;
+    guint i;
+
+    for (i = 0; i < channel->posts->len; i++)
+    {
+        post_t *post = g_ptr_array_index (channel->posts, i);
+
+        if (id != NULL && g_strcmp0 (post->id, id) == 0)
+            return post;
+        if (pending_id != NULL && *pending_id != '\0' && g_strcmp0 (post->pending_id, pending_id) == 0)
+            pending = post;
+    }
+    return pending;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+static void
+mm_insert_post (channel_t *channel, post_t *post)
+{
+    guint i;
+
+    for (i = 0; i < channel->posts->len; i++)
+    {
+        const post_t *next = g_ptr_array_index (channel->posts, i);
+
+        if (next->time_ms > post->time_ms)
+            break;
+    }
+    g_ptr_array_insert (channel->posts, (gint) i, post);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* The server time of a sent post can differ from the local time it was placed by. */
+
+void
+mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms)
+{
+    guint index;
+
+    post->time_ms = time_ms;
+    if (g_ptr_array_find (channel->posts, post, &index))
+        mm_insert_post (channel, g_ptr_array_steal_index (channel->posts, index));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base)
+{
+    post_t *existing = mm_find_post (channel, post->id,
+                                     g_strcmp0 (post->user_id, session->me) == 0
+                                     ? post->pending_id : NULL);
+    const char *author = g_hash_table_lookup (session->users, post->user_id);
+
+    if (existing != NULL)
+    {
+        const gboolean pending = existing->id == NULL;
+        const gboolean patch_matches = edit_base != NULL && g_strcmp0 (existing->text, edit_base) == 0;
+        // Message edits and unrelated metadata updates have separate timestamps.
+        const gboolean newer_text = post->edit_ms > existing->edit_ms
+            || (post->edit_ms == existing->edit_ms
+                && (post->update_ms > existing->update_ms || patch_matches));
+
+        if (pending)
+        {
+            existing->id = g_steal_pointer (&post->id);
+            mm_set_post_time (channel, existing, post->time_ms);
+        }
+        if (!existing->deleted && (pending || newer_text))
+        {
+            g_free (existing->text);
+            existing->text = g_steal_pointer (&post->text);
+            existing->edit_ms = post->edit_ms;
+        }
+        if (pending || post->update_ms >= existing->update_ms)
+            existing->reply_count = post->reply_count;
+        if (post->files != NULL)
+        {
+            g_clear_pointer (&existing->files, g_ptr_array_unref);
+            existing->files = g_steal_pointer (&post->files);
+        }
+        existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
+        if (post->deleted)
+            channel_delete_post (channel, existing);
+        existing->delivery = POST_DELIVERED;
+        post_free (post);
+        return FALSE;
+    }
+
+    if (author != NULL)
+    {
+        g_free (post->author);
+        post->author = g_strdup (author);
+    }
+    else
+    {
+        g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
+        g_hash_table_add (ids, post->user_id);
+        mm_queue_users (session, ids);
+    }
+    mm_insert_post (channel, post);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_select (mm_session_t *session, channel_t *channel)
+{
+    session->selected = channel;
+    if (channel == NULL || !mm_available (session))
+        return;
+
+    if (channel->loaded)
+        mm_view (session, channel);
+    else if (!channel->loading)
+    {
+        g_autofree char *id = mm_url_part (channel->id);
+        mm_job_t *job = mm_queue (session, MM_POSTS,
+                                  g_strdup_printf ("/channels/%s/posts?page=0&per_page=60", id),
+                                  NULL, FALSE);
+
+        job->channel = channel;
+        channel->loading = TRUE;
+    }
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_older (mm_session_t *session, channel_t *channel)
+{
+    g_autofree char *id = NULL;
+    g_autofree char *before = NULL;
+    mm_job_t *job;
+
+    if (channel == NULL || channel != session->selected || channel->loading || !channel->older
+        || !mm_available (session))
+        return;
+
+    id = mm_url_part (channel->id);
+    before = mm_url_part (channel->oldest_id);
+    job = mm_queue (session, MM_BEFORE,
+                    g_strdup_printf ("/channels/%s/posts?per_page=60&before=%s", id, before),
+                    NULL, FALSE);
+    job->channel = channel;
+    channel->loading = TRUE;
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_thread (mm_session_t *session, channel_t *channel, const char *root_id)
+{
+    g_autofree char *id = NULL;
+    mm_job_t *job;
+
+    if (!session->ready || !mm_available (session))
+        return;
+    id = mm_url_part (root_id);
+    job = mm_queue (session, MM_THREAD, g_strdup_printf ("/posts/%s/thread", id), NULL, FALSE);
+    job->channel = channel;
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_owns_post (const mm_session_t *session, const post_t *post)
+{
+    return session->me != NULL && g_strcmp0 (session->me, post->user_id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id, const char *message)
+{
+    g_autofree char *id = NULL;
+    post_t *post;
+    mm_job_t *job;
+
+    if (channel == NULL || post_id == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    post = mm_find_post (channel, post_id, NULL);
+    if (post == NULL || post->deleted || post->delivery != POST_DELIVERED
+        || !mm_session_owns_post (session, post))
+        return FALSE;
+
+    id = mm_url_part (post_id);
+    job = mm_queue (session, MM_EDIT, g_strdup_printf ("/posts/%s/patch", id),
+                    mm_json_edit_body (message), FALSE);
+    job->post_id = g_strdup (post_id);
+    job->edit_base = g_strdup (post->text);
+    job->channel = channel;
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_delete (mm_session_t *session, channel_t *channel, const char *post_id)
+{
+    g_autofree char *id = NULL;
+    const post_t *post;
+    mm_job_t *job;
+
+    if (channel == NULL || post_id == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    post = mm_find_post (channel, post_id, NULL);
+    if (post == NULL || post->deleted || post->delivery != POST_DELIVERED
+        || !mm_session_owns_post (session, post))
+        return FALSE;
+
+    id = mm_url_part (post_id);
+    job = mm_queue (session, MM_DELETE, g_strdup_printf ("/posts/%s", id), NULL, FALSE);
+    job->post_id = g_strdup (post_id);
+    job->channel = channel;
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_download (mm_session_t *session, const char *file_id, const char *path)
+{
+    mm_file_job_t *job;
+
+    if (!session->ready || !mm_available (session))
+        return FALSE;
+    // Asked for again, it is still one file.
+    if (session->file_active != NULL && g_strcmp0 (session->file_active->path, path) == 0)
+        return TRUE;
+    for (GList *l = session->file_queue.head; l != NULL; l = g_list_next (l))
+        if (g_strcmp0 (((const mm_file_job_t *) l->data)->path, path) == 0)
+            return TRUE;
+    job = g_new0 (mm_file_job_t, 1);
+    job->file_id = g_strdup (file_id);
+    job->path = g_strdup (path);
+    g_queue_push_tail (&session->file_queue, job);
+    mm_start_file (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+const char *
+mm_session_downloaded (const mm_session_t *session)
+{
+    return session->downloaded;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
+                 const char *root_id)
+{
+    return mm_session_send_files (session, channel, message, root_id, NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_send_files (mm_session_t *session, channel_t *channel, const char *message,
+                       const char *root_id, const GPtrArray *files)
+{
+    g_autofree char *pending_id = NULL;
+    post_t *post;
+    const char *author;
+    mm_job_t *job;
+
+    if (channel == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+
+    pending_id = g_uuid_string_random ();
+    author = g_hash_table_lookup (session->users, session->me);
+    post = post_new (g_get_real_time () / 1000, author, message);
+    post->user_id = g_strdup (session->me);
+    post->pending_id = g_strdup (pending_id);
+    post->root_id = g_strdup (root_id);
+    post->delivery = POST_PENDING;
+    if (files != NULL && files->len != 0)
+    {
+        mm_file_job_t *file_job = g_new0 (mm_file_job_t, 1);
+        mm_upload_t *upload = g_new0 (mm_upload_t, 1);
+
+        upload->channel = channel;
+        upload->post = post;
+        upload->files = g_ptr_array_new_with_free_func (post_file_free);
+        upload->ids = g_ptr_array_new_with_free_func (g_free);
+        post->files = g_ptr_array_new_with_free_func (post_file_free);
+        for (guint i = 0; i < files->len; i++)
+        {
+            const post_file_t *file = g_ptr_array_index ((GPtrArray *) files, i);
+            post_file_t *copy = post_file_new (NULL, file->name, file->size);
+
+            copy->data = g_bytes_ref (file->data);
+            g_ptr_array_add (upload->files, copy);
+            g_ptr_array_add (post->files, post_file_new (NULL, file->name, file->size));
+        }
+        file_job->upload = upload;
+        g_queue_push_tail (&session->file_queue, file_job);
+    }
+    else
+    {
+        job = mm_queue (session, MM_SEND, g_strdup ("/posts"),
+                        mm_json_post_body (channel->id, message, pending_id, root_id, NULL), FALSE);
+        job->pending = post;
+        job->channel = channel;
+    }
+    g_ptr_array_add (channel->posts, post);
+    mm_start_file (session);
+    session->notify (MM_POST, channel, session->notify_data);
+    mm_start_next (session);
+    return TRUE;
+}

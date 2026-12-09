@@ -1,0 +1,257 @@
+/* turbomost: the Mattermost session: what each answer changes. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "src/mm/private.h"
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
+{
+    JsonObject *object = JSON_NODE_HOLDS_OBJECT (root) ? json_node_get_object (root) : NULL;
+    JsonArray *array = JSON_NODE_HOLDS_ARRAY (root) ? json_node_get_array (root) : NULL;
+
+    switch (job->operation)
+    {
+    case MM_ME:
+        if (object != NULL)
+        {
+            const char *id = mm_json_string (object, "id");
+            const char *name = mm_json_string (object, "username");
+
+            if (id != NULL && *id != '\0' && name != NULL)
+            {
+                session->me = g_strdup (id);
+                g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+                mm_queue (session, MM_TEAMS, g_strdup ("/users/me/teams"), NULL, FALSE);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    case MM_TEAMS:
+    case MM_USERS:
+        if (array == NULL || !mm_people (session, array, job->operation == MM_TEAMS))
+            return FALSE;
+        if (job->operation == MM_USERS)
+            mm_refresh_names (session);
+        return TRUE;
+    case MM_TEAM_CHANNELS:
+    {
+        g_autoptr (GPtrArray) channels = mm_json_channels (root, NULL);
+
+        if (channels == NULL)
+            return FALSE;
+        mm_add_channels (session, job->team_id, job->team, channels);
+        return TRUE;
+    }
+    case MM_MEMBERS:
+        if (array != NULL)
+        {
+            guint i;
+
+            for (i = 0; i < json_array_get_length (array); i++)
+            {
+                JsonNode *node = json_array_get_element (array, i);
+                JsonObject *member = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+                const char *id = member != NULL ? mm_json_string (member, "channel_id") : NULL;
+                channel_t *channel = id != NULL ? mm_find_channel (session, id) : NULL;
+
+                if (channel != NULL)
+                {
+                    channel->unread =
+                        MAX (0, channel->total_posts - MAX (0, mm_json_integer (member, "msg_count")));
+                    channel->mentions = MAX (0, mm_json_integer (member, "mention_count"));
+                }
+            }
+            return TRUE;
+        }
+        return FALSE;
+    case MM_SYNC:
+    case MM_THREAD:
+    {
+        g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
+
+        if (posts == NULL)
+            return FALSE;
+        while (posts->len != 0)
+        {
+            post_t *post = g_ptr_array_steal_index (posts, 0);
+
+            if (job->operation == MM_SYNC)
+                job->channel->since_ms = MAX (job->channel->since_ms, post->update_ms);
+            mm_merge_post (session, job->channel, post, NULL);
+        }
+        if (job->operation == MM_SYNC)
+            job->channel->sync_epoch = job->epoch;
+        session->notify (MM_POST, job->channel, session->notify_data);
+        return TRUE;
+    }
+    case MM_POSTS:
+    case MM_BEFORE:
+    {
+        g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
+
+        if (posts == NULL)
+            return FALSE;
+        mm_add_posts (session, job, posts);
+        return TRUE;
+    }
+    case MM_EDIT:
+        if (object != NULL && g_strcmp0 (mm_json_string (object, "id"), job->post_id) == 0)
+        {
+            post_t *post = mm_json_post (object);
+
+            if (post != NULL)
+            {
+                if (post->edit_ms == 0)
+                    post->edit_ms = post->update_ms;
+                mm_merge_post (session, job->channel, post, job->edit_base);
+                session->notify (MM_EDITED, job->channel, session->notify_data);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    case MM_DELETE:
+    {
+        post_t *post = mm_find_post (job->channel, job->post_id, NULL);
+
+        if (object == NULL)
+            return FALSE;
+        if (post != NULL)
+            channel_delete_post (job->channel, post);
+        session->notify (MM_POST, job->channel, session->notify_data);
+        return TRUE;
+    }
+    case MM_SEND:
+        if (object != NULL)
+        {
+            post_t *post = mm_json_post (object);
+
+            if (post != NULL)
+            {
+                post_t *existing = mm_find_post (job->channel, post->id, NULL);
+
+                if (existing != NULL && existing != job->pending)
+                {
+                    guint index;
+
+                    if (g_ptr_array_find (job->channel->posts, existing, &index))
+                        g_ptr_array_steal_index (job->channel->posts, index);
+                    if (existing->edit_ms > post->edit_ms
+                        || (existing->edit_ms == post->edit_ms && existing->update_ms >= post->update_ms))
+                    {
+                        post_free (post);
+                        post = existing;
+                    }
+                    else
+                        post_free (existing);
+                }
+                if (existing == job->pending && (post->edit_ms < existing->edit_ms
+                     || (post->edit_ms == existing->edit_ms && post->update_ms <= existing->update_ms)))
+                {
+                    post_free (post);
+                    return TRUE;
+                }
+                g_free (job->pending->id);
+                job->pending->id = g_steal_pointer (&post->id);
+                g_free (job->pending->text);
+                job->pending->text = g_steal_pointer (&post->text);
+                if (post->files != NULL)
+                {
+                    g_clear_pointer (&job->pending->files, g_ptr_array_unref);
+                    job->pending->files = g_steal_pointer (&post->files);
+                }
+                job->pending->update_ms = post->update_ms;
+                job->pending->edit_ms = post->edit_ms;
+                job->pending->deleted = post->deleted;
+                mm_set_post_time (job->channel, job->pending, post->time_ms);
+                job->pending->delivery = POST_DELIVERED;
+                post_free (post);
+                session->notify (MM_POST, job->channel, session->notify_data);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    case MM_SEARCH:
+    {
+        g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
+
+        if (posts == NULL)
+            return FALSE;
+        if (job->search == session->search)
+        {
+            session->search_left--;
+            mm_add_found (session, posts);
+            session->notify (MM_FOUND, NULL, session->notify_data);
+        }
+        return TRUE;
+    }
+    case MM_RELIST:
+    {
+        g_autoptr (GPtrArray) channels = mm_json_channels (root, NULL);
+
+        if (channels == NULL)
+            return FALSE;
+        mm_relist (session, job->team_id, channels);
+        return TRUE;
+    }
+    case MM_JOIN:
+        // Joined: the rest is as with a channel someone else added the user to.
+        mm_fetch_channel (session, job->channel_id, TRUE, FALSE, NULL);
+        return object != NULL;
+    case MM_MEMBER:
+        if (object != NULL && g_strcmp0 (mm_json_string (object, "channel_id"), job->channel_id) == 0)
+        {
+            g_autofree char *part = mm_url_part (job->channel_id);
+            mm_job_t *next = mm_queue (session, MM_CHANNEL, g_strdup_printf ("/channels/%s", part),
+                                       NULL, TRUE);
+
+            next->channel_id = g_strdup (job->channel_id);
+            next->open = job->open;
+            next->announce = job->announce;
+            next->notice = g_strdup (job->notice);
+            next->unread = MAX (0, mm_json_integer (object, "msg_count"));  // read so far
+            next->mentions = MAX (0, mm_json_integer (object, "mention_count"));
+            return TRUE;
+        }
+        return FALSE;
+    case MM_CHANNEL:
+    case MM_CREATE:
+    case MM_DIRECT:
+    {
+        const gboolean known = object != NULL && mm_json_string (object, "id") != NULL
+            && mm_find_channel (session, mm_json_string (object, "id")) != NULL;
+        channel_t *channel = object != NULL && mm_json_integer (object, "delete_at") == 0
+            ? mm_add_channel (session, object) : NULL;
+
+        if (channel == NULL)
+            return FALSE;
+        if (job->operation == MM_CHANNEL && !known)
+        {
+            channel->unread = MAX (0, channel->total_posts - job->unread);
+            channel->mentions = job->mentions;
+        }
+        if (job->operation != MM_CHANNEL || job->open)
+            session->notify (MM_OPENED, channel, session->notify_data);
+        else
+            session->notify (MM_CHANNELS, NULL, session->notify_data);
+        if (job->announce && !known
+            && mm_session_notifies (session, channel, NULL, channel->mentions > 0))
+            mm_tell (session, channel, job->notice, NULL, NULL);
+        return TRUE;
+    }
+    case MM_FIND_CHANNELS:
+    case MM_FIND_PEOPLE:
+        return mm_add_choices (session, job, array);
+    case MM_LEAVE:
+        mm_drop_channel (session, job->channel);
+        return TRUE;
+    case MM_VIEW:
+        job->channel->unread = job->unread;
+        job->channel->mentions = job->mentions;
+        session->notify (MM_CHANNELS, NULL, session->notify_data);
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}

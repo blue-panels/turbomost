@@ -3,7 +3,7 @@
 #ifndef TURBOMOST_PICK_WINDOW_H
 #define TURBOMOST_PICK_WINDOW_H
 
-#include "mm-session.h"
+#include "src/mm/session.h"
 
 typedef struct
 {

@@ -7,7 +7,7 @@
 #include "lib/widget.h"
 #include "lib/widget/scrollbar.h"
 
-#include "model.h"
+#include "src/model.h"
 
 /* MSG_NOTIFY of the feed: with no parameter the data is a post to be opened, or NULL for older
    posts to be loaded; with this one it is the ID of a file clicked. */

@@ -18,7 +18,7 @@
 #include "src/attachment.h"
 #include "src/browser.h"
 #include "src/emoji-picker.h"
-#include "src/feed.h"
+#include "src/feed/feed.h"
 #include "src/files-table.h"
 #include "src/fuzzy.h"
 #include "src/keymap.h"

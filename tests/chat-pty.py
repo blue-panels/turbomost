@@ -41,6 +41,11 @@ def hue(cell):
     return cell.fg.removeprefix("bright")
 
 
+def bold(cell):
+    """Whether a cell is bold: a terminal may draw it bright instead."""
+    return cell.bold or cell.fg.startswith("bright")
+
+
 class Chat:
     # Whether the terminal draws pictures, as kitty does
     graphics = False
@@ -218,7 +223,7 @@ def exercise(executable, skins, cols, rows):
                 assert chat.screen.buffer[rows - 5][25].bg == "303030"
                 compose_col = chat.cell_column(rows - 6, "Compose")
                 compose = chat.screen.buffer[rows - 6][compose_col]
-                assert (hue(compose), compose.bg) == ("green", "black") and (compose.bold or compose.fg.startswith("bright")), compose
+                assert (hue(compose), compose.bg) == ("green", "black") and bold(compose), compose
                 assert chat.screen.display[2][23:25] == "\u2502\u2502"
 
             chat.expect("feed", "make -j8", "ninja: build stopped")
@@ -473,7 +478,7 @@ def exercise(executable, skins, cols, rows):
             bold_x = chat.screen.display[formatted].index("bold italic")
             link_y = next(y for y, line in enumerate(chat.screen.display) if "site (https:" in line)
             link_x = chat.cell_column(link_y, "site")
-            assert chat.screen.buffer[formatted][bold_x].bold
+            assert bold(chat.screen.buffer[formatted][bold_x])
             assert chat.screen.buffer[link_y][link_x].underscore
             chat.click(link_x + 1, link_y + 1)
             chat.until(lambda: opened.exists() and opened.read_text() == "https://a.io\n",
@@ -505,7 +510,7 @@ def exercise(executable, skins, cols, rows):
             chat.expect("feed", "a" * (styled_width - 1), "\u65e5tail")
             wrap_y = next(y for y, line in enumerate(chat.screen.display) if "\u65e5tail" in line)
             wrap_x = chat.screen.display[wrap_y].index("\u65e5tail")
-            assert chat.screen.buffer[wrap_y][wrap_x].bold
+            assert bold(chat.screen.buffer[wrap_y][wrap_x])
             chat.send("\x1b")
             chat.header("# general")
             chat.expect("input", "channel draft")
@@ -521,7 +526,7 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: "preview bold" in chat.screen.display[preview_y],
                        "The draft was not rendered as Markdown")
             preview_x = chat.cell_column(preview_y, "preview bold")
-            assert chat.screen.buffer[preview_y][preview_x].bold
+            assert bold(chat.screen.buffer[preview_y][preview_x])
             assert "**" not in chat.screen.display[preview_y]
             chat.send("\x1b[20~")
             chat.expect("input", "**preview bold**")

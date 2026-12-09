@@ -76,12 +76,12 @@ jobs:
             echo 'Every file: the artifact coverage-report, index.html.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: coverage/
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: test-logs-coverage
@@ -117,7 +117,7 @@ jobs:
           meson compile -C build
           meson test -C build --print-errorlogs
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: test-logs-sanitizers

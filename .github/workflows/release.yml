@@ -1,7 +1,5 @@
-name: Release
+name: Build release packages
 
-# A tag turbomost-X.Y.Z builds the archive of the sources, tests it, and puts it into a draft
-# release with its checksum. The notes are written by hand, then the draft is published.
 on:
   push:
     tags:
@@ -24,51 +22,420 @@ env:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     if: github.repository == 'blue-panels/turbomost'
+    outputs:
+      version: ${{ steps.build.outputs.version }}
 
     steps:
+      # No ref: the recipes are repository tooling, kept out of the archive by
+      # export-ignore, and release-source.sh takes the release content from the
+      # tag itself. Checking the tag out would mean older tags cannot be built.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          # release-source.sh reads the tag object; prepare.sh reads every tag.
+          fetch-depth: 0
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y meson ninja-build gettext pkg-config
-          sudo apt-get install -y libglib2.0-dev libjson-glib-dev libgpm-dev libslang2-dev libx11-dev zlib1g-dev
-          sudo apt-get install -y libcurl4t64 python3-pyte dbus libglib2.0-bin
-
-      - name: Build and test the archive
+      - name: Build the release archive
+        id: build
         run: |
           version="${TAG#turbomost-}"
-          meson setup build
-          project=$(meson introspect build --projectinfo | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+          # The program says the version of meson.build: it has to be that of the tag.
+          project=$(git show "$TAG:meson.build" | sed -n "s/^ *version: '\(.*\)',$/\1/p" | head -n 1)
           if [ "$project" != "$version" ]; then
               echo "::error::The tag is $version, meson.build says $project"
               exit 1
           fi
-          meson dist -C build --formats=xztar
-          mkdir dist
-          mv build/meson-dist/turbomost-$version.tar.xz dist/
+          packaging/release-source.sh "$version" "$TAG" "dist/turbomost-$version.tar.gz"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-archive
+          path: dist/*.tar.gz
+          overwrite: true
 
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version="${TAG#turbomost-}"
-          archive="dist/turbomost-$version.tar.xz"
-          notes="Release notes pending. sha256: $(sha256sum "$archive" | cut -d' ' -f1)"
+          # A draft: the notes are written by hand. The archive is attached now
+          # so that its download link, and its checksum, are settled.
+          version="${{ steps.build.outputs.version }}"
+          archive="dist/turbomost-$version.tar.gz"
+          notes="Release notes pending. b2: $(b2sum "$archive" | cut -d' ' -f1)"
 
-          # A rerun must not stop here.
+          # A rerun, after a failure in one of the builds, must not stop here.
           if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "release $TAG exists: replacing the archive"
               gh release upload "$TAG" "$archive" --clobber
           else
-              gh release create "$TAG" "$archive" --draft --title "turbomost $version" --notes "$notes"
+              gh release create "$TAG" "$archive" --draft --title "$TAG" --notes "$notes"
           fi
 
-      - uses: actions/upload-artifact@v7
-        if: failure()
+  debian:
+    needs: archive
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 45
+    name: Debian packages (${{ matrix.name }})
+    # No fail-fast: what one distribution builds is attached to the release
+    # even when the other fails, see the publish job.
+    #
+    # arm64 is built on a native runner. The images are multi-architecture, so
+    # the recipe below is the same one; emulation would not fit the timeout.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian Trixie amd64
+            container: debian:trixie
+            distribution: trixie
+            lintian_profile: debian
+            suffix: ~debian13.1
+            artifact: debian-trixie-amd64-packages
+            runs-on: ubuntu-latest
+          - name: Debian Trixie arm64
+            container: debian:trixie
+            distribution: trixie
+            lintian_profile: debian
+            suffix: ~debian13.1
+            artifact: debian-trixie-arm64-packages
+            runs-on: ubuntu-24.04-arm
+          - name: Ubuntu 26.04 amd64
+            container: ubuntu:26.04
+            distribution: resolute
+            lintian_profile: ubuntu
+            suffix: ~ubuntu26.04.1
+            artifact: ubuntu-resolute-amd64-packages
+            runs-on: ubuntu-latest
+          - name: Ubuntu 26.04 arm64
+            container: ubuntu:26.04
+            distribution: resolute
+            lintian_profile: ubuntu
+            suffix: ~ubuntu26.04.1
+            artifact: ubuntu-resolute-arm64-packages
+            runs-on: ubuntu-24.04-arm
+    container: ${{ matrix.container }}
+    env:
+      VERSION: ${{ needs.archive.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+      DEB_DISTRIBUTION: ${{ matrix.distribution }}
+      DEB_VERSION_SUFFIX: ${{ matrix.suffix }}
+
+    steps:
+      - name: Install the build tooling
+        # git first: without it actions/checkout downloads a tarball and
+        # prepare.sh has no tags to read.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+              git ca-certificates build-essential dpkg-dev lintian
+
+      - uses: actions/checkout@v7
         with:
-          name: test-logs-release
-          path: build/meson-logs/*.txt
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-archive
+          path: dist
+
+      - name: Build the source and binary packages
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/prepare.sh "$VERSION" "dist/turbomost-$VERSION.tar.gz"
+
+          # Built from the release archive with debian/ copied in, not from the
+          # checkout: that keeps the source package free of patches, since the
+          # archive carries .tarball-version and no debian directory of its own.
+          build=$(mktemp -d)
+          cp "dist/turbomost-$VERSION.tar.gz" "$build/turbomost_$VERSION.orig.tar.gz"
+          tar -xf "dist/turbomost-$VERSION.tar.gz" -C "$build"
+          cp -r debian "$build/turbomost-$VERSION/"
+
+          cd "$build/turbomost-$VERSION"
+          # build-dep reads debian/control directly and names a dependency it
+          # cannot satisfy. mk-build-deps went through equivs, where apt simply
+          # removed its stub package again and said nothing about the cause.
+          apt-get build-dep -y --no-install-recommends ./
+
+          # Not as root: Rules-Requires-Root is no, so nothing here wants root,
+          # and a build that only passes as root is a build that is broken.
+          useradd -m build
+          chown -R build "$build"
+          su build -c "cd '$build/turbomost-$VERSION' && dpkg-buildpackage -us -uc"
+
+          cd ..
+          # The series of the changes file is known to the vendor data of its
+          # own distribution: the debian profile does not have resolute.
+          lintian --fail-on error --profile "${{ matrix.lintian_profile }}" ./*.changes \
+              || lintian_failed=1
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp ./*.deb ./*.dsc ./*.debian.tar.* ./*.changes "$GITHUB_WORKSPACE/out/"
+          test -z "${lintian_failed:-}"
+
+      # Also on failure: a lintian error fails the step above, and the packages
+      # it produced are what one looks at to understand why.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/*
+          if-no-files-found: warn
+          overwrite: true
+
+  fedora:
+    needs: archive
+    runs-on: ${{ matrix.runs-on }}
+    name: Fedora packages (${{ matrix.arch }})
+    container: fedora:latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            artifact: fedora-amd64-packages
+            runs-on: ubuntu-latest
+          - arch: arm64
+            artifact: fedora-arm64-packages
+            runs-on: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.archive.outputs.version }}
+
+    steps:
+      - name: Install the build tooling
+        run: dnf install -y git rpm-build rpmlint 'dnf-command(builddep)'
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-archive
+          path: dist
+
+      - name: Build the RPMs
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/prepare.sh "$VERSION" "dist/turbomost-$VERSION.tar.gz"
+          dnf builddep -y packaging/rpm/turbomost.spec
+
+          # Not as root: rpmbuild as root is discouraged.
+          useradd -m build
+          su build -c 'mkdir -p ~/rpmbuild/SOURCES'
+          install -o build -g build "dist/turbomost-$VERSION.tar.gz" /home/build/rpmbuild/SOURCES/
+          install -o build -g build packaging/rpm/turbomost.spec /home/build/turbomost.spec
+          su build -c 'rpmbuild -ba ~/turbomost.spec'
+
+          rpmlint /home/build/rpmbuild/RPMS/*/*.rpm || true
+          mkdir -p out
+          cp /home/build/rpmbuild/RPMS/*/*.rpm /home/build/rpmbuild/SRPMS/*.rpm out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/*
+          overwrite: true
+
+  arch:
+    needs: archive
+    runs-on: ubuntu-latest
+    # x86_64 only: Arch Linux itself has no aarch64 port, and the image below
+    # is published for x86_64 alone. The PKGBUILD names aarch64 as well, for
+    # Arch Linux ARM, which builds its packages from its own recipes.
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.archive.outputs.version }}
+
+    steps:
+      - name: Install the build tooling
+        run: pacman -Syu --noconfirm git sudo
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-archive
+          path: dist
+
+      - name: Build the packages
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/prepare.sh "$VERSION" "dist/turbomost-$VERSION.tar.gz"
+
+          # makepkg refuses to run as root, and finds the archive next to the
+          # PKGBUILD instead of downloading it. Its -s installs the dependencies
+          # through sudo, so that user needs to use it without a password.
+          cp "dist/turbomost-$VERSION.tar.gz" packaging/arch/
+          useradd -m build
+          echo 'build ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/build
+          chown -R build packaging/arch
+          su build -c 'cd packaging/arch && makepkg -s --noconfirm'
+          mkdir -p out
+          cp packaging/arch/*.pkg.tar.* out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-packages
+          path: out/*
+          overwrite: true
+
+  arch-install:
+    needs: [archive, arch]
+    runs-on: ubuntu-latest
+    # The only place the two packages meet: makepkg builds each on its own and
+    # never notices when both claim the same file, and pacman refuses the pair
+    # when they do. A plain image rather than base-devel, so a dependency that
+    # only makepkg -s had pulled in is missed here rather than papered over -
+    # though whatever the base image already carries still hides.
+    container: archlinux:base
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.archive.outputs.version }}
+      TERM: xterm
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-packages
+          path: out
+
+      - name: Install the packages the way a user would
+        run: |
+          pacman -Syu --noconfirm >/dev/null
+          pacman -U --noconfirm \
+            "out/turbomost-${VERSION}-"*.pkg.tar.zst
+          # Grep rather than run and hope: without a usable TERM the program
+          # says so and still exits 0, which would pass on nothing at all.
+          turbomost --version | grep -qF "turbomost ${VERSION}"
+          test -f /usr/share/applications/turbomost.desktop
+
+  fedora-install:
+    needs: [archive, fedora]
+    runs-on: ${{ matrix.runs-on }}
+    name: Fedora install (${{ matrix.arch }})
+    # A plain image, not the one that built the packages: a dependency the
+    # build pulled in is missed here rather than papered over.
+    container: fedora:latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            artifact: fedora-amd64-packages
+            runs-on: ubuntu-latest
+          - arch: arm64
+            artifact: fedora-arm64-packages
+            runs-on: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.archive.outputs.version }}
+      TERM: xterm
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out
+
+      - name: Install the packages the way a user would
+        run: |
+          dnf install -y \
+            "out/turbomost-${VERSION}-"*."$(uname -m)".rpm
+          # Grep rather than run and hope: without a usable TERM the program
+          # says so and still exits 0, which would pass on nothing at all.
+          turbomost --version | grep -qF "turbomost ${VERSION}"
+          test -f /usr/share/applications/turbomost.desktop
+
+  debian-install:
+    needs: [archive, debian]
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    name: Debian install (${{ matrix.name }})
+    # Each package is installed in the distribution and on the architecture it
+    # was built for: they differ in the ABI they link to, so one of them
+    # passing says nothing about the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian Trixie amd64
+            container: debian:trixie
+            artifact: debian-trixie-amd64-packages
+            arch: amd64
+            runs-on: ubuntu-latest
+          - name: Debian Trixie arm64
+            container: debian:trixie
+            artifact: debian-trixie-arm64-packages
+            arch: arm64
+            runs-on: ubuntu-24.04-arm
+          - name: Ubuntu 26.04 amd64
+            container: ubuntu:26.04
+            artifact: ubuntu-resolute-amd64-packages
+            arch: amd64
+            runs-on: ubuntu-latest
+          - name: Ubuntu 26.04 arm64
+            container: ubuntu:26.04
+            artifact: ubuntu-resolute-arm64-packages
+            arch: arm64
+            runs-on: ubuntu-24.04-arm
+    container: ${{ matrix.container }}
+    env:
+      VERSION: ${{ needs.archive.outputs.version }}
+      DEBIAN_FRONTEND: noninteractive
+      DEB_ARCH: ${{ matrix.arch }}
+      TERM: xterm
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out
+
+      - name: Install the packages the way a user would
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            "./out/turbomost_${VERSION}-"*_"${DEB_ARCH}.deb"
+          turbomost --version | grep -qF "turbomost ${VERSION}"
+          test -f /usr/share/applications/turbomost.desktop
+
+  publish:
+    needs: [debian, fedora, arch, arch-install, fedora-install, debian-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Runs even when a distribution failed: what did get built is still worth
+    # attaching, and rerunning the failed job afterwards adds the rest.
+    if: always()
+
+    steps:
+      # One directory per artifact, not merged: the source package and the
+      # source RPM are built on both architectures and carry the same name on
+      # each, so merging would put two copies of them in one place. The step below keeps the first of each.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: packages
+          pattern: '*-packages'
+
+      - name: Attach the packages to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A release asset is named by its file name alone, so a name may only
+          # be uploaded once. Sorting by name and keeping the first path of
+          # each picks one build of the files that both architectures produce.
+          mkdir -p packages
+          find packages -type f -printf '%f\t%p\n' | sort -u -k1,1 | cut -f2 > files
+          if ! test -s files; then
+              echo "nothing was built: nothing to attach"
+              exit 0
+          fi
+          xargs -a files -d '\n' \
+              gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY"
+

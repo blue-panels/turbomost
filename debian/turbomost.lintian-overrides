@@ -1,0 +1,3 @@
+# The README beside the skins describes the format of the skin files, for
+# whoever copies one of them to edit it.
+turbomost: package-contains-documentation-outside-usr-share-doc [usr/share/turbomost/skins/README.txt]

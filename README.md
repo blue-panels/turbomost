@@ -112,6 +112,18 @@ sudo meson install -C build
 
 The CI builds it on Ubuntu, Fedora, Alpine, FreeBSD and macOS.
 
+## Packages
+
+Each [release](https://github.com/blue-panels/turbomost/releases) carries
+packages for Debian 13 and Ubuntu 26.04 (amd64, arm64), Fedora (x86_64,
+aarch64) and Arch Linux (x86_64). Install a downloaded one with
+`sudo apt install ./turbomost_*.deb`, `sudo dnf install ./turbomost-*.rpm` or
+`sudo pacman -U turbomost-*.pkg.tar.zst`. With Nix:
+`nix run github:blue-panels/turbomost`.
+
+The recipes, also for Alpine and Gentoo, are in
+[`packaging/`](packaging/README.md).
+
 ## Reporting problems
 
 Open an issue: <https://github.com/blue-panels/turbomost/issues>, with

@@ -1,0 +1,83 @@
+Name:            turbomost
+Version:         @VERSION@
+Release:         1%{?dist}
+Summary:         Mattermost client for the terminal
+# The program is GPL-3.0-or-later. Taken from gnulib:
+#   lib/strutil/strverscmp.c   LGPL-2.1-or-later
+#   lib/strutil/filevercmp.c   LGPL-3.0-or-later
+License:         GPL-3.0-or-later AND LGPL-2.1-or-later AND LGPL-3.0-or-later
+URL:             https://github.com/blue-panels/turbomost
+Source0:         %{url}/releases/download/turbomost-%{version}/turbomost-%{version}.tar.gz
+
+# a leaf package: https://fedoraproject.org/wiki/Changes/EncourageI686LeafRemoval
+ExcludeArch:     %{ix86}
+
+BuildRequires:   gcc
+BuildRequires:   gettext
+BuildRequires:   meson >= 0.61
+BuildRequires:   pkgconf-pkg-config
+BuildRequires:   desktop-file-utils
+BuildRequires:   pkgconfig(glib-2.0)
+BuildRequires:   pkgconfig(gio-2.0)
+BuildRequires:   pkgconfig(gmodule-2.0)
+BuildRequires:   pkgconfig(json-glib-1.0)
+BuildRequires:   pkgconfig(slang)
+BuildRequires:   pkgconfig(x11)
+BuildRequires:   pkgconfig(zlib)
+# gpm has no pkg-config file
+BuildRequires:   gpm-devel
+# loaded at run time, by the tests too
+BuildRequires:   libcurl
+
+# gnulib is a source library with no shared object to link against; the two
+# files above came with the library of bluerig.
+Provides:        bundled(gnulib)
+
+# loaded with g_module_open, so not found by the dependency generator
+Requires:        libcurl%{?_isa}
+Recommends:      xdg-utils
+Suggests:        kitty
+Suggests:        chafa
+Suggests:        xclip
+Suggests:        wl-clipboard
+Suggests:        libcanberra-gtk3
+
+%description
+turbomost shows the channels of several Mattermost servers in one tree, the
+messages with their threads, files and pictures, and tells of new messages on
+the desktop.  It runs full screen in a terminal and is built on the widgets of
+bluerig and mcommander: skins, menus, key bindings to change and the mouse.
+
+It searches the channel and all channels, forgiving typos, sends files and
+pictures from the clipboard, joins, makes and leaves channels, and opens a
+conversation at a click on its notification.  Pictures are drawn in the
+terminal where it can draw them.
+
+%prep
+%autosetup
+
+%build
+%meson -Dscreen=slang
+%meson_build
+
+%install
+%meson_install
+
+%check
+%meson_test
+desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
+
+%files
+%license COPYING
+%doc README.md CHANGELOG.md
+%{_bindir}/turbomost
+%{_bindir}/turbomost-kitty
+%{_datadir}/turbomost/
+%{_datadir}/applications/turbomost.desktop
+%{_datadir}/applications/org.turbomost.Login.desktop
+%{_datadir}/icons/hicolor/*/apps/turbomost*
+%{_mandir}/man1/turbomost.1*
+%{_mandir}/man1/turbomost-kitty.1*
+
+%changelog
+@CHANGELOG@

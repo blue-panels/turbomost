@@ -1,0 +1,10 @@
+#!/bin/sh
+# The program starts and says which version it is.
+set -e
+
+# A test bed has no terminal of its own, and the program answers --version
+# without one.
+out=$(turbomost --version)
+printf '%s\n' "$out"
+
+printf '%s' "$out" | grep -qE "^turbomost [0-9]+\.[0-9]+\.[0-9]+$"

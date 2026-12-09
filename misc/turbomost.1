@@ -1,0 +1,67 @@
+.TH TURBOMOST 1 "2026" "turbomost 1.0.1" "User Commands"
+.SH NAME
+turbomost \- Mattermost client for the terminal
+.SH SYNOPSIS
+.B turbomost
+.RB [ \-\-login | \-\-login\-oauth | \-\-login\-token | \-\-login\-password | \-\-version ]
+.br
+.B turbomost\-kitty
+.SH DESCRIPTION
+.B turbomost
+shows the channels of several Mattermost servers in one tree, the messages with
+their threads, files and pictures, and tells of new messages on the desktop.
+It runs full screen in a terminal.
+.PP
+F1 lists the keys and F2 opens the menu with every command.
+.PP
+.B turbomost\-kitty
+runs it in a window of kitty with a class and an icon of its own.
+.SH OPTIONS
+.TP
+.B \-\-login\-token
+Ask for the address of a server and the value of the cookie MMAUTHTOKEN of a
+session signed in in the browser.
+.TP
+.B \-\-login\-password
+Sign in with a user name and a password, where the server allows it.
+.TP
+.B \-\-login
+Sign in through GitLab in the browser.
+.TP
+.B \-\-login\-oauth
+Sign in through OAuth, with the client set by oauth_client_id in the settings.
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print the usage and exit.
+.SH FILES
+.TP
+.I ~/.config/turbomost/ini
+The settings: the servers, the skin, the notifications, the channels pinned.
+.TP
+.I ~/.config/turbomost/token
+The token of the first server, readable by the user alone; the others have
+files of their own beside it.
+.TP
+.I ~/.config/turbomost/keymap.ini
+The key bindings.
+.TP
+.I ~/.cache/turbomost/
+The files received and the bodies of large answers.
+.SH ENVIRONMENT
+.TP
+.B TURBOMOST_SKIN
+The skin to use instead of the one in the settings.
+.TP
+.B TURBOMOST_GRAPHICS
+How pictures are drawn:
+.BR kitty ,
+.BR sixel ,
+.B auto
+or
+.BR none .
+.SH SEE ALSO
+.UR https://github.com/blue-panels/turbomost
+.UE

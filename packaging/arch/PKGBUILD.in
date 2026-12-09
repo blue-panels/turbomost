@@ -1,0 +1,39 @@
+# Maintainer: Ilia Maslakov <il.smind@gmail.com>
+
+pkgname=turbomost
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Mattermost client for the terminal'
+arch=('x86_64' 'aarch64')
+url='https://github.com/blue-panels/turbomost'
+license=('GPL-3.0-or-later' 'LGPL-2.1-or-later' 'LGPL-3.0-or-later')
+# curl is loaded at run time
+depends=('glib2' 'json-glib' 'slang' 'gpm' 'curl' 'zlib' 'hicolor-icon-theme')
+makedepends=('meson' 'pkgconf' 'gettext' 'libx11')
+optdepends=('xdg-utils: open links and files'
+            'kitty: turbomost-kitty, and pictures in the terminal'
+            'chafa: pictures in a terminal with sixel'
+            'xclip: pictures from the clipboard under X'
+            'wl-clipboard: pictures from the clipboard under Wayland'
+            'libcanberra: the sound of notifications'
+            'libx11: the window comes to the front at a click on a notification')
+source=("turbomost-${pkgver}.tar.gz::${url}/releases/download/turbomost-${pkgver}/turbomost-${pkgver}.tar.gz")
+# Filled in by packaging/prepare.sh from the release archive; SKIP when no
+# archive was given to it.
+b2sums=('@B2SUMS@')
+
+build() {
+  arch-meson "turbomost-${pkgver}" build -Dscreen=slang
+  meson compile -C build
+}
+
+check() {
+  meson test -C build --print-errorlogs
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  install -Dm644 "turbomost-${pkgver}/COPYING" "${pkgdir}/usr/share/licenses/turbomost/COPYING"
+  install -Dm644 -t "${pkgdir}/usr/share/doc/turbomost" \
+    "turbomost-${pkgver}/README.md" "turbomost-${pkgver}/CHANGELOG.md"
+}

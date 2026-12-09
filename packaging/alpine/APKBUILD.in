@@ -1,0 +1,42 @@
+# Maintainer: Ilia Maslakov <il.smind@gmail.com>
+pkgname=turbomost
+pkgver=@VERSION@
+pkgrel=0
+pkgdesc="Mattermost client for the terminal"
+url="https://github.com/blue-panels/turbomost"
+arch="all"
+license="GPL-3.0-or-later AND LGPL-2.1-or-later AND LGPL-3.0-or-later"
+# loaded at run time
+depends="libcurl"
+makedepends="
+	gettext-dev
+	glib-dev
+	gpm-dev
+	json-glib-dev
+	libx11-dev
+	meson
+	slang-dev
+	zlib-dev
+	"
+checkdepends="libcurl shared-mime-info"
+subpackages="$pkgname-doc"
+source="https://github.com/blue-panels/turbomost/releases/download/turbomost-$pkgver/turbomost-$pkgver.tar.gz"
+
+build() {
+	abuild-meson \
+		-Dscreen=slang \
+		-Dgpm=enabled \
+		. output
+	meson compile -C output
+}
+
+check() {
+	meson test -C output --print-errorlogs
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+sha512sums="
+@SHA512SUMS@  turbomost-@VERSION@.tar.gz
+"

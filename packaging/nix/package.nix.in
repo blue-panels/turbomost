@@ -1,0 +1,84 @@
+{
+  lib,
+  stdenv,
+  fetchurl,
+  meson,
+  ninja,
+  pkg-config,
+  gettext,
+  glib,
+  json-glib,
+  slang,
+  gpm,
+  zlib,
+  curl,
+  python3,
+  versionCheckHook,
+  nix-update-script,
+}:
+
+stdenv.mkDerivation (finalAttrs: {
+  pname = "turbomost";
+  version = "@VERSION@";
+
+  src = fetchurl {
+    url = "https://github.com/blue-panels/turbomost/releases/download/turbomost-${finalAttrs.version}/turbomost-${finalAttrs.version}.tar.gz";
+    hash = "@HASH@";
+  };
+
+  strictDeps = true;
+  __structuredAttrs = true;
+
+  # libcurl is loaded with g_module_open rather than linked.
+  postPatch = ''
+    substituteInPlace src/net/http-curl.c \
+      --replace-fail '"libcurl.so.4"' '"${lib.getLib curl}/lib/libcurl${stdenv.hostPlatform.extensions.sharedLibrary}"'
+  '';
+
+  nativeBuildInputs = [
+    meson
+    ninja
+    pkg-config
+    gettext
+    glib
+  ];
+
+  buildInputs = [
+    glib
+    json-glib
+    slang
+    zlib
+  ]
+  ++ lib.optionals stdenv.hostPlatform.isLinux [ gpm ];
+
+  nativeCheckInputs = [ python3 ];
+
+  mesonFlags = [
+    (lib.mesonOption "screen" "slang")
+    (lib.mesonEnable "gpm" stdenv.hostPlatform.isLinux)
+    (lib.mesonEnable "x11" false)
+  ];
+
+  doCheck = true;
+
+  nativeInstallCheckInputs = [ versionCheckHook ];
+  doInstallCheck = true;
+
+  passthru.updateScript = nix-update-script {
+    extraArgs = [ "--version-regex=turbomost-(.*)" ];
+  };
+
+  meta = {
+    description = "Mattermost client for the terminal";
+    homepage = "https://github.com/blue-panels/turbomost";
+    changelog = "https://github.com/blue-panels/turbomost/blob/turbomost-${finalAttrs.version}/CHANGELOG.md";
+    license = with lib.licenses; [
+      gpl3Plus
+      lgpl21Plus
+      lgpl3Plus
+    ];
+    maintainers = with lib.maintainers; [ ilia-maslakov ];
+    mainProgram = "turbomost";
+    platforms = lib.platforms.unix;
+  };
+})

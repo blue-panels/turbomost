@@ -13,6 +13,8 @@ turbomost = executable('turbomost',
   install: true,
 )
 
+install_man('../misc/turbomost.1')
+install_symlink('turbomost-kitty.1', pointing_to: 'turbomost.1', install_dir: get_option('mandir') / 'man1')
 install_data('../misc/org.turbomost.Login.desktop', '../misc/turbomost.desktop',
   install_dir: datadir / 'applications')
 install_data('../misc/icons/turbomost.svg', '../misc/icons/turbomost-unread.svg',

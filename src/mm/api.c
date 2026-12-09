@@ -4,8 +4,8 @@
 
 #include <string.h>
 
-#include "mm-api.h"
-#include "net/http-file.h"
+#include "src/mm/api.h"
+#include "src/net/http-file.h"
 
 gboolean
 mm_api_host_valid (const char *host)

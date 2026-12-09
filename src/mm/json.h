@@ -5,8 +5,8 @@
 
 #include <json-glib/json-glib.h>
 
-#include "model.h"
-#include "net/http-request.h"
+#include "src/model.h"
+#include "src/net/http-request.h"
 
 JsonParser *mm_json_response (const http_response_t *response, GError **error);
 const char *mm_json_string (JsonObject *object, const char *member);

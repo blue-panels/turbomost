@@ -1,0 +1,171 @@
+/* turbomost: what the parts of the Mattermost session share. GPL-3.0-or-later, see COPYING. */
+
+#ifndef TURBOMOST_MM_PRIVATE_H
+#define TURBOMOST_MM_PRIVATE_H
+
+#include <string.h>
+
+#include "src/fuzzy.h"
+#include "src/mm/api.h"
+#include "src/mm/json.h"
+#include "src/mm/session.h"
+#include "src/net/http-worker.h"
+#include "src/net/ws-worker.h"
+
+#define NOTICE_CHARS 298  // of a message shown whole in a notification
+
+typedef enum
+{
+    MM_ME,
+    MM_TEAMS,
+    MM_TEAM_CHANNELS,
+    MM_MEMBERS,
+    MM_USERS,
+    MM_POSTS,
+    MM_BEFORE,
+    MM_SYNC,
+    MM_THREAD,
+    MM_SEND,
+    MM_EDIT,
+    MM_DELETE,
+    MM_VIEW,
+    MM_SEARCH,
+    MM_RELIST,         // the channels after a break of the connection
+    MM_MEMBER,         // whether the user is in a channel
+    MM_CHANNEL,
+    MM_FIND_CHANNELS,
+    MM_FIND_PEOPLE,
+    MM_JOIN,
+    MM_CREATE,
+    MM_DIRECT,
+    MM_LEAVE,
+} mm_operation_t;
+
+typedef struct
+{
+    mm_operation_t operation;
+    char *path;
+    char *body;
+    char *team_id;
+    char *post_id;
+    char *channel_id;  // of a channel not in the list
+    gboolean open;     // it when it is
+    gboolean announce; // it for what was posted there
+    char *notice;      // which is this
+    char *edit_base;
+    char *team;
+    channel_t *channel;
+    guint epoch;
+    guint search;
+    post_t *pending;
+    // Posts that arrived while a view request was in flight.
+    gint64 unread;
+    gint64 mentions;
+} mm_job_t;
+
+/* A message whose files are being sent */
+typedef struct
+{
+    channel_t *channel;
+    post_t *post;
+    GPtrArray *files;  // post_file_t
+    GPtrArray *ids;    // of those on the server
+} mm_upload_t;
+
+/* Files have a lane of their own, for a long transfer not to hold the messages. */
+typedef struct
+{
+    mm_upload_t *upload;  // NULL for a download
+    char *file_id;
+    char *path;
+} mm_file_job_t;
+
+struct mm_session_t
+{
+    char *host;
+    char *token_file;
+    const http_curl_t *curl;
+    http_worker_t *worker;
+    ws_worker_t *ws;
+    const char *ws_status;
+    gboolean ws_online;
+    guint ws_epoch; // Counts WebSocket connections.
+    GQueue queue;
+    mm_job_t *active;
+    GQueue file_queue;
+    mm_file_job_t *file_active;
+    guint64 file_serial;
+    char *downloaded;
+    guint64 serial;
+    GPtrArray *channels;
+    GPtrArray *trace;
+    GPtrArray *found;
+    guint search;        // the last search
+    guint search_left;   // its requests to be answered
+    GPtrArray *choices;  // mm_choice_t
+    guint find;
+    guint find_left;
+    gboolean find_first; // The choices are those of the search before.
+    GPtrArray *left;     // Channels left, which requests may still refer to.
+    guint version;
+    GHashTable *teams;
+    GHashTable *users;
+    char *me;
+    channel_t *selected;
+    gint64 retry_at;
+    gboolean stopped;
+    notify_t notify_rule;
+    mm_notice_t notice;
+    gboolean ready;
+    const char *status;
+    mm_event_fn notify;
+    void *notify_data;
+};
+
+/* session.c */
+gboolean mm_job_is_find (const mm_job_t *job);
+void mm_status (mm_session_t *session, const char *status);
+void mm_job_free (mm_job_t *job);
+mm_job_t *mm_queue (mm_session_t *session, mm_operation_t operation, char *path, char *body, gboolean first);
+char *mm_url_part (const char *value);
+channel_t *mm_find_channel (const mm_session_t *session, const char *id);
+void mm_clear_queue (mm_session_t *session);
+gboolean mm_available (mm_session_t *session);
+void mm_start_next (mm_session_t *session);
+void mm_start_file (mm_session_t *session);
+
+/* result.c */
+gboolean mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root);
+
+/* ws.c */
+void mm_start_ws (mm_session_t *session);
+
+/* channels.c */
+void mm_queue_users (mm_session_t *session, GHashTable *ids);
+gboolean mm_people (mm_session_t *session, JsonArray *array, gboolean teams);
+void mm_refresh_names (mm_session_t *session);
+void mm_add_channels (mm_session_t *session, const char *team_id, const char *team, GPtrArray *channels);
+channel_t *mm_add_channel (mm_session_t *session, JsonObject *object);
+void mm_drop_channel (mm_session_t *session, channel_t *channel);
+void mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gboolean announce, const char *notice);
+void mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *channels);
+void mm_choice_free (gpointer data);
+gboolean mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array);
+
+/* posts.c */
+void mm_view (mm_session_t *session, channel_t *channel);
+void mm_sync_channel (mm_session_t *session, channel_t *channel);
+void mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts);
+post_t *mm_find_post (channel_t *channel, const char *id, const char *pending_id);
+void mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms);
+gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base);
+
+/* search.c */
+void mm_found_free (gpointer data);
+void mm_add_found (mm_session_t *session, GPtrArray *posts);
+
+/* notify.c */
+char *mm_post_notice (const mm_session_t *session, const channel_t *channel, const post_t *post);
+void mm_tell (mm_session_t *session, channel_t *channel, const char *body, const char *post_id, const char *root_id);
+
+#endif

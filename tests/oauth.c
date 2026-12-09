@@ -3,7 +3,7 @@
 #include <config.h>
 #undef G_DISABLE_ASSERT
 
-#include "src/mm-api.h"
+#include "src/mm/api.h"
 #include "src/oauth.h"
 
 int

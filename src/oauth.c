@@ -13,8 +13,8 @@
 #include "lib/mcconfig.h"
 #include "lib/tty/key.h"
 
-#include "mm-api.h"
-#include "mm-json.h"
+#include "src/mm/api.h"
+#include "src/mm/json.h"
 #include "net/http-worker.h"
 #include "oauth.h"
 

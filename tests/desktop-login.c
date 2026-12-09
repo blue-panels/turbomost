@@ -7,8 +7,8 @@
 #include <string.h>
 
 #include "src/desktop-login.h"
-#include "src/mm-api.h"
-#include "src/mm-json.h"
+#include "src/mm/api.h"
+#include "src/mm/json.h"
 
 static void
 exercise_password_request (void)

@@ -3,7 +3,7 @@
 #ifndef TURBOMOST_SEARCH_WINDOW_H
 #define TURBOMOST_SEARCH_WINDOW_H
 
-#include "mm-session.h"
+#include "src/mm/session.h"
 
 typedef struct
 {

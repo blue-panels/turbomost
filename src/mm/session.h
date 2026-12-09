@@ -3,7 +3,7 @@
 #ifndef TURBOMOST_MM_SESSION_H
 #define TURBOMOST_MM_SESSION_H
 
-#include "model.h"
+#include "src/model.h"
 
 typedef struct mm_session_t mm_session_t;
 

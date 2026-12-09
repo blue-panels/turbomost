@@ -23,7 +23,7 @@
 #include "src/fuzzy.h"
 #include "src/keymap.h"
 #include "src/login.h"
-#include "src/mm-session.h"
+#include "src/mm/session.h"
 #include "src/notifier.h"
 #include "src/notify-window.h"
 #include "src/pick-window.h"

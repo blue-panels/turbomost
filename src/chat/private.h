@@ -1,0 +1,238 @@
+/* turbomost: what the parts of the window of the chat share. GPL-3.0-or-later, see COPYING. */
+
+#ifndef TURBOMOST_CHAT_PRIVATE_H
+#define TURBOMOST_CHAT_PRIVATE_H
+
+#include "lib/global.h"
+#include "lib/event.h"
+#include "lib/mcconfig.h"
+#include "lib/mctree/mctree-model.h"
+#include "lib/skin.h"
+#include "lib/strutil.h"
+#include "lib/tty/key.h"
+#include "lib/tty/tty.h"
+#include "lib/widget.h"
+#include "lib/widget/filechooser.h"
+#include "lib/widget/textarea.h"
+
+#include "src/attachment.h"
+#include "src/browser.h"
+#include "src/emoji-picker.h"
+#include "src/feed.h"
+#include "src/files-table.h"
+#include "src/fuzzy.h"
+#include "src/keymap.h"
+#include "src/login.h"
+#include "src/mm-session.h"
+#include "src/notifier.h"
+#include "src/notify-window.h"
+#include "src/pick-window.h"
+#include "src/picture-window.h"
+#include "src/search-window.h"
+#include "src/servers.h"
+#include "src/skin-color.h"
+#include "src/skin-picker.h"
+#include "src/sound.h"
+#include "src/tray.h"
+
+#include "src/chat/chat.h"
+#include "src/chat/menu.h"
+
+#define LIST_COLS  24
+#define AREA_LINES 3
+#define CHANNEL_LOAD_DELAY_MS 250
+#define SOUND_SECTION "sounds"   // of the settings: the sounds of the channels
+#define NOTIFY_SECTION "notify"  // of the settings: the rules of the channels
+#define FILES_PAGES 10  // of history to look for files through at once
+
+typedef enum
+{
+    CHAT_RESIZE_NONE,
+    CHAT_RESIZE_COMPOSER,
+    CHAT_RESIZE_TREE,
+} chat_resize_t;
+
+typedef struct
+{
+    char *id;
+    char *text;
+} chat_edit_t;
+
+typedef struct
+{
+    char *host;
+    char *name;        // the host with no "https://"
+    mm_session_t *session;
+    gboolean listed;   // its channels are in the tree
+    guint version;     // of the channels in the tree
+    gboolean online;
+} chat_server_t;
+
+typedef struct
+{
+    WDialog *dlg;
+    WMenuBar *menu;
+    WButtonBar *keybar;
+    WListbox *list;
+    widget_mouse_cb_fn list_mouse;
+    dlg_colors_t tree_colors;
+    int channel_timer;
+    int composer_lines;
+    int tree_width;
+    int resize_start;
+    int resize_size;
+    chat_resize_t resize;
+    WFeed *feed;
+    WFeed *thread_feed;
+    gboolean thread_active;
+    gboolean split_thread;
+    WTextArea *area;
+    WFeed *preview;
+    WButton *emoji_button;
+    WButton *md_button;
+    dlg_colors_t button_colors;
+    int title_color;
+    gboolean showing_md;
+    gboolean showing_log;
+    WTabset *tabs;
+    WTable *files;
+    widget_mouse_cb_fn files_mouse;
+    gboolean showing_files;
+    int files_pages;
+    GPtrArray *found;  // mm_found_t of the demo
+    char *open_path;   // a file to be opened when it comes
+    const char *notice; // to be shown when the dialog is idle
+    mm_session_t *pick; // where a channel or a person is looked for
+    gboolean pick_people;
+    char *show_path;   // a picture to be shown when the dialog is idle
+    char *goto_id;     // a post to select when its thread is loaded
+    char *edit_id;
+    char *edit_draft;
+    char *saving_id;
+    GHashTable *attached; // Of each composer: GPtrArray of post_file_t.
+    GHashTable *edits; // Unfinished edits of the inactive composers.
+    GPtrArray *channels;
+    GPtrArray *servers;       // chat_server_t, none in the demo
+    mm_session_t *session;    // of the channel shown
+    mm_session_t *log;        // whose connection log is shown, NULL for that of the channel
+    GPtrArray *merged;        // mm_found_t of all servers
+    const char *connection_error;
+    mctree_model_t *tree;
+    const char *team;  // the only team, named on the frame and not in the tree
+    channel_t *channel;
+    char *thread_id;
+    GHashTable *thread_drafts;
+    char *glyph_closed;
+    char *glyph_open;
+    char *glyph_direct;
+    char *glyph_group;
+    char *glyph_public;
+    char *glyph_private;
+    char *glyph_file;
+} chat_state_t;
+
+/* The one window of the chat */
+extern chat_state_t chat;
+
+/* draw.c */
+void chat_status (void);
+void chat_no_files (void);
+void chat_lines (void);
+void chat_layout (void);
+WButton *chat_button_new (const char *text);
+void chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event);
+const int *chat_tab_colors (const Widget *w);
+const int *chat_tree_colors (const Widget *w);
+void chat_free_glyphs (void);
+void chat_load_glyphs (void);
+void chat_load_colors (void);
+void chat_apply_skin (void);
+WButtonBar *chat_keybar_new (WDialog *dialog);
+
+/* tree.c */
+mctree_node_t *chat_tree_current (void);
+void chat_tree_refresh (const mctree_node_t *selected);
+mctree_node_t *chat_tree_find (mctree_node_t *node, const channel_t *channel);
+void chat_tree_build (void);
+cb_ret_t chat_tree_turn (gboolean expand);
+void chat_tree_collect (mctree_node_t *node, gboolean expand, GPtrArray *nodes);
+void chat_find_channel (void);
+void chat_find_cancel (void);
+void chat_open_node (mctree_node_t *node);
+void chat_next_unread (void);
+void chat_pin (void);
+lcback_ret_t chat_channel_action (WListbox *list);
+void chat_tree_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event);
+
+/* compose.c */
+void chat_edit_free (gpointer data);
+gboolean chat_edit_has_id (gpointer key, gpointer value, gpointer id);
+gboolean chat_saving_edit (void);
+void chat_finish_edit (void);
+gboolean chat_own_post (const post_t *post);
+gboolean chat_begin_edit (const post_t *selected, gboolean require_empty);
+GPtrArray *chat_attached (void);
+void chat_send (void);
+const char *chat_composer_key (void);
+void chat_save_draft (void);
+void chat_restore_draft (void);
+void chat_focus_composer (gboolean thread);
+void chat_set_thread (const char *root_id);
+void chat_open_thread (const post_t *post);
+void chat_toggle_md (void);
+void chat_pick_emoji (void);
+void chat_reply (WFeed *feed);
+void chat_attach_file (void);
+void chat_paste (void);
+
+/* servers.c */
+gboolean chat_many_servers (void);
+chat_server_t *chat_server_of_session (const mm_session_t *session);
+mm_session_t *chat_session_of_channel (const channel_t *channel);
+mm_session_t *chat_log_session (void);
+void chat_toggle_log (void);
+void chat_resume (void);
+void chat_server_connect (chat_server_t *server);
+void chat_server_free (gpointer data);
+chat_server_t *chat_server_add (const char *host);
+void chat_sign_in (void);
+void chat_remove_server (void);
+void chat_join (gboolean people);
+void chat_new_channel (void);
+void chat_leave (void);
+
+/* notify.c */
+notify_t chat_common_rule (void);
+void chat_update_channels (chat_server_t *server);
+void chat_show_unread (void);
+void chat_notice_clicked (const char *key);
+void chat_notice (const channel_t *channel, const mm_notice_t *notice);
+void chat_notify_rules (void);
+
+/* files.c */
+void chat_files_click (Widget *w, mouse_msg_t msg, mouse_event_t *event);
+void chat_files_older (void);
+void chat_files_update (void);
+void chat_show_files (gboolean show);
+void chat_view_file (const char *path);
+void chat_open_file (const char *file_id);
+void chat_open_selected_file (void);
+void chat_go_to_file_post (void);
+
+/* search.c */
+void chat_demo (void);
+void chat_go_to_post (const char *id, const char *root_id);
+void chat_search_all (const char *text);
+void chat_search (void);
+gboolean chat_search_key (int key);
+
+/* chat.c */
+WFeed *chat_active_feed (void);
+gboolean chat_showing_trace (void);
+void chat_show_feed (void);
+void chat_select_channel (channel_t *channel);
+const post_t *chat_selected_post (void);
+void chat_leave_deleted_thread (void);
+void chat_save_config (void);
+
+#endif

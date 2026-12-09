@@ -1,0 +1,611 @@
+/* turbomost: drawing the window of the chat: frames, layout, colors and the mouse. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "src/chat/private.h"
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_has_keybar (const WRect *r)
+{
+    return r->cols >= BUTTONBAR_LABELS_NUM * 7 && r->lines >= 5;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_has_frames (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const int lines = r->lines - chat_has_keybar (r);
+
+    return r->cols >= 36 && lines >= 10;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The status stands at the right of the menu bar, and over it when it is long. */
+void
+chat_status (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const char *status = chat.session != NULL ? mm_session_status (chat.session)
+        : chat.connection_error != NULL ? chat.connection_error : "turbomost (demo)";
+    const int cols = MIN (str_term_width1 (status) + 2, r->cols);
+
+    if (r->lines < 2 || cols < 3 || widget_get_state (WIDGET (chat.menu), WST_FOCUSED))
+        return;
+
+    tty_setcolor (STATUSBAR_COLOR);
+    tty_fill_region (r->y, r->x + r->cols - cols, 1, cols, ' ');
+    tty_gotoyx (r->y, r->x + r->cols - cols + 1);
+    tty_print_string (str_fit_to_term (status, cols - 2, J_LEFT_FIT));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_frame_color (gboolean active)
+{
+    return active ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_frame (const Widget *w, const char *title, gboolean active)
+{
+    const WRect *r = &w->rect;
+
+    tty_setcolor (chat_frame_color (active));
+    tty_draw_box (r->y - 1, r->x - 1, r->lines + 2, r->cols + 2, TRUE);
+    tty_gotoyx (r->y - 1, r->x);
+    tty_setcolor (chat.title_color);
+    tty_print_string (str_trunc (title, r->cols));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const char *
+chat_composer_title (void)
+{
+    if (chat.showing_md)
+        return " Preview ";
+    if (chat.edit_id != NULL)
+        return chat_saving_edit () ? " Saving edit " : " Edit message ";
+    return chat.thread_active ? " Reply " : " Compose ";
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The names of the files on the bottom of the composer's frame */
+static void
+chat_draw_attached (const WRect *area)
+{
+    const GPtrArray *files = chat_attached ();
+    g_autoptr (GString) line = g_string_new (" ");
+    g_autofree char *remove = keymap_hint (chat_map, CK_Cancel, ": ", _ ("remove"));
+
+    for (guint i = 0; i < files->len; i++)
+    {
+        g_autofree char *name =
+            model_label (((const post_file_t *) g_ptr_array_index ((GPtrArray *) files, i))->name);
+
+        g_string_append_printf (line, "%s%s %s", i != 0 ? ", " : "", chat.glyph_file, name);
+    }
+    g_string_append_printf (line, "  %s ", remove);
+    tty_setcolor (chat.title_color);
+    tty_gotoyx (area->y + area->lines, area->x);
+    tty_print_string (str_trunc (line->str, area->cols));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Whether the messages or the files of the channel are on the screen */
+static gboolean
+chat_main_visible (void)
+{
+    return widget_get_state (WIDGET (chat.feed), WST_VISIBLE)
+        || widget_get_state (WIDGET (chat.files), WST_VISIBLE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_no_files (void)
+{
+    const WRect *r = &WIDGET (chat.files)->rect;
+    const char *text = _ ("No files in the messages loaded");
+    const int width = str_term_width1 (text);
+
+    if (!widget_get_state (WIDGET (chat.files), WST_VISIBLE) || files_table_count () != 0
+        || r->lines < 3 || r->cols < width)
+        return;
+    tty_setcolor (EDITOR_NORMAL_COLOR);
+    tty_gotoyx (r->y + r->lines / 2, r->x + (r->cols - width) / 2);
+    tty_print_string (text);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_lines (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const WRect *area = &WIDGET (chat.area)->rect;
+    const gboolean tree_active = widget_get_state (WIDGET (chat.list), WST_FOCUSED);
+    const gboolean channel_active = !tree_active && !chat.thread_active;
+    const gboolean thread_active = !tree_active && chat.thread_active;
+    const gboolean trace = chat_showing_trace ();
+    const chat_server_t *server = chat_many_servers ()
+        ? chat_server_of_session (trace ? chat_log_session () : chat.session) : NULL;
+    const char *name = trace ? "Connection" : chat.channel != NULL ? chat.channel->name : "Messages";
+    g_autofree char *title = g_strdup_printf (" %s%s%s ", name, server != NULL ? " | " : "",
+                                              server != NULL ? server->name : "");
+    g_autofree char *tree_title = g_strdup_printf (" %s ", chat.team != NULL ? chat.team
+                                                   : chat_many_servers () ? "Servers"
+                                                   : chat.session != NULL ? "Channels" : "Core Team");
+
+    if (chat_has_frames ())
+    {
+        chat_frame (WIDGET (chat.list), tree_title, tree_active);
+        if (chat_main_visible ())
+            chat_frame (WIDGET (chat.feed), title, channel_active);
+        if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
+        {
+            g_autofree char *back = keymap_hint (chat_map, CK_Cancel, ": ", "Back");
+            g_autofree char *thread = g_strconcat (" Thread | ", back, " ", (char *) NULL);
+
+            chat_frame (WIDGET (chat.thread_feed), thread, thread_active);
+        }
+        chat_frame (WIDGET (chat.area), chat_composer_title (), !tree_active);
+        if (chat_attached () != NULL && chat.edit_id == NULL)
+            chat_draw_attached (area);
+        if (chat.split_thread)
+        {
+            const WRect *other = &WIDGET (chat.thread_active ? chat.feed : chat.thread_feed)->rect;
+            g_autofree char *tab = keymap_hint (chat_map, CK_Tab, ": ", chat.thread_active
+                                                ? "Write in channel" : "Reply in thread");
+            g_autofree char *hint = g_strconcat (" ", tab, " ", (char *) NULL);
+
+            tty_setcolor (EDITOR_FRAME_COLOR);
+            tty_gotoyx (other->y + other->lines, other->x);
+            tty_print_string (str_trunc (hint, other->cols));
+        }
+    }
+    else
+    {
+        tty_setcolor (EDITOR_FRAME_COLOR);
+        if (widget_get_state (WIDGET (chat.list), WST_VISIBLE))
+            tty_draw_vline (r->y + 1, area->x - 1, mc_tty_frm[MC_TTY_FRM_VERT],
+                           r->lines - 1 - chat_has_keybar (r));
+        if (r->lines >= 4)
+        {
+            tty_draw_hline (area->y - 1, area->x, mc_tty_frm[MC_TTY_FRM_HORIZ], area->cols);
+            tty_gotoyx (area->y - 1, area->x);
+            tty_print_string (str_trunc (chat.thread_active ? " Thread " : title, area->cols));
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_max_composer_lines (const WRect *r, int border, int header, int divider)
+{
+    return MAX (1, MIN (r->lines / 2 - 2 * border,
+                        r->lines - header - divider - 2 * border - 1));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_clamp_tree_width (const WRect *r, int width)
+{
+    const int max_width = MAX (5, r->cols - 12);
+
+    return CLAMP (width, MIN (12, max_width), max_width);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Place a button on the top frame of the composer, its right end at x, if the title leaves room. */
+static int
+chat_place_button (WButton *button, int x, gboolean framed)
+{
+    const WRect *area = &WIDGET (chat.area)->rect;
+    const int width = button_get_width (button);
+    const int left = x - width;
+    const gboolean fits = framed && left > area->x + str_term_width1 (chat_composer_title ());
+
+    widget_set_visibility (WIDGET (button), fits);
+    if (fits)
+        widget_set_size (WIDGET (button), area->y - 1, left, 1, width);
+    return left - 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_layout (void)
+{
+    const WRect *r = &WIDGET (chat.dlg)->rect;
+    const gboolean keybar_visible = chat_has_keybar (r);
+    const int body_lines = r->lines - keybar_visible;
+    const int border = chat_has_frames () ? 1 : 0;
+    const int header = r->lines >= 2 ? 1 : 0;
+    const int divider = border != 0 ? 2 : r->lines >= 4 ? 1 : 0;
+    const int list_width = r->cols >= 16 && r->lines >= 2
+        ? (chat.tree_width > 0 ? chat_clamp_tree_width (r, chat.tree_width)
+                               : MIN (LIST_COLS, r->cols / 3)) : 0;
+    const int list_cols = list_width - 2 * border;
+    const int left = list_width + (list_width > 0 && border == 0 ? 1 : 0);
+    const int cols = r->cols - left - 2 * border;
+    const gboolean list_visible = list_cols > 0;
+    const gboolean split = chat.thread_id != NULL && border != 0 && cols >= 52;
+    const int thread_cols = split ? CLAMP (cols / 3, 24, cols - 26) : cols;
+    const int main_cols = split ? cols - thread_cols - 2 : cols;
+    const int main_x = r->x + left + border;
+    const int thread_x = split ? main_x + main_cols + 2 : main_x;
+    const int full_lines = body_lines - header - 2 * border;
+    const int composer_cols = chat.thread_active ? thread_cols : main_cols;
+    const int composer_x = chat.thread_active ? thread_x : main_x;
+    const WRect *area = &WIDGET (chat.area)->rect;
+
+    if (area->cols != composer_cols)
+        widget_set_size (WIDGET (chat.area), area->y, composer_x, area->lines, composer_cols);
+
+    const int area_lines = CLAMP (MAX (chat.composer_lines, textarea_visual_lines (chat.area)), 1,
+                                  chat_max_composer_lines (r, border, header, divider));
+    const int feed_lines = full_lines - divider - area_lines;
+    const gboolean main_visible = feed_lines > 0 && (!chat.thread_active || split);
+    const gboolean feed_visible = main_visible && !chat.showing_files;
+    const gboolean files_visible = main_visible && chat.showing_files;
+    const gboolean thread_visible = feed_lines > 0 && chat.thread_id != NULL
+        && (chat.thread_active || split);
+    const int composer_y = r->y + body_lines - area_lines - border;
+
+    chat.split_thread = split;
+    widget_set_visibility (WIDGET (chat.keybar), keybar_visible);
+    if (keybar_visible)
+        widget_set_size (WIDGET (chat.keybar), r->y + body_lines, r->x, 1, r->cols);
+
+    if ((!list_visible && widget_get_state (WIDGET (chat.list), WST_FOCUSED))
+        || (!feed_visible && widget_get_state (WIDGET (chat.feed), WST_FOCUSED))
+        || (!files_visible && widget_get_state (WIDGET (chat.files), WST_FOCUSED))
+        || (!thread_visible && widget_get_state (WIDGET (chat.thread_feed), WST_FOCUSED)))
+        widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
+
+    widget_set_state (WIDGET (chat.list), WST_VISIBLE, list_visible);
+    widget_set_visibility (WIDGET (chat.list->bar), list_visible);
+    widget_set_state (WIDGET (chat.feed), WST_VISIBLE, feed_visible);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.feed)), feed_visible);
+    widget_set_state (WIDGET (chat.thread_feed), WST_VISIBLE, thread_visible);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.thread_feed)), thread_visible);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.preview)), chat.showing_md);
+    if (list_visible)
+        widget_set_size (WIDGET (chat.list), r->y + header + border, r->x + border,
+                         full_lines, list_cols);
+    widget_set_visibility (WIDGET (chat.files), files_visible);
+    if (files_visible)
+        widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
+                         chat.thread_active ? full_lines : feed_lines, main_cols);
+    if (main_visible)
+        widget_set_size (WIDGET (chat.feed), r->y + header + border, main_x,
+                         chat.thread_active ? full_lines : feed_lines, main_cols);
+    if (thread_visible)
+        widget_set_size (WIDGET (chat.thread_feed), r->y + header + border, thread_x,
+                         chat.thread_active ? feed_lines : full_lines, thread_cols);
+    widget_set_size (WIDGET (chat.area), composer_y, composer_x, area_lines, composer_cols);
+    widget_set_size (WIDGET (chat.preview), composer_y, composer_x, area_lines, composer_cols);
+    if (chat.showing_md)
+    {
+        widget_set_visibility (WIDGET (chat.preview), TRUE);
+        widget_set_visibility (WIDGET (chat.area), FALSE);
+    }
+    else
+    {
+        widget_set_visibility (WIDGET (chat.area), TRUE);
+        widget_set_visibility (WIDGET (chat.preview), FALSE);
+    }
+
+    {
+        const int width = tabset_get_row_width (chat.tabs);
+        const int title = chat.channel != NULL ? str_term_width1 (chat.channel->name) + 3 : 14;
+        const gboolean fits = main_visible && border != 0 && title + width + 1 <= main_cols;
+
+        widget_set_visibility (WIDGET (chat.tabs), fits);
+        if (fits)
+            widget_set_size (WIDGET (chat.tabs), r->y + header, main_x + main_cols - width - 1, 1, width);
+    }
+
+    const int button_x =
+        chat_place_button (chat.md_button, composer_x + composer_cols - 1, border != 0);
+
+    (void) chat_place_button (chat.emoji_button, button_x, border != 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_button_pressed (WButton *button, int action)
+{
+    (void) action;
+    if (button == chat.emoji_button)
+        chat_pick_emoji ();
+    else
+        chat_toggle_md ();
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const int *
+chat_button_colors (const Widget *w)
+{
+    chat.button_colors[DLG_COLOR_NORMAL] = w == CONST_WIDGET (chat.md_button) && chat.showing_md
+        ? chat.title_color : EDITOR_FRAME_ACTIVE_COLOR;
+    return chat.button_colors;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+WButton *
+chat_button_new (const char *text)
+{
+    WButton *button = button_new (0, 0, B_USER, NARROW_BUTTON, text, chat_button_pressed);
+
+    // The composer keeps the focus, and Tab keeps to the panes.
+    widget_set_options (WIDGET (button), WOP_SELECTABLE | WOP_WANT_HOTKEY, FALSE);
+    WIDGET (button)->get_colors = chat_button_colors;
+    return button;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_widget_hit (const Widget *w, int x, int y)
+{
+    const WRect *r = &w->rect;
+
+    return widget_get_state (w, WST_VISIBLE) && x >= r->x && x < r->x + r->cols && y >= r->y
+        && y < r->y + r->lines;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The frames take the mouse first. Whether they have to leave it to what is drawn on them. */
+static gboolean
+chat_over_control (int x, int y)
+{
+    WScrollBar *bars[] = { chat.list->bar, feed_scrollbar (chat.feed),
+                           feed_scrollbar (chat.thread_feed), feed_scrollbar (chat.preview) };
+
+    for (guint i = 0; i < G_N_ELEMENTS (bars); i++)
+        if (scrollbar_needed (bars[i]) && chat_widget_hit (WIDGET (bars[i]), x, y))
+            return TRUE;
+    return chat_widget_hit (WIDGET (chat.emoji_button), x, y)
+        || chat_widget_hit (WIDGET (chat.md_button), x, y);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    const int border = chat_has_frames () ? 1 : 0;
+    const WRect *area = &WIDGET (chat.area)->rect;
+    const WRect *tree = &WIDGET (chat.list)->rect;
+    const int tree_edge = tree->x + tree->cols;
+    const int tree_width = tree_edge - w->rect.x + border;
+    const int x = w->rect.x + event->x;
+    const int y = w->rect.y + event->y;
+
+    if (widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
+        || (msg == MSG_MOUSE_DOWN && y == w->rect.y && w->rect.lines >= 2))
+    {
+        event->result.abort = TRUE;
+        return;
+    }
+    if (msg == MSG_MOUSE_MOVE)
+    {
+        feed_hover (chat.feed, x, y);
+        return;
+    }
+
+    if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0 && !chat_over_control (x, y))
+    {
+        if (chat.split_thread)
+        {
+            WFeed *inactive = chat.thread_active ? chat.feed : chat.thread_feed;
+            const WRect *other = &WIDGET (inactive)->rect;
+
+            if (widget_get_state (WIDGET (inactive), WST_VISIBLE)
+                && x >= other->x && x < other->x + other->cols
+                && y >= other->y && y < other->y + other->lines
+                && !(chat.thread_active && feed_reply_hit (chat.feed, x - other->x, y - other->y))
+                && feed_link_at (inactive, x - other->x, y - other->y) == NULL)
+            {
+                feed_select_at (inactive, y - other->y);
+                chat_save_draft ();
+                chat_focus_composer (!chat.thread_active);
+                return;
+            }
+        }
+        if ((chat.thread_active ? widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE)
+                                : chat_main_visible ())
+            && x >= area->x - border && x < area->x + area->cols + border
+            && y < area->y && y >= area->y - 1 - border)
+        {
+            chat.resize = CHAT_RESIZE_COMPOSER;
+            chat.resize_start = y;
+            chat.resize_size = area->lines;
+            return;
+        }
+
+        if (widget_get_state (WIDGET (chat.list), WST_VISIBLE)
+            && x >= tree_edge && x <= tree_edge + border && y > w->rect.y)
+        {
+            chat.resize = CHAT_RESIZE_TREE;
+            chat.resize_start = x;
+            chat.resize_size = tree_width;
+            return;
+        }
+    }
+    if (chat.resize != CHAT_RESIZE_NONE && msg == MSG_MOUSE_DRAG)
+    {
+        if (chat.resize == CHAT_RESIZE_COMPOSER)
+        {
+            const int max_lines = chat_max_composer_lines (&w->rect, border, 1, 1 + border);
+            const int lines = CLAMP (chat.resize_size + chat.resize_start - y, 1, max_lines);
+
+            if (lines == area->lines)
+                return;
+            chat.composer_lines = lines;
+        }
+        else
+        {
+            const int width = chat_clamp_tree_width (&w->rect, chat.resize_size + x - chat.resize_start);
+
+            if (width == tree_width)
+                return;
+            chat.tree_width = width;
+        }
+
+        chat_layout ();
+        widget_draw (w);
+        return;
+    }
+    if (chat.resize != CHAT_RESIZE_NONE && msg == MSG_MOUSE_UP)
+    {
+        chat.resize = CHAT_RESIZE_NONE;
+        return;
+    }
+
+    dlg_default_mouse_callback (w, msg, event);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const int *
+chat_tab_colors (const Widget *w)
+{
+    static dlg_colors_t colors;
+
+    (void) w;
+    colors[DLG_COLOR_NORMAL] = chat_frame_color (TRUE);
+    colors[DLG_COLOR_HOT_NORMAL] = colors[DLG_COLOR_NORMAL];
+    colors[DLG_COLOR_SELECTED_NORMAL] = chat.title_color;
+    colors[DLG_COLOR_SELECTED_FOCUS] = chat.title_color;
+    return colors;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const int *
+chat_tree_colors (const Widget *w)
+{
+    (void) w;
+    return chat.tree_colors;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_free_glyphs (void)
+{
+    g_free (chat.glyph_closed);
+    g_free (chat.glyph_open);
+    g_free (chat.glyph_direct);
+    g_free (chat.glyph_group);
+    g_free (chat.glyph_public);
+    g_free (chat.glyph_private);
+    g_free (chat.glyph_file);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_load_glyphs (void)
+{
+    chat_free_glyphs ();
+    chat.glyph_closed = mc_skin_get ("widget-editor", "tree-closed-char", ">");
+    chat.glyph_open = mc_skin_get ("widget-editor", "tree-open-char", "v");
+    chat.glyph_direct = mc_skin_get ("widget-editor", "chat-direct-char", "@");
+    chat.glyph_group = mc_skin_get ("widget-editor", "chat-group-char", "&");
+    chat.glyph_public = mc_skin_get ("widget-editor", "chat-public-char", "#");
+    chat.glyph_private = mc_skin_get ("widget-editor", "chat-private-char", "*");
+    chat.glyph_file = mc_skin_get ("widget-editor", "chat-file-char", "+");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_load_colors (void)
+{
+    const int current = skin_color ("chatcurrent", -1);
+
+    chat.title_color = skin_color_on_plain ("chattitle", EDITOR_BOLD_COLOR);
+    memcpy (chat.tree_colors, dialog_colors, sizeof (chat.tree_colors));
+    chat.tree_colors[DLG_COLOR_NORMAL] = EDITOR_NORMAL_COLOR;
+    chat.tree_colors[DLG_COLOR_HOT_NORMAL] = CORE_NORMAL_COLOR;
+    chat.tree_colors[DLG_COLOR_FRAME] = EDITOR_FRAME_COLOR;
+    chat.tree_colors[DLG_COLOR_TITLE] = chat.title_color;
+    if (current >= 0)
+    {
+        chat.tree_colors[DLG_COLOR_SELECTED_FOCUS] = current;
+        chat.tree_colors[DLG_COLOR_HOT_FOCUS] = current;
+    }
+    chat.tree_colors[DLG_COLOR_SELECTED_NORMAL] =
+        skin_color ("chatcurrentquiet", chat.tree_colors[DLG_COLOR_SELECTED_NORMAL]);
+    textarea_set_colors (chat.area, skin_color ("chatcompose", CORE_INPUT_COLOR),
+                         skin_color ("chatcomposequiet", CORE_INPUT_UNCHANGED_COLOR));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_apply_skin (void)
+{
+    chat_load_glyphs ();
+    chat_load_colors ();
+    feed_apply_skin (chat.feed);
+    feed_apply_skin (chat.thread_feed);
+    feed_apply_skin (chat.preview);
+    scrollbar_set_look (chat.list->bar, &mc_skin_scrollbar_vert);
+    scrollbar_set_look (chat.area->scrollbar, &mc_skin_scrollbar_vert);
+    scrollbar_set_look (chat.files->bar, &mc_skin_scrollbar_vert);
+    scrollbar_set_look (chat.menu->bar, &mc_skin_scrollbar_vert);
+    chat_tree_refresh (chat_tree_current ());
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+WButtonBar *
+chat_keybar_new (WDialog *dialog)
+{
+    static const struct
+    {
+        long command;
+        const char *label;
+    } actions[] = {
+        { CK_Menu, N_ ("Menu") },        { CK_Search, N_ ("Search") },
+        { CK_Delete, N_ ("Delete") },
+        { CK_Help, N_ ("Help") },        { CK_ChatThread, N_ ("Thread") },
+        { CK_Edit, N_ ("Edit") },        { CK_ChatReply, N_ ("Reply") },
+        { CK_ChatEmoji, N_ ("Emoji") },  { CK_ChatPreview, N_ ("MD") },
+        { CK_Quit, N_ ("Quit") },
+    };
+    WButtonBar *bar = buttonbar_new ();
+
+    for (int key = 1; key <= BUTTONBAR_LABELS_NUM; key++)
+    {
+        const long command = keybind_lookup_keymap_command (chat_map, KEY_F (key));
+
+        for (guint i = 0; i < G_N_ELEMENTS (actions); i++)
+            if (actions[i].command == command)
+                buttonbar_set_label (bar, key, _(actions[i].label), chat_map, WIDGET (dialog));
+    }
+    return bar;
+}

@@ -1,0 +1,260 @@
+/* turbomost: searching the chat, and its demo. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "src/chat/private.h"
+
+/* --------------------------------------------------------------------------------------------- */
+
+static channel_t *
+channel_add (const char *name)
+{
+    channel_t *c = channel_new (name);
+    g_ptr_array_add (chat.channels, c);
+    return c;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_demo (void)
+{
+    const gint64 now = g_get_real_time () / 1000;
+    channel_t *c;
+    int i;
+
+    c = channel_add ("# general");
+    for (i = 0; i < 12; i++)
+    {
+        char *s = g_strdup_printf ("Старое сообщение %d, чтобы было что прокручивать.", i + 1);
+
+        g_ptr_array_add (c->posts, post_new (now - 86400000 + i * 400000, i % 3 ? "anna" : "boris", s));
+        g_free (s);
+    }
+    g_ptr_array_add (c->posts, post_new (now - 900000, "anna", "Всем привет!"));
+    g_ptr_array_add (
+        c->posts,
+        post_new (now - 880000, "anna",
+                  "Длинное сообщение проверяет перенос по словам: оно не помещается в одну строку "
+                  "ленты и должно аккуратно продолжиться на следующей, не разрывая слова."));
+    g_ptr_array_add (c->posts,
+                     post_new (now - 400000, "boris", "make -j8\nninja: build stopped\n日本語 тоже"));
+
+    c = channel_add ("# dev");
+    g_ptr_array_add (c->posts, post_new (now - 3000000, "boris", "Кто сломал сборку?"));
+    channel_add ("@ anna");
+
+    for (guint j = 0; j < chat.channels->len; j++)
+    {
+        const channel_t *channel = g_ptr_array_index (chat.channels, j);
+
+        for (guint k = 0; k < channel->posts->len; k++)
+        {
+            post_t *post = g_ptr_array_index (channel->posts, k);
+
+            post->id = g_uuid_string_random ();
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_demo_search (const char *terms)
+{
+    g_autoptr (fuzzy_t) fuzzy = fuzzy_new (terms);
+
+    g_ptr_array_set_size (chat.found, 0);
+    for (guint i = 0; i < chat.channels->len; i++)
+    {
+        channel_t *channel = g_ptr_array_index (chat.channels, i);
+
+        for (guint j = 0; j < channel->posts->len; j++)
+        {
+            post_t *post = g_ptr_array_index (channel->posts, j);
+
+            if (fuzzy_match (fuzzy, post->text) != FUZZY_NONE)
+            {
+                mm_found_t *found = g_new (mm_found_t, 1);
+
+                found->channel = channel;
+                found->post = post;
+                g_ptr_array_insert (chat.found, 0, found);
+            }
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_search_start (const char *terms)
+{
+    // The session is about to free what it found before.
+    g_ptr_array_set_size (chat.merged, 0);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_search (server->session, terms);
+    }
+    if (chat.session == NULL)
+        chat_demo_search (terms);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gint
+chat_found_newer (gconstpointer a, gconstpointer b)
+{
+    const gint64 first = (*(const mm_found_t *const *) a)->post->time_ms;
+    const gint64 second = (*(const mm_found_t *const *) b)->post->time_ms;
+
+    return first < second ? 1 : first > second ? -1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static const GPtrArray *
+chat_search_found (gboolean *busy)
+{
+    *busy = FALSE;
+    if (chat.session == NULL)
+        return chat.found;
+
+    g_ptr_array_set_size (chat.merged, 0);
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+        const GPtrArray *found;
+        gboolean searching = FALSE;
+
+        if (server->session == NULL)
+            continue;
+        found = mm_session_found (server->session, &searching);
+        *busy |= searching;
+        for (guint j = 0; j < found->len; j++)
+            g_ptr_array_add (chat.merged, g_ptr_array_index ((GPtrArray *) found, j));
+    }
+    g_ptr_array_sort (chat.merged, chat_found_newer);
+    return chat.merged;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Show a post of this channel among the messages. */
+void
+chat_go_to_post (const char *id, const char *root_id)
+{
+    chat_show_files (FALSE);
+    if (chat.showing_log)
+        chat_toggle_log ();
+    if (chat.thread_id != NULL)
+        chat_set_thread (NULL);
+    if (root_id == NULL && !chat_showing_trace () && feed_show_post (chat.feed, id))
+        widget_select (WIDGET (chat.feed));
+    else
+    {
+        // An old post or a reply is not in the feed: its thread can be loaded alone.
+        chat_set_thread (root_id != NULL ? root_id : id);
+        if (!feed_show_post (chat.thread_feed, id))
+        {
+            g_free (chat.goto_id);
+            chat.goto_id = g_strdup (id);
+        }
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_search_all (const char *text)
+{
+    static const search_source_t source = { chat_search_start, chat_search_found };
+    const mm_found_t *found = search_window_run (text, &source);
+    g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
+    g_autofree char *id = NULL;
+    g_autofree char *root = NULL;
+
+    if (found == NULL)
+        return;
+
+    id = g_strdup (found->post->id);
+    root = g_strdup (found->post->root_id);
+    chat_tree_collect (chat.tree->root, FALSE, nodes);
+    for (guint i = 0; i < nodes->len; i++)
+    {
+        mctree_node_t *node = g_ptr_array_index (nodes, i);
+
+        if (node->data == found->channel)
+            chat_open_node (node);
+    }
+    if (chat.channel != found->channel)
+        return;
+
+    chat_go_to_post (id, root);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_search (void)
+{
+    WFeed *feed = chat_active_feed ();
+
+    if (!chat.thread_active)
+        chat_show_files (FALSE);
+
+    if (feed_search_text (feed) != NULL)
+        feed_search_step (feed, -1);
+    else if (widget_get_state (WIDGET (feed), WST_VISIBLE)
+             && (feed == chat.thread_feed || !chat_showing_trace ()))
+    {
+        widget_select (WIDGET (feed));
+        feed_search_start (feed);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A key while the feed is searched. FALSE for a key that ends the search and has its usual use. */
+gboolean
+chat_search_key (int key)
+{
+    WFeed *feed = chat_active_feed ();
+
+    switch (key)
+    {
+    case ESC_CHAR:
+        feed_search_stop (feed, TRUE);
+        widget_select (WIDGET (chat.area));
+        return TRUE;
+    case '\n':
+    {
+        g_autofree char *text = g_strdup (feed_search_text (feed));
+        const gboolean found = feed_search_found (feed);
+
+        feed_search_stop (feed, FALSE);
+        if (!found && *text != '\0')
+            chat_search_all (text);
+        return TRUE;
+    }
+    case KEY_UP:
+        feed_search_step (feed, -1);
+        return TRUE;
+    case KEY_DOWN:
+        feed_search_step (feed, 1);
+        return TRUE;
+    default:
+        if (key == KEY_BACKSPACE || (key >= ' ' && key < 256))
+        {
+            feed_search_key (feed, key);
+            return TRUE;
+        }
+        if (keybind_lookup_keymap_command (chat_map, key) != CK_Search)
+            feed_search_stop (feed, FALSE);
+        return FALSE;
+    }
+}

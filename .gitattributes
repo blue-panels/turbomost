@@ -5,3 +5,7 @@ debian/ export-ignore
 packaging/ export-ignore
 flake.nix export-ignore
 flake.lock export-ignore
+
+# The tools that record the demo are for the repository, not for building the
+# program.
+maint/ export-ignore

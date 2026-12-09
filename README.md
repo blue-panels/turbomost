@@ -7,6 +7,8 @@ built on the widgets of [bluerig](https://github.com/blue-panels/bluerig) and
 [mcommander](https://github.com/blue-panels/mcommander), and looks and works
 like them: skins, menus, customizable key bindings and mouse support.
 
+![turbomost: two servers in one tree, a thread, search with a typo, the files of a channel and the notifications](https://raw.githubusercontent.com/wiki/blue-panels/turbomost/assets/overview.gif)
+
 ## Features
 
 - Multiple Mattermost servers in a single window, arranged in a server tree
@@ -25,6 +27,11 @@ like them: skins, menus, customizable key bindings and mouse support.
   click-to-open, and a panel icon indicating unread messages.
 - 51 skins, menus, customizable key bindings in `keymap.ini`, mouse support,
   and copy/paste behavior from mcommander (OSC 52 works over ssh).
+
+![An image from a message, shown in kitty](https://raw.githubusercontent.com/wiki/blue-panels/turbomost/assets/picture.png)
+
+The recordings use made-up data; [`maint/demo`](maint/demo/README.md) makes
+them again.
 
 ## Signing in
 

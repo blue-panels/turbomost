@@ -18,7 +18,7 @@
 #include "lib/util.h"
 #include "lib/widget.h"
 
-#include "chat.h"
+#include "chat/chat.h"
 #include "clipboard.h"
 #include "keymap.h"
 #include "login.h"

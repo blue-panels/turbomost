@@ -1,0 +1,484 @@
+/* turbomost: writing, editing and the drafts of the chat. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include "src/chat/private.h"
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_edit_free (gpointer data)
+{
+    chat_edit_t *edit = data;
+
+    g_free (edit->id);
+    g_free (edit->text);
+    g_free (edit);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+chat_edit_has_id (gpointer key, gpointer value, gpointer id)
+{
+    (void) key;
+    return g_strcmp0 (((const chat_edit_t *) value)->id, id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+chat_saving_edit (void)
+{
+    return chat.edit_id != NULL && g_strcmp0 (chat.edit_id, chat.saving_id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_leave_edit (void)
+{
+    g_clear_pointer (&chat.edit_id, g_free);
+    g_clear_pointer (&chat.edit_draft, g_free);
+    textarea_set_read_only (chat.area, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_finish_edit (void)
+{
+    g_autofree char *draft = g_steal_pointer (&chat.edit_draft);
+
+    chat_leave_edit ();
+    textarea_set_text (chat.area, draft);
+    textarea_move_end (chat.area);
+    chat_layout ();
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+chat_own_post (const post_t *post)
+{
+    return post->id != NULL && !post->deleted && post->delivery == POST_DELIVERED
+        && (chat.session != NULL ? mm_session_owns_post (chat.session, post)
+                                 : g_strcmp0 (post->user_id, g_get_user_name ()) == 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_can_edit (const post_t *post)
+{
+    return chat_own_post (post)
+        && g_strcmp0 (post->root_id, chat.thread_active ? chat.thread_id : NULL) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+chat_begin_edit (const post_t *selected, gboolean require_empty)
+{
+    const post_t *latest = selected;
+    g_autofree char *text = textarea_get_text (chat.area);
+
+    if ((require_empty && *text != '\0') || chat.channel == NULL
+        || chat.edit_id != NULL || chat.saving_id != NULL)
+        return FALSE;
+
+    if (selected != NULL && !chat_can_edit (selected))
+    {
+        message (0, _("Edit message"), "%s", _("You can only edit your own sent messages."));
+        return FALSE;
+    }
+
+    if (latest == NULL)
+        for (guint i = chat.channel->posts->len; i > 0; i--)
+        {
+            const post_t *post = g_ptr_array_index (chat.channel->posts, i - 1);
+
+            if (chat_can_edit (post) && (latest == NULL || post->time_ms > latest->time_ms))
+                latest = post;
+        }
+    if (latest == NULL)
+        return FALSE;
+
+    chat.edit_id = g_strdup (latest->id);
+    chat.edit_draft = g_steal_pointer (&text);
+    textarea_set_text (chat.area, latest->text);
+    textarea_move_end (chat.area);
+    chat_layout ();
+    widget_draw (WIDGET (chat.dlg));
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_save_edit (const char *text)
+{
+    if (chat.saving_id != NULL)
+        return;
+    if (chat.session != NULL)
+    {
+        chat.saving_id = g_strdup (chat.edit_id);
+        textarea_set_read_only (chat.area, TRUE);
+        if (!mm_session_edit (chat.session, chat.channel, chat.edit_id, text))
+        {
+            g_clear_pointer (&chat.saving_id, g_free);
+            textarea_set_read_only (chat.area, FALSE);
+        }
+        widget_draw (WIDGET (chat.dlg));
+        return;
+    }
+
+    for (guint i = 0; i < chat.channel->posts->len; i++)
+    {
+        post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        if (g_strcmp0 (post->id, chat.edit_id) == 0)
+        {
+            g_free (post->text);
+            post->text = g_strdup (text);
+            break;
+        }
+    }
+    feed_changed (chat_active_feed ());
+    chat_finish_edit ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The files of the message being written, NULL for none */
+GPtrArray *
+chat_attached (void)
+{
+    const char *key = chat_composer_key ();
+
+    return key != NULL ? g_hash_table_lookup (chat.attached, key) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_send (void)
+{
+    g_autofree char *text = g_strchomp (textarea_get_text (chat.area));
+    GPtrArray *files = chat.edit_id == NULL ? chat_attached () : NULL;
+
+    if ((*text != '\0' || files != NULL) && chat.channel != NULL)
+    {
+        if (chat.edit_id != NULL)
+        {
+            chat_save_edit (text);
+            return;
+        }
+        if (chat.session != NULL)
+        {
+            if (!chat.channel->loaded
+                || !mm_session_send_files (chat.session, chat.channel, text,
+                                           chat.thread_active ? chat.thread_id : NULL, files))
+                return;
+        }
+        else
+        {
+            post_t *post = post_new (g_get_real_time () / 1000, g_get_user_name (), text);
+
+            post->id = g_uuid_string_random ();
+            post->user_id = g_strdup (g_get_user_name ());
+            post->root_id = chat.thread_active ? g_strdup (chat.thread_id) : NULL;
+            post->files = files != NULL ? g_ptr_array_ref (files) : NULL;
+            for (guint i = 0; files != NULL && i < files->len; i++)
+                ((post_file_t *) g_ptr_array_index (files, i))->id = g_strdelimit (g_uuid_string_random (), "-", '0');
+            g_ptr_array_add (chat.channel->posts, post);
+        }
+        if (files != NULL)
+            g_hash_table_remove (chat.attached, chat_composer_key ());
+        if (!chat.thread_active)
+            chat_show_files (FALSE);
+        chat_files_update ();
+        textarea_set_text (chat.area, "");
+        chat_layout ();
+        feed_changed (chat.feed);
+        if (chat.thread_id != NULL)
+            feed_changed (chat.thread_feed);
+        (void) send_message (chat_active_feed (), NULL, MSG_ACTION, CK_Bottom, NULL);
+        widget_draw (WIDGET (chat.dlg));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const char *
+chat_composer_key (void)
+{
+    if (chat.thread_active)
+        return chat.thread_id;
+    if (chat.channel == NULL)
+        return NULL;
+    return chat.channel->id != NULL ? chat.channel->id : chat.channel->name;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_save_draft (void)
+{
+    const char *key = chat_composer_key ();
+    g_autofree char *draft = chat.edit_id != NULL ? g_strdup (chat.edit_draft)
+                                                 : textarea_get_text (chat.area);
+
+    if (chat.edit_id != NULL && key != NULL)
+    {
+        chat_edit_t *edit = g_new0 (chat_edit_t, 1);
+
+        edit->id = g_strdup (chat.edit_id);
+        edit->text = textarea_get_text (chat.area);
+        g_hash_table_replace (chat.edits, g_strdup (key), edit);
+    }
+
+    if (chat.thread_active)
+        g_hash_table_replace (chat.thread_drafts, g_strdup (chat.thread_id), g_steal_pointer (&draft));
+    else if (chat.channel != NULL)
+    {
+        g_free (chat.channel->draft);
+        chat.channel->draft = g_steal_pointer (&draft);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_restore_draft (void)
+{
+    const char *key = chat_composer_key ();
+    const chat_edit_t *edit = key != NULL ? g_hash_table_lookup (chat.edits, key) : NULL;
+
+    chat_leave_edit ();
+    textarea_set_text (chat.area,
+                       chat.thread_active ? g_hash_table_lookup (chat.thread_drafts, chat.thread_id)
+                              : chat.channel != NULL ? chat.channel->draft : NULL);
+    if (edit != NULL)
+    {
+        chat.edit_id = g_strdup (edit->id);
+        chat.edit_draft = textarea_get_text (chat.area);
+        textarea_set_text (chat.area, edit->text);
+        textarea_move_end (chat.area);
+        textarea_set_read_only (chat.area, chat_saving_edit ());
+        g_hash_table_remove (chat.edits, key);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_focus_composer (gboolean thread)
+{
+    chat.thread_active = thread;
+    chat.showing_md = FALSE;
+    chat_restore_draft ();
+    chat_layout ();
+    widget_select (WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_set_thread (const char *root_id)
+{
+    chat_save_draft ();
+    g_free (chat.thread_id);
+    chat.thread_id = g_strdup (root_id);
+    feed_set_thread (chat.thread_feed, chat.thread_id);
+    feed_set_posts (chat.thread_feed, root_id != NULL ? chat.channel->posts : NULL);
+    chat_focus_composer (root_id != NULL);
+    if (chat.session != NULL && root_id != NULL)
+        mm_session_thread (chat.session, chat.channel, root_id);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_open_thread (const post_t *post)
+{
+    if (chat.channel != NULL && !chat_showing_trace ()
+        && post != NULL && post->id != NULL && !post->deleted)
+    {
+        if (g_strcmp0 (chat.thread_id, post->id) != 0)
+            chat_set_thread (post->id);
+        else if (!chat.thread_active)
+        {
+            chat_save_draft ();
+            chat_focus_composer (TRUE);
+        }
+        else
+            widget_select (WIDGET (chat.area));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_toggle_md (void)
+{
+    if (chat_saving_edit ())
+        return;
+
+    chat.showing_md = !chat.showing_md;
+    if (chat.showing_md)
+    {
+        g_autofree char *text = textarea_get_text (chat.area);
+
+        feed_set_preview (chat.preview, text);
+    }
+    else
+        feed_set_preview (chat.preview, NULL);
+    chat_layout ();
+    widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_pick_emoji (void)
+{
+    const char *symbol;
+
+    if (chat_saving_edit ())
+        return;
+    if (chat.showing_md)
+        chat_toggle_md ();
+    widget_select (WIDGET (chat.area));
+    symbol = emoji_picker_run (&WIDGET (chat.area)->rect);
+    if (symbol != NULL)
+    {
+        g_autoptr (GString) text = g_string_new (symbol);
+
+        send_message (chat.area, NULL, MSG_PASTE, 0, text);
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_reply (WFeed *feed)
+{
+    const post_t *post = feed_selected_post (feed);
+
+    if (post == NULL)
+    {
+        widget_select (WIDGET (feed));
+        feed_select_last_visible (feed);
+    }
+    else if (chat.thread_active)
+        widget_select (WIDGET (chat.area));
+    else
+        chat_open_thread (post);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Takes the files. */
+static void
+chat_attach (GPtrArray *files)
+{
+    const char *key = chat_composer_key ();
+    GPtrArray *attached = chat_attached ();
+
+    if (key == NULL || files->len == 0)
+        return;
+    if (attached == NULL)
+    {
+        attached = g_ptr_array_new_with_free_func (post_file_free);
+        g_hash_table_insert (chat.attached, g_strdup (key), attached);
+    }
+    while (files->len != 0)
+        g_ptr_array_add (attached, g_ptr_array_steal_index (files, 0));
+    if (chat.showing_md)
+        chat_toggle_md ();
+    widget_select (WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_can_attach (void)
+{
+    if (chat.edit_id != NULL)
+        message (0, _ ("Attach file"), "%s", _ ("Files cannot be added to a message sent already."));
+    return chat.channel != NULL && chat.edit_id == NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_attach_file (void)
+{
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autoptr (GError) error = NULL;
+    g_autofree char *path = NULL;
+    post_file_t *file;
+
+    if (!chat_can_attach ())
+        return;
+    path = file_chooser_dialog (_ ("Attach file"), g_get_home_dir (), "turbomost-attach",
+                                FILE_CHOOSER_OPEN, 0);
+    if (path == NULL)
+        return;
+    file = attachment_read (path, &error);
+    if (file == NULL)
+        message (D_ERROR, _ ("Attach file"), "%s", error->message);
+    else
+    {
+        g_ptr_array_add (files, file);
+        chat_attach (files);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Paste whatever the clipboard of the desktop holds. */
+void
+chat_paste (void)
+{
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autoptr (GError) error = NULL;
+    g_autofree char *text = NULL;
+
+    switch (attachment_paste (&text, files, &error))
+    {
+    case CLIPBOARD_FILES:
+        if (!chat_can_attach ())
+            break;
+        if (error != NULL)
+            message (D_ERROR, _ ("Attach file"), "%s", error->message);
+        chat_attach (files);
+        break;
+    case CLIPBOARD_TEXT:
+    {
+        g_autoptr (GString) paste = g_string_new (text);
+
+        widget_select (WIDGET (chat.area));
+        send_message (chat.area, NULL, MSG_PASTE, 0, paste);
+        break;
+    }
+    default:
+    {
+        g_autofree char *before = textarea_get_text (chat.area);
+        g_autofree char *after = NULL;
+
+        // The clipboard of the program
+        send_message (chat.area, NULL, MSG_KEY, KEY_M_SHIFT | KEY_IC, NULL);
+        after = textarea_get_text (chat.area);
+        if (strcmp (before, after) == 0)
+            message (0, _ ("Paste"), "%s", _ ("There is no picture, file or text in the clipboard."));
+        break;
+    }
+    }
+}

@@ -5,8 +5,8 @@
 #include "lib/global.h"
 #include "lib/widget.h"
 
-#include "chat-menu.h"
-#include "keymap.h"
+#include "src/chat/menu.h"
+#include "src/keymap.h"
 
 typedef struct
 {

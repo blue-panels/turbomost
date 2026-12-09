@@ -1,0 +1,791 @@
+/* turbomost: the window of the chat: its state, its keys and its commands. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include <stdint.h>
+#ifdef HAVE_SYS_TIMERFD_H
+#include <sys/timerfd.h>
+#endif
+#include <unistd.h>
+
+#include "src/chat/private.h"
+
+/* --------------------------------------------------------------------------------------------- */
+
+chat_state_t chat;
+
+/* --------------------------------------------------------------------------------------------- */
+
+WFeed *
+chat_active_feed (void)
+{
+    return chat.thread_active ? chat.thread_feed : chat.feed;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+chat_showing_trace (void)
+{
+    return chat.session != NULL
+        && (chat.showing_log || chat.channel == NULL || !chat.channel->loaded);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_show_feed (void)
+{
+    feed_set_posts (chat.feed, chat_showing_trace () ? mm_session_trace (chat_log_session ())
+                                 : chat.channel != NULL ? chat.channel->posts : NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+chat_load_channel (int fd, void *data)
+{
+    uint64_t expirations;
+
+    (void) data;
+    if (read (fd, &expirations, sizeof (expirations)) != sizeof (expirations))
+        return 0;
+
+    if (chat.session != NULL)
+        mm_session_select (chat.session, chat.channel);
+    return 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_select_channel (channel_t *channel)
+{
+    chat_save_draft ();
+    g_clear_pointer (&chat.goto_id, g_free);
+    chat.showing_md = FALSE;
+    if (chat.thread_id != NULL)
+    {
+        g_clear_pointer (&chat.thread_id, g_free);
+        chat.thread_active = FALSE;
+        feed_set_posts (chat.thread_feed, NULL);
+        feed_set_thread (chat.thread_feed, NULL);
+        chat_layout ();
+    }
+    chat.channel = channel;
+    if (channel != NULL && chat.servers->len != 0)
+    {
+        mm_session_t *session = chat_session_of_channel (channel);
+
+        // What comes to the channel left is unread.
+        if (session != chat.session && chat.session != NULL)
+            mm_session_select (chat.session, NULL);
+        chat.session = session;
+    }
+    chat.showing_log = FALSE;
+    chat.showing_files = FALSE;
+    tabset_set_current (chat.tabs, 0);
+    chat_files_update ();
+    chat_show_feed ();
+    chat_restore_draft ();
+    chat_layout ();
+    if (chat.session != NULL)
+    {
+#ifdef HAVE_SYS_TIMERFD_H
+        const struct itimerspec delay = { .it_value = { .tv_nsec = CHANNEL_LOAD_DELAY_MS * 1000000L } };
+
+        if (chat.channel_timer >= 0 && timerfd_settime (chat.channel_timer, 0, &delay, NULL) == 0)
+            mm_session_select (chat.session, NULL);
+        else
+#endif
+            // A system with no such timer loads each channel the tree passes.
+            mm_session_select (chat.session, channel);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The post the user means: that of the file, or the one selected in the feed */
+const post_t *
+chat_selected_post (void)
+{
+    const files_row_t *row = files_table_current (chat.files);
+
+    if (!widget_get_state (WIDGET (chat.files), WST_VISIBLE) || chat.thread_active)
+        return feed_selected_post (chat_active_feed ());
+    for (guint i = 0; row != NULL && chat.channel != NULL && i < chat.channel->posts->len; i++)
+    {
+        const post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        if (g_strcmp0 (post->id, row->post_id) == 0)
+            return post;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_copy (void)
+{
+    const post_t *post = chat_selected_post ();
+
+    if (post == NULL)
+    {
+        message (0, _ ("Copy"), "%s", _ ("Select a message first."));
+        return;
+    }
+    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_text_to_file", post->text);
+    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_file_to_ext_clip", NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static post_t *
+chat_find_post (const char *id)
+{
+    for (guint i = 0; chat.channel != NULL && i < chat.channel->posts->len; i++)
+    {
+        post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        if (g_strcmp0 (post->id, id) == 0)
+            return post;
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_has_replies (const post_t *post)
+{
+    for (guint i = 0; i < chat.channel->posts->len; i++)
+    {
+        const post_t *other = g_ptr_array_index (chat.channel->posts, i);
+
+        if (!other->deleted && g_strcmp0 (other->root_id, post->id) == 0)
+            return TRUE;
+    }
+    return post->reply_count != 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The first post of the open thread may be deleted here or by someone else. */
+void
+chat_leave_deleted_thread (void)
+{
+    const post_t *root = chat.thread_id != NULL ? chat_find_post (chat.thread_id) : NULL;
+
+    if (root != NULL && root->deleted)
+        chat_set_thread (NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_delete (void)
+{
+    const post_t *post = chat_selected_post ();
+    g_autofree char *id = NULL;
+    g_autofree char *line = NULL;
+    g_autofree char *label = NULL;
+    g_autofree char *question = NULL;
+    channel_t *channel = chat.channel;
+
+    if (post == NULL)
+    {
+        message (0, _ ("Delete message"), "%s", _ ("Select a message first."));
+        return;
+    }
+    if (!chat_own_post (post))
+    {
+        message (0, _ ("Delete message"), "%s", _ ("You can only delete your own messages."));
+        return;
+    }
+
+    id = g_strdup (post->id);
+    line = g_strdelimit (g_strdup (post->text), "\n\t", ' ');
+    label = model_label (line);
+    question = g_strdup_printf ("%s\n\n%s%s", _ ("Delete this message for everyone?"),
+                                str_trunc (label, MAX (10, COLS - 20)),
+                                chat_has_replies (post) ? _ ("\n\nIts replies will be deleted too.") : "");
+    query_set_sel (1);
+    if (query_dialog (_ ("Delete message"), question, D_ERROR, 2, _ ("&Delete"), _ ("&Cancel")) != 0)
+        return;
+
+    // The network goes on while the question is asked.
+    if (chat.channel != channel)
+        return;
+    if (chat.edit_id != NULL && strcmp (chat.edit_id, id) == 0 && !chat_saving_edit ())
+        chat_finish_edit ();
+    g_hash_table_foreach_remove (chat.edits, chat_edit_has_id, id);
+    if (chat.session != NULL)
+        (void) mm_session_delete (chat.session, channel, id);
+    else
+    {
+        channel_delete_post (channel, chat_find_post (id));
+        feed_changed (chat.feed);
+        feed_changed (chat.thread_feed);
+        chat_leave_deleted_thread ();
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+chat_enter (void)
+{
+    if (chat.showing_md)
+        chat_toggle_md ();
+    else if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
+        chat_send ();
+    else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED)
+             || (widget_get_state (WIDGET (chat.files), WST_FOCUSED) && files_table_count () != 0))
+        return MSG_NOT_HANDLED;
+    else
+        widget_select (WIDGET (chat.area));
+    return MSG_HANDLED;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_cancel (void)
+{
+    if (chat.showing_md)
+        chat_toggle_md ();
+    else if (chat.edit_id != NULL)
+    {
+        if (!chat_saving_edit ())
+            chat_finish_edit ();
+    }
+    else if (chat.showing_log)
+        chat_toggle_log ();
+    else if (chat.showing_files && !chat.thread_active)
+        chat_show_files (FALSE);
+    else if (chat_attached () != NULL)
+    {
+        g_hash_table_remove (chat.attached, chat_composer_key ());
+        widget_draw (WIDGET (chat.dlg));
+    }
+    else if (chat.thread_id != NULL)
+        chat_set_thread (NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_help (void)
+{
+    static const keymap_help_t items[] = {
+        { CK_Enter, N_ ("Send the message") },
+        { CK_ChatNewLine, N_ ("Add a line") },
+        { CK_Edit, N_ ("Edit the selected or the last message") },
+        { CK_Up, N_ ("Edit the last message if the input is empty") },
+        { CK_ChatThread, N_ ("Open the thread of the message") },
+        { CK_ChatReply, N_ ("Reply to the selected message") },
+        { CK_ChatPaste, N_ ("Paste a picture, files or text") },
+        { CK_ChatAttach, N_ ("Attach a file") },
+        { CK_ChatFiles, N_ ("Show the files of the channel") },
+        { CK_ChatPin, N_ ("Pin the channel to the top, or unpin it") },
+        { CK_ChatEmoji, N_ ("Insert an emoji") },
+        { CK_ChatPreview, N_ ("Preview Markdown") },
+        { CK_Search, N_ ("Search this channel") },
+        { CK_ChatSearchAll, N_ ("Search all channels") },
+        { CK_Menu, N_ ("Open the menu with all commands") },
+        { CK_Tab, N_ ("Switch panes") },
+        { CK_Cancel, N_ ("Close the current view") },
+        { CK_Quit, N_ ("Quit") },
+        { 0, NULL },
+    };
+    g_autofree char *text = keymap_help (chat_map, items);
+
+    message (0, _("Help"), "%s", text);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_save_config (void)
+{
+    if (!mc_config_save_file (mc_global.main_config, NULL))
+        message (D_ERROR, MSG_ERROR, "%s", _ ("Could not save the settings."));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+chat_execute (long command)
+{
+    WFeed *feed = chat_active_feed ();
+    const gboolean composing = widget_get_state (WIDGET (chat.area), WST_FOCUSED);
+
+    switch (command)
+    {
+    case CK_Help:
+        chat_help ();
+        return MSG_HANDLED;
+
+    case CK_Edit:
+        if (!chat.showing_md && chat_begin_edit (chat_selected_post (), FALSE))
+            widget_select (WIDGET (chat.area));
+        return MSG_HANDLED;
+
+    case CK_Quit:
+        chat.dlg->ret_value = B_CANCEL;
+        dlg_close (chat.dlg);
+        return MSG_HANDLED;
+
+    case CK_Menu:
+        if (WIDGET (chat.dlg)->rect.lines >= 2)
+            menubar_activate (chat.menu, TRUE, -1);
+        return MSG_HANDLED;
+
+    case CK_About:
+        message (0, _ ("About"), "turbomost %s\n%s\n%s", PACKAGE_VERSION,
+                 _ ("A Mattermost client on the widgets of bluerig."), "GPL-3.0-or-later");
+        return MSG_HANDLED;
+
+    case CK_Copy:
+        chat_copy ();
+        return MSG_HANDLED;
+
+    case CK_ChatAttach:
+        chat_attach_file ();
+        return MSG_HANDLED;
+
+    case CK_ChatPaste:
+        chat_paste ();
+        return MSG_HANDLED;
+
+    case CK_ChatOpenFile:
+        chat_open_selected_file ();
+        return MSG_HANDLED;
+
+    case CK_Delete:
+        chat_delete ();
+        return MSG_HANDLED;
+
+    case CK_Search:
+        chat_search ();
+        return MSG_HANDLED;
+
+    case CK_ChatSearchAll:
+        chat_search_all (NULL);
+        return MSG_HANDLED;
+
+    case CK_Find:
+        chat_find_channel ();
+        return MSG_HANDLED;
+
+    case CK_ChatNextUnread:
+        chat_next_unread ();
+        return MSG_HANDLED;
+
+    case CK_ChatSkin:
+        skin_picker_run (chat_apply_skin);
+        return MSG_HANDLED;
+
+    case CK_ChatJoin:
+        chat_join (FALSE);
+        return MSG_HANDLED;
+
+    case CK_ChatDirect:
+        chat_join (TRUE);
+        return MSG_HANDLED;
+
+    case CK_ChatNewChannel:
+        chat_new_channel ();
+        return MSG_HANDLED;
+
+    case CK_ChatLeave:
+        chat_leave ();
+        return MSG_HANDLED;
+
+    case CK_ChatPin:
+        chat_pin ();
+        return MSG_HANDLED;
+
+    case CK_ChatNotifications:
+    case CK_ChatNotifyRules:
+        chat_notify_rules ();
+        return MSG_HANDLED;
+
+    case CK_ChatSignIn:
+        chat_sign_in ();
+        return MSG_HANDLED;
+
+    case CK_ChatRemoveServer:
+        chat_remove_server ();
+        return MSG_HANDLED;
+
+    case CK_ChatLog:
+        chat_toggle_log ();
+        return MSG_HANDLED;
+
+    case CK_ChatEmoji:
+        chat_pick_emoji ();
+        return MSG_HANDLED;
+
+    case CK_ChatPreview:
+        chat_toggle_md ();
+        return MSG_HANDLED;
+
+    case CK_Enter:
+        return chat_enter ();
+
+    case CK_Cancel:
+        chat_cancel ();
+        return MSG_HANDLED;
+
+    case CK_Tab:
+        if (chat.thread_id == NULL)
+            return MSG_NOT_HANDLED;
+        chat_save_draft ();
+        chat_focus_composer (!chat.thread_active);
+        return MSG_HANDLED;
+
+    case CK_ChatFiles:
+        chat_show_files (!chat.showing_files);
+        return MSG_HANDLED;
+
+    case CK_ChatReply:
+        if (widget_get_state (WIDGET (chat.files), WST_VISIBLE) && !chat.thread_active)
+        {
+            chat_go_to_file_post ();
+            return MSG_HANDLED;
+        }
+        if (!widget_get_state (WIDGET (feed), WST_VISIBLE))
+            return MSG_NOT_HANDLED;
+        chat_reply (feed);
+        return MSG_HANDLED;
+
+    case CK_ChatThread:
+        if (widget_get_state (WIDGET (chat.files), WST_VISIBLE) && !chat.thread_active)
+        {
+            chat_go_to_file_post ();
+            return MSG_HANDLED;
+        }
+        if (!widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
+            return MSG_NOT_HANDLED;
+        if (feed_selected_post (chat.feed) == NULL)
+            feed_select_last_visible (chat.feed);
+        chat_open_thread (feed_selected_post (chat.feed));
+        return MSG_HANDLED;
+
+    case CK_ChatNewLine:
+        return composing ? send_message (chat.area, NULL, MSG_KEY, '\n', NULL) : MSG_NOT_HANDLED;
+
+    case CK_Up:
+        return composing && chat_begin_edit (NULL, TRUE) ? MSG_HANDLED : MSG_NOT_HANDLED;
+
+    case CK_PageUp:
+    case CK_PageDown:
+        if (composing && widget_get_state (WIDGET (chat.files), WST_VISIBLE) && !chat.thread_active)
+            return send_message (chat.files, NULL, MSG_ACTION, command, NULL);
+        return composing && widget_get_state (WIDGET (feed), WST_VISIBLE)
+            ? send_message (feed, NULL, MSG_ACTION, command, NULL) : MSG_NOT_HANDLED;
+
+    case CK_Left:
+    case CK_Right:
+        return widget_get_state (WIDGET (chat.list), WST_FOCUSED)
+            ? chat_tree_turn (command == CK_Right) : MSG_NOT_HANDLED;
+
+    default:
+        return MSG_NOT_HANDLED;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t
+chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
+{
+    switch (msg)
+    {
+    case MSG_DRAW:
+        tty_setcolor (EDITOR_NORMAL_COLOR);
+        tty_fill_region (w->rect.y, w->rect.x, w->rect.lines, w->rect.cols, ' ');
+        chat_lines ();
+        (void) dlg_default_callback (w, sender, msg, parm, data);
+        chat_no_files ();
+        chat_status ();
+        return MSG_HANDLED;
+
+    case MSG_CHANGED_FOCUS:
+        widget_draw (w);
+        return MSG_HANDLED;
+
+    case MSG_IDLE:
+    {
+        g_autofree char *path = g_steal_pointer (&chat.show_path);
+
+        widget_idle (w, FALSE);
+        if (chat.notice != NULL)
+        {
+            const char *notice = chat.notice;
+
+            chat.notice = NULL;
+            message (D_ERROR, _ ("Channel"), "%s", notice);
+        }
+        if (path != NULL)
+            chat_view_file (path);
+        return MSG_HANDLED;
+    }
+
+    case MSG_RESIZE:
+        (void) dlg_default_callback (w, sender, msg, parm, data);
+        menubar_arrange (chat.menu);
+        chat_layout ();
+        return MSG_HANDLED;
+
+    case MSG_NOTIFY:
+        if (sender == WIDGET (chat.area))
+        {
+            const int previous = WIDGET (chat.area)->rect.lines;
+
+            chat_layout ();
+            if (previous != WIDGET (chat.area)->rect.lines)
+                widget_draw (w);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.list))
+        {
+            const mctree_node_t *node = chat_tree_current ();
+            channel_t *c = node != NULL ? node->data : NULL;
+
+            // Opening a channel marks it read: do not open those a search passes.
+            if (chat.list->search != NULL)
+                return MSG_HANDLED;
+            if (c != NULL && c != chat.channel)
+            {
+                chat_select_channel (c);
+                widget_draw (w);
+            }
+            if (parm == CK_Enter)
+                (void) chat_channel_action (chat.list);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.tabs))
+        {
+            chat_show_files (parm == 1);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.files))
+        {
+            const files_row_t *row = files_table_current (chat.files);
+
+            if (parm == CK_Enter && row != NULL)
+                chat_open_file (row->file_id);
+            else if (chat.session != NULL && chat.showing_files
+                     && table_get_current (chat.files) + 3 >= files_table_count ())
+                mm_session_older (chat.session, chat.channel);
+            return MSG_HANDLED;
+        }
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
+            && parm == FEED_NOTIFY_FILE)
+        {
+            chat_open_file (data);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.feed))
+        {
+            if (data != NULL)
+                chat_open_thread (data);
+            else if (chat.session != NULL && !chat_showing_trace ())
+                mm_session_older (chat.session, chat.channel);
+            return MSG_HANDLED;
+        }
+        return MSG_NOT_HANDLED;
+
+    case MSG_ACTION:
+        if (sender == WIDGET (chat.keybar) || sender == WIDGET (chat.menu))
+        {
+            chat_resume ();
+            return chat_execute (parm);
+        }
+        return dlg_default_callback (w, sender, msg, parm, data);
+
+    case MSG_PASTE:
+        return chat.showing_md || widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
+            ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
+
+    case MSG_KEY:
+        chat_resume ();
+        // The menu and the search in the list take every key.
+        if (chat.list->search != NULL && parm == ESC_CHAR)
+        {
+            chat_find_cancel ();
+            return MSG_HANDLED;
+        }
+        if (widget_get_state (WIDGET (chat.menu), WST_FOCUSED) || chat.list->search != NULL
+            || chat.files->qs_active)
+            return MSG_NOT_HANDLED;
+        if (feed_search_text (chat_active_feed ()) != NULL && chat_search_key (parm))
+            return MSG_HANDLED;
+        {
+            const long command = keybind_lookup_keymap_command (chat_map, parm);
+
+            if (command == CK_Tab && chat.thread_id == NULL)
+            {
+                if (parm == '\t')
+                    group_select_next_widget (GROUP (w));
+                else
+                    group_select_prev_widget (GROUP (w));
+                return MSG_HANDLED;
+            }
+            // In the composer the keys copy and cut what is marked. A function key copies a
+            // message anyway.
+            if ((command == CK_Cut
+                 || (command == CK_Copy && (parm < KEY_F (1) || parm > KEY_F (20))))
+                && widget_get_state (WIDGET (chat.area), WST_FOCUSED))
+                return send_message (chat.area, NULL, MSG_KEY,
+                                     command == CK_Cut ? KEY_M_SHIFT | KEY_DC : KEY_M_CTRL | KEY_IC, NULL);
+            // The key deletes text in the composer. A function key deletes a message anyway.
+            if (command == CK_Delete && !widget_get_state (WIDGET (chat_active_feed ()), WST_FOCUSED)
+                && (parm < KEY_F (1) || parm > KEY_F (20)))
+                return MSG_NOT_HANDLED;
+            // Typing in the tree looks for a channel.
+            if (command == CK_IgnoreKey && parm > ' ' && parm < 256
+                && widget_get_state (WIDGET (chat.list), WST_FOCUSED))
+            {
+                chat_find_channel ();
+                return MSG_NOT_HANDLED;
+            }
+            return chat_execute (command);
+        }
+
+    default:
+        return dlg_default_callback (w, sender, msg, parm, data);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_run (void)
+{
+    WGroup *g;
+    g_autoptr (GPtrArray) hosts = servers_load ();
+
+    chat.servers = g_ptr_array_new_with_free_func (chat_server_free);
+    chat.merged = g_ptr_array_new ();
+    for (guint i = 0; i < hosts->len; i++)
+        (void) chat_server_add (g_ptr_array_index (hosts, i));
+    chat_load_glyphs ();
+    chat.channels = g_ptr_array_new_with_free_func (channel_free);
+    chat.found = g_ptr_array_new_with_free_func (g_free);
+    chat.attached = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                           (GDestroyNotify) g_ptr_array_unref);
+    attachment_clean_cache ();
+    chat.edits = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, chat_edit_free);
+    chat.thread_drafts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    if (chat.servers->len == 0)
+    {
+        chat_demo ();
+        chat.channel = g_ptr_array_index (chat.channels, 0);
+    }
+
+    chat.composer_lines = AREA_LINES;
+    chat.dlg = dlg_create (FALSE, 0, 0, 1, 1, WPOS_FULLSCREEN, FALSE, dialog_colors, chat_callback,
+                           chat_mouse, NULL, NULL);
+    g = GROUP (chat.dlg);
+    chat.list = listbox_new (1, 0, 1, LIST_COLS, FALSE, chat_channel_action);
+    WIDGET (chat.list)->get_colors = chat_tree_colors;
+    chat.list_mouse = WIDGET (chat.list)->mouse_callback;
+    WIDGET (chat.list)->mouse_callback = chat_tree_mouse;
+    chat.feed = feed_new (1, LIST_COLS + 1, 1, 1);
+    chat.thread_feed = feed_new (1, LIST_COLS + 1, 1, 1);
+    chat.area = textarea_new (2, LIST_COLS + 1, AREA_LINES, 1, "");
+    textarea_enable_scrollbar (chat.area);
+    chat.preview = feed_new (2, LIST_COLS + 1, AREA_LINES, 1);
+    chat.files = files_table_new ();
+    WIDGET (chat.files)->get_colors = chat_tree_colors;
+    chat.files_mouse = WIDGET (chat.files)->mouse_callback;
+    WIDGET (chat.files)->mouse_callback = chat_files_click;
+    widget_set_visibility (WIDGET (chat.files), FALSE);
+    {
+        const char *labels[] = { _ ("Messages"), _ ("Files"), NULL };
+
+        chat.tabs = tabset_new_plain (0, 0, 1, labels);
+    }
+    tabset_set_transparent (chat.tabs, TRUE);
+    // The panes keep the focus, and the letters are typed.
+    widget_set_options (WIDGET (chat.tabs), WOP_SELECTABLE | WOP_WANT_HOTKEY, FALSE);
+    WIDGET (chat.tabs)->get_colors = chat_tab_colors;
+    chat.emoji_button = chat_button_new ("Emoji");
+    chat.md_button = chat_button_new ("MD");
+    chat.keybar = chat_keybar_new (chat.dlg);
+    widget_set_visibility (WIDGET (chat.preview), FALSE);
+    chat_load_colors ();
+    textarea_set_placeholder (chat.area, _ ("Message"));
+    chat.menu = chat_menu_add (chat.dlg);
+    widget_want_tab (WIDGET (chat.dlg), TRUE);
+    chat_tree_build ();
+    group_add_widget (g, chat.list);
+    group_add_widget (g, chat.feed);
+    group_add_widget (g, chat.files);
+    group_add_widget (g, chat.thread_feed);
+    group_add_widget (g, chat.area);
+    group_add_widget (g, chat.preview);
+    group_add_widget (g, chat.tabs);
+    group_add_widget (g, chat.emoji_button);
+    group_add_widget (g, chat.md_button);
+    group_add_widget (g, chat.list->bar);
+    group_add_widget (g, feed_scrollbar (chat.feed));
+    group_add_widget (g, feed_scrollbar (chat.thread_feed));
+    group_add_widget (g, feed_scrollbar (chat.preview));
+    group_add_widget (g, chat.keybar);
+    chat_layout ();
+    feed_set_posts (chat.feed, chat.channel != NULL ? chat.channel->posts : NULL);
+    chat.channel_timer = -1;
+    if (chat.servers->len != 0)
+    {
+#ifdef HAVE_SYS_TIMERFD_H
+        chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+#endif
+        if (chat.channel_timer >= 0)
+            add_select_channel (chat.channel_timer, chat_load_channel, NULL);
+        (void) notifier_start (chat_notice_clicked);
+        for (guint i = 0; i < chat.servers->len; i++)
+        {
+            chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+            chat_server_connect (server);
+            if (chat.session == NULL)
+                chat.session = server->session;
+        }
+        chat_show_feed ();
+    }
+    widget_select (WIDGET (chat.area));
+
+    (void) dlg_run (chat.dlg);
+    if (chat.channel_timer >= 0)
+    {
+        delete_select_channel (chat.channel_timer);
+        close (chat.channel_timer);
+    }
+    notifier_done ();
+    chat.session = NULL;
+    g_ptr_array_unref (chat.servers);
+    group_remove_widget (chat.list->bar);  // the list destroys it
+    widget_destroy (WIDGET (chat.dlg));
+    mctree_model_free (chat.tree);
+    g_ptr_array_free (chat.channels, TRUE);
+    g_free (chat.thread_id);
+    g_free (chat.edit_id);
+    g_free (chat.edit_draft);
+    g_free (chat.saving_id);
+    files_table_done ();
+    g_free (chat.goto_id);
+    g_free (chat.show_path);
+    g_free (chat.open_path);
+    g_ptr_array_unref (chat.found);
+    g_ptr_array_unref (chat.merged);
+    g_hash_table_unref (chat.edits);
+    g_hash_table_unref (chat.attached);
+    g_hash_table_unref (chat.thread_drafts);
+    chat_free_glyphs ();
+}

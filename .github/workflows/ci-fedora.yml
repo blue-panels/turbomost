@@ -24,7 +24,7 @@ jobs:
             gpm-devel libX11-devel zlib-devel "pkgconfig(glib-2.0)" "pkgconfig(gmodule-2.0)" \
             "pkgconfig(json-glib-1.0)" "pkgconfig(slang)" \
             \
-            glibc-gconv-extra libcurl python3-pip dbus-daemon glib2 `# For tests`
+            glibc-gconv-extra util-linux libcurl shared-mime-info python3-pip dbus-daemon glib2 `# For tests`
           pip install pyte
 
       - uses: actions/checkout@v7

@@ -40,6 +40,7 @@
 static const char *const http_curl_sonames[] = {
     "libcurl.so.4",
     "libcurl-gnutls.so.4",
+    "libcurl.4.dylib",  // macOS
     "libcurl",
 };
 

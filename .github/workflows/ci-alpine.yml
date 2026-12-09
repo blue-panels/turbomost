@@ -21,7 +21,7 @@ jobs:
         run: |
           apk add build-base meson pkgconf sudo
           apk add gettext-dev glib-dev json-glib-dev gpm-dev libx11-dev slang-dev zlib-dev
-          apk add libcurl py3-pip dbus glib  # for the tests
+          apk add libcurl shared-mime-info py3-pip dbus glib  # for the tests
           pip install --break-system-packages pyte
 
       - name: Build default configuration

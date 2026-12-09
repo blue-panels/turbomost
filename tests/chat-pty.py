@@ -36,6 +36,11 @@ class Screen(pyte.Screen):
             super().set_margins(top, bottom)
 
 
+def hue(cell):
+    """The color of a cell: a terminal may draw bold green as bright green."""
+    return cell.fg.removeprefix("bright")
+
+
 class Chat:
     # Whether the terminal draws pictures, as kitty does
     graphics = False
@@ -213,7 +218,7 @@ def exercise(executable, skins, cols, rows):
                 assert chat.screen.buffer[rows - 5][25].bg == "303030"
                 compose_col = chat.cell_column(rows - 6, "Compose")
                 compose = chat.screen.buffer[rows - 6][compose_col]
-                assert (compose.fg, compose.bg, compose.bold) == ("green", "black", True), compose
+                assert (hue(compose), compose.bg) == ("green", "black") and (compose.bold or compose.fg.startswith("bright")), compose
                 assert chat.screen.display[2][23:25] == "\u2502\u2502"
 
             chat.expect("feed", "make -j8", "ninja: build stopped")
@@ -448,7 +453,7 @@ def exercise(executable, skins, cols, rows):
             chat.expect("feed", ">>> 1 reply")
             reply_row = next(y for y in range(2, rows - 7) if ">>> 1 reply" in chat.screen.display[y])
             reply_col = chat.screen.display[reply_row].index(">>> 1 reply")
-            assert chat.screen.buffer[reply_row][reply_col].fg in ("magenta", "cyan")
+            assert hue(chat.screen.buffer[reply_row][reply_col]) in ("magenta", "cyan")
             assert reply_col + len(">>> 1 reply") == cols - 4
             chat.send(f"\x1b[<35;{reply_col + 1};{reply_row + 1}M")
             chat.until(lambda: chat.screen.buffer[reply_row][reply_col].underscore,
@@ -699,7 +704,7 @@ def exercise_custom(executable, skins):
             row = next(y for y, line in enumerate(chat.screen.display) if "B item" in line)
             chat.click(40, row + 1)
             chat.until(lambda: chat.screen.buffer[row][25].data == "S", "The skin did not set the marker")
-            assert chat.screen.buffer[row][25].fg == "green"
+            assert hue(chat.screen.buffer[row][25]) == "green"
             assert "7Emoji" in chat.screen.display[-1]
             assert "Reply" not in chat.screen.display[-1]
             bottom = chat.text("feed")
@@ -746,7 +751,7 @@ def exercise_custom(executable, skins):
             chat.send("\x1b")
             chat.expect("feed", ">>> 1 reply")
             row = next(y for y, line in enumerate(chat.screen.display) if ">>> 1 reply" in line)
-            assert chat.screen.buffer[row][chat.cell_column(row, ">>>")].fg == "red"
+            assert hue(chat.screen.buffer[row][chat.cell_column(row, ">>>")]) == "red"
             chat.finish()
         finally:
             chat.close()

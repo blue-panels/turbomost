@@ -143,6 +143,8 @@ def main(directory):
             if value < wanted:
                 failures.append(f"{path.stem}: {role} {foreground} on {background}:"
                                 f" the contrast is {value:.1f}, not {wanted:.1f}")
+        if skin.role("keynumbers") == skin.role("keys"):
+            failures.append(f"{path.stem}: the numbers of the key bar look like its labels")
         background = skin.role("text")[1]
         for key in ("chat-direct-char", "chat-group-char", "chat-file-char"):
             glyph = skin.ini.get("widget-editor", key, fallback="")

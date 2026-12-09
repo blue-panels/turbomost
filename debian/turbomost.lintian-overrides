@@ -1,3 +1,12 @@
 # The README beside the skins describes the format of the skin files, for
 # whoever copies one of them to edit it.
 turbomost: package-contains-documentation-outside-usr-share-doc [usr/share/turbomost/skins/README.txt]
+
+# The address the browser returns from a sign-in is taken by the turbomost
+# --login that waits for it, which owns org.turbomost.Login on the session bus:
+# the entry is there for the desktop to find that handler, and has nothing to
+# start of its own.
+turbomost: desktop-mime-but-no-exec-code [usr/share/applications/org.turbomost.Login.desktop]
+
+# Packaged upstream, with no bug in Debian to close yet.
+turbomost: initial-upload-closes-no-bugs [usr/share/doc/turbomost/changelog.Debian.gz:1]

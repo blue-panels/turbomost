@@ -124,7 +124,8 @@ static void
 emoji_filter (Widget *w)
 {
     emoji_picker_t *picker = DIALOG (w)->data.p;
-    g_autofree char *query = g_utf8_casefold (input_get_text (picker->search), -1);
+    g_autofree char *text = input_get_text (picker->search);
+    g_autofree char *query = g_utf8_casefold (text, -1);
 
     if (g_strcmp0 (query, picker->query) == 0)
         return;

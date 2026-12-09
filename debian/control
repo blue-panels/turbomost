@@ -27,15 +27,15 @@ Depends: ${shlibs:Depends}, ${misc:Depends},
 Recommends: xdg-utils
 Suggests: kitty, chafa, xclip | wl-clipboard, gnome-session-canberra
 Description: Mattermost client for the terminal
- turbomost shows the channels of several Mattermost servers in one tree,
- the messages with their threads, files and pictures, and tells of new
- messages on the desktop.  It runs full screen in a terminal and is built on
- the widgets of bluerig and mcommander: skins, menus, key bindings to change
- and the mouse.
+ turbomost is a terminal client for Mattermost. It shows the channels of
+ several servers in one tree, with messages, threads, files and images, and
+ sends desktop notifications for new messages. It is built on the widgets of
+ bluerig and mcommander: skins, menus, customizable key bindings and mouse
+ support.
  .
- It searches the channel and all channels, forgiving typos, sends files and
- pictures from the clipboard, joins, makes and leaves channels, and opens a
- conversation at a click on its notification.  Pictures are drawn in the
- terminal where it can draw them.
+ It searches the current channel as you type and all channels of all servers,
+ tolerating typos; sends files and images from the clipboard; joins, creates
+ and leaves channels; and opens a conversation when its notification is
+ clicked. Images are shown in terminals that support kitty graphics or sixel.
  .
  libcurl is loaded at run time.

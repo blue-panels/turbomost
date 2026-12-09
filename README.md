@@ -1,65 +1,74 @@
 # turbomost
 
-turbomost is a [Mattermost](https://mattermost.com) client for the terminal.
-It shows the channels of several servers in one tree, the messages with their
-threads, files and pictures, and tells of new messages on the desktop. It is
+turbomost is a terminal client for [Mattermost](https://mattermost.com). It
+shows the channels of several servers in one tree, with messages, threads,
+files and images, and sends desktop notifications for new messages. It is
 built on the widgets of [bluerig](https://github.com/blue-panels/bluerig) and
-[mcommander](https://github.com/blue-panels/mcommander), and looks and is
-driven like them: skins, menus, key bindings to change, the mouse.
+[mcommander](https://github.com/blue-panels/mcommander), and looks and works
+like them: skins, menus, customizable key bindings and mouse support.
 
-## What it has
+## Features
 
-- Several servers in one window, each in its own branch of the tree with the
-  sum of its unread messages. Channels can be pinned to the top.
-- Messages in Markdown, threads beside the channel, editing and deleting one's
-  own, emoji, a preview of what is being written.
-- Search in the channel as the text is typed, and in all channels of all
-  servers. Both forgive typos.
-- Files: sent from the clipboard or a file chooser, and received; a tab lists
-  those of a channel. Pictures are shown in the terminal where it can draw
-  them (kitty, sixel), and the arrows go from one to the next.
-- Channels to join and to make, people to write to, a channel to leave. The
-  list follows the server while it runs.
-- Notifications of the desktop: what each conversation notifies of (every
-  message, the mentions or nothing), a sound for each, the text of the
-  message, and a click that opens the conversation. An icon in the panel
-  tells of unread messages.
-- 51 skins, menus, key bindings in `keymap.ini`, the mouse, copy and paste as
-  in mcommander (OSC 52 works over ssh).
+- Multiple Mattermost servers in a single window, arranged in a server tree
+  with unread counts; channels can be pinned to the top.
+- Markdown messages, side-by-side threads, editing and deleting your own
+  messages, emoji, and a live compose preview.
+- Live search in the current channel as you type, and search across all
+  channels and servers; both tolerate typos.
+- Send and receive files (via clipboard or file picker), browse channel files
+  in a dedicated tab, and view images in the terminal with kitty graphics or
+  sixel; the arrow keys step through the images of a channel.
+- Join, create, and leave channels, or start direct messages with anyone; the
+  channel list syncs in real time.
+- Desktop notifications with per-conversation rules (every message, mentions
+  only, or nothing) and sounds, the message text in the notification,
+  click-to-open, and a panel icon indicating unread messages.
+- 51 skins, menus, customizable key bindings in `keymap.ini`, mouse support,
+  and copy/paste behavior from mcommander (OSC 52 works over ssh).
 
 ## Signing in
 
-turbomost needs the HTTPS address of the server and a session of it:
+turbomost needs the HTTPS address of the server and a session on it:
 
 ```sh
 turbomost --login-token     # paste MMAUTHTOKEN from the browser
-turbomost --login-password  # user name and password, when the server allows it
+turbomost --login-password  # user name and password, if the server allows it
 turbomost --login           # single sign-on through GitLab in the browser
 ```
 
-For a token, sign in to the server in the browser, open the developer tools,
-and copy the value of the cookie `MMAUTHTOKEN`. The token is kept in
-`~/.config/turbomost/` in a file only the user can read.
+To get a token, sign in to the server in your browser, open the developer
+tools, and copy the value of the `MMAUTHTOKEN` cookie. turbomost keeps the
+token in `~/.config/turbomost/`, in a file only you can read.
 
-More servers are added in the program: File, Sign in to a server. File,
-Remove server forgets one, with its token.
+To add another server, use File > Sign in to a server. File > Remove server
+removes a server and its token.
 
 ## Usage
 
 ```sh
-turbomost          # in the terminal
-turbomost-kitty    # in a window of kitty of its own, with its icon
+turbomost          # in the current terminal
+turbomost-kitty    # in its own kitty window, with a custom icon
 ```
 
-F1 lists the keys, F2 opens the menu with every command. Enter sends a
-message, Alt-Enter starts a new line, F3 opens the thread of a message, F5
-replies, F4 or Up edits one's own, F8 deletes it, F7 searches,
-Shift-F7 searches all channels, Alt-N goes to the next unread channel, Alt-P
-pins a channel, Ctrl-Insert copies a message, Ctrl-V pastes a picture,
-files or text, F10 quits.
+F1 lists the keys and F2 opens the menu with every command. The main keys:
 
-The settings are in `~/.config/turbomost/ini`, the keys in
-`~/.config/turbomost/keymap.ini`, the notifications in Channel,
+| Key | Action |
+| --- | --- |
+| Enter / Alt-Enter | send the message / start a new line |
+| F3 | open the thread of a message |
+| F5 | reply |
+| F4 | edit the selected message, or your last one |
+| Up | in an empty composer: edit your last message |
+| F8 | delete your message |
+| F7 / Shift-F7 | search the channel / search all channels |
+| Alt-N | go to the next unread channel |
+| Alt-P | pin or unpin a channel |
+| Ctrl-Insert | copy a message |
+| Ctrl-V | paste an image, files or text |
+| F10 | quit |
+
+Settings are stored in `~/.config/turbomost/ini` and key bindings in
+`~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >
 Notifications.
 
 ## Building
@@ -68,14 +77,14 @@ turbomost is built with [meson](https://mesonbuild.com) 0.61 or newer and
 ninja.
 
 Required: a C compiler, meson, ninja, pkg-config, GLib and GIO 2.58 or newer,
-json-glib, S-Lang or ncurses, and libcurl 7.68 or newer, which is loaded when
-the program runs. Optional: gettext, gpm, the X11 headers (the window comes to
-the front at a click on a notification), Python 3 with pyte for the tests
-that drive the program in a terminal.
+json-glib, S-Lang or ncurses, and libcurl 7.68 or newer, which is loaded at
+run time. Optional: gettext, gpm, the X11 headers (to raise the window when a
+notification is clicked), and Python 3 with pyte for the tests that run the
+program in a terminal.
 
-At run time it uses, when they are there: `xdg-open` for links and files,
-`xclip` or `wl-paste` for pictures in the clipboard, `chafa` for pictures in
-a terminal with sixel, `canberra-gtk-play` for the sounds.
+At run time turbomost uses these programs if they are installed: `xdg-open`
+for links and files, `xclip` or `wl-paste` for images in the clipboard,
+`chafa` for images in a sixel terminal, and `canberra-gtk-play` for sounds.
 
 Debian and Ubuntu:
 
@@ -108,31 +117,31 @@ meson test -C build
 sudo meson install -C build
 ```
 
-`sudo ninja -C build uninstall` removes what the last install put in place.
+`sudo ninja -C build uninstall` removes the files of the last install.
 
-The CI builds it on Ubuntu, Fedora, Alpine, FreeBSD and macOS.
+CI builds and tests turbomost on Ubuntu, Fedora, Alpine, FreeBSD and macOS.
 
 ## Packages
 
-Each [release](https://github.com/blue-panels/turbomost/releases) carries
+Each [release](https://github.com/blue-panels/turbomost/releases) includes
 packages for Debian 13 and Ubuntu 26.04 (amd64, arm64), Fedora (x86_64,
-aarch64) and Arch Linux (x86_64). Install a downloaded one with
+aarch64) and Arch Linux (x86_64). Install a downloaded package with
 `sudo apt install ./turbomost_*.deb`, `sudo dnf install ./turbomost-*.rpm` or
-`sudo pacman -U turbomost-*.pkg.tar.zst`. With Nix:
+`sudo pacman -U turbomost-*.pkg.tar.zst`. With Nix, run
 `nix run github:blue-panels/turbomost`.
 
-The recipes, also for Alpine and Gentoo, are in
+The packaging recipes, including those for Alpine and Gentoo, are in
 [`packaging/`](packaging/README.md).
 
 ## Reporting problems
 
-Open an issue: <https://github.com/blue-panels/turbomost/issues>, with
-`turbomost --version`, your OS and terminal, and for a crash a `gdb`
-backtrace. View, Connection log shows the requests to the server without the
-token or the text of the messages.
+Open an issue at <https://github.com/blue-panels/turbomost/issues> and include
+the output of `turbomost --version`, your OS and terminal, and a `gdb`
+backtrace for a crash. View > Connection log shows the requests sent to the
+server, without the token or the message text.
 
 ## License
 
 GNU General Public License, version 3 or any later version. See
-[`COPYING`](COPYING). The library under `lib/` comes from bluerig, whose
+[`COPYING`](COPYING). The library under `lib/` comes from bluerig; its
 authors are listed in [`AUTHORS`](AUTHORS).

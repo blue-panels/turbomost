@@ -788,7 +788,7 @@ def exercise_menu(executable, skins):
             chat.send("\x1b[12~")
             shown("Sign in to a server...")
             chat.send("\t\x1bOC")
-            shown("Copy text               F8")
+            shown("Delete...               F8")
             chat.send("\x1b")
             shown("Copy text", False)
             chat.send("!")
@@ -903,15 +903,20 @@ def exercise_menu(executable, skins):
 
             row = next(y for y, line in enumerate(chat.screen.display) if "boris" in line)
             chat.click(40, row + 2)
-            chat.send("\x1b[19~")
+            chat.send("\x1b[2;5~")
             clip = data / "clipboard"
             chat.until(lambda: clip.exists() and "ломал" in clip.read_text(encoding="utf-8"),
-                       "F8 did not copy the selected message")
+                       "Ctrl-Insert did not copy the selected message")
 
             # The text goes to the clipboard of the terminal too.
             post = clip.read_text(encoding="utf-8")
             osc52 = b"\x1b]52;c;" + base64.b64encode(post.encode()) + b"\x1b\\"
-            chat.until(lambda: osc52 in chat.output, "F8 did not send OSC 52")
+            chat.until(lambda: osc52 in chat.output, "Ctrl-Insert did not send OSC 52")
+            # F8 deletes, as in mc: not a message of someone else.
+            chat.send("\x1b[19~")
+            shown("You can only delete your own messages.")
+            chat.send("\r")
+            shown("You can only delete your own messages.", False)
             # A file shared by a symlink stays shared.
             shared = data / "shared"
             clip.rename(shared)

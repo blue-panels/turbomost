@@ -3654,8 +3654,9 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
                 && widget_get_state (WIDGET (chat.area), WST_FOCUSED))
                 return send_message (chat.area, NULL, MSG_KEY,
                                      command == CK_Cut ? KEY_M_SHIFT | KEY_DC : KEY_M_CTRL | KEY_IC, NULL);
-            // The key deletes text in the composer.
-            if (command == CK_Delete && !widget_get_state (WIDGET (chat_active_feed ()), WST_FOCUSED))
+            // The key deletes text in the composer. A function key deletes a message anyway.
+            if (command == CK_Delete && !widget_get_state (WIDGET (chat_active_feed ()), WST_FOCUSED)
+                && (parm < KEY_F (1) || parm > KEY_F (20)))
                 return MSG_NOT_HANDLED;
             // Typing in the tree looks for a channel.
             if (command == CK_IgnoreKey && parm > ' ' && parm < 256
@@ -3734,7 +3735,7 @@ chat_keybar_new (WDialog *dialog)
         const char *label;
     } actions[] = {
         { CK_Menu, N_ ("Menu") },        { CK_Search, N_ ("Search") },
-        { CK_Copy, N_ ("Copy") },
+        { CK_Delete, N_ ("Delete") },
         { CK_Help, N_ ("Help") },        { CK_ChatThread, N_ ("Thread") },
         { CK_Edit, N_ ("Edit") },        { CK_ChatReply, N_ ("Reply") },
         { CK_ChatEmoji, N_ ("Emoji") },  { CK_ChatPreview, N_ ("MD") },

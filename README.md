@@ -53,9 +53,10 @@ turbomost-kitty    # in a window of kitty of its own, with its icon
 
 F1 lists the keys, F2 opens the menu with every command. Enter sends a
 message, Alt-Enter starts a new line, F3 opens the thread of a message, F5
-replies, F4 or Up edits one's own, F8 copies a message, F7 searches,
+replies, F4 or Up edits one's own, F8 deletes it, F7 searches,
 Shift-F7 searches all channels, Alt-N goes to the next unread channel, Alt-P
-pins a channel, Ctrl-V pastes a picture, files or text, F10 quits.
+pins a channel, Ctrl-Insert copies a message, Ctrl-V pastes a picture,
+files or text, F10 quits.
 
 The settings are in `~/.config/turbomost/ini`, the keys in
 `~/.config/turbomost/keymap.ini`, the notifications in Channel,

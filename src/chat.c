@@ -3,7 +3,9 @@
 #include <config.h>
 
 #include <stdint.h>
+#ifdef HAVE_SYS_TIMERFD_H
 #include <sys/timerfd.h>
+#endif
 #include <unistd.h>
 
 #include "lib/global.h"
@@ -956,11 +958,14 @@ chat_select_channel (channel_t *channel)
     chat_layout ();
     if (chat.session != NULL)
     {
+#ifdef HAVE_SYS_TIMERFD_H
         const struct itimerspec delay = { .it_value = { .tv_nsec = CHANNEL_LOAD_DELAY_MS * 1000000L } };
 
         if (chat.channel_timer >= 0 && timerfd_settime (chat.channel_timer, 0, &delay, NULL) == 0)
             mm_session_select (chat.session, NULL);
         else
+#endif
+            // A system with no such timer loads each channel the tree passes.
             mm_session_select (chat.session, channel);
     }
 }
@@ -3829,7 +3834,9 @@ chat_run (void)
     chat.channel_timer = -1;
     if (chat.servers->len != 0)
     {
+#ifdef HAVE_SYS_TIMERFD_H
         chat.channel_timer = timerfd_create (CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+#endif
         if (chat.channel_timer >= 0)
             add_select_channel (chat.channel_timer, chat_load_channel, NULL);
         (void) notifier_start (chat_notice_clicked);

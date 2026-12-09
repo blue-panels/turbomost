@@ -205,7 +205,8 @@ if get_option('debug')
   conf.set('USE_MAINTAINER_MODE', 1)
 endif
 
-foreach h : ['string.h', 'memory.h', 'utime.h', 'sys/param.h', 'sys/select.h', 'sys/ioctl.h']
+foreach h : ['string.h', 'memory.h', 'utime.h', 'sys/param.h', 'sys/select.h', 'sys/ioctl.h',
+             'sys/timerfd.h']
   conf.set('HAVE_' + h.underscorify().to_upper(), cc.has_header(h) ? 1 : false)
 endforeach
 

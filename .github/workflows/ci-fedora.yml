@@ -1,0 +1,48 @@
+name: ci-fedora
+
+on:
+  workflow_call:
+
+jobs:
+  build-fedora:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    container:
+      image: fedora:latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y \
+            git `# Install git inside container` \
+            \
+            gcc gettext-devel meson pkgconfig \
+            gpm-devel libX11-devel zlib-devel "pkgconfig(glib-2.0)" "pkgconfig(gmodule-2.0)" \
+            "pkgconfig(json-glib-1.0)" "pkgconfig(slang)" \
+            \
+            glibc-gconv-extra libcurl python3-pip dbus-daemon glib2 `# For tests`
+          pip install pyte
+
+      - uses: actions/checkout@v7
+
+      - name: Build default configuration
+        run: |
+          useradd --home "$(pwd)" test
+          chown -R test "$(pwd)"
+
+          su - test -c ' \
+            meson setup build --prefix="$(pwd)/install-prefix" -Dwerror=true && \
+            meson compile -C build && \
+            meson test -C build --print-errorlogs && \
+            meson install -C build \
+          '
+
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: test-logs-fedora
+          path: build/meson-logs/*.txt

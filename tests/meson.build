@@ -4,34 +4,44 @@ if python.found()
     test('chat-pty-' + 'x'.join(size), python,
       args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc'] + size,
       timeout: 30,
+      suite: 'pty',
     )
   endforeach
   test('chat-pty-private-token', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc'],
+    suite: 'pty',
   )
   test('chat-pty-custom', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--custom'],
+    suite: 'pty',
   )
   test('chat-pty-menu', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--menu'],
+    suite: 'pty',
   )
   test('chat-pty-files', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
+    suite: 'pty',
   )
   test('chat-pty-picture', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--picture'],
+    suite: 'pty',
   )
   test('chat-pty-servers', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--servers'],
+    suite: 'pty',
   )
   test('chat-pty-notify', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--notify'],
+    suite: 'pty',
   )
   test('chat-pty-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login'],
+    suite: 'pty',
   )
   test('chat-pty-password-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login-password'],
+    suite: 'pty',
   )
 else
   warning('Python 3 with pyte is required for the chat PTY tests')

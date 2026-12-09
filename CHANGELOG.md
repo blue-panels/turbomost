@@ -2,21 +2,22 @@
 
 ## 1.0.1
 
-- The first release.
-- Several Mattermost servers in one window, each in a branch of the tree with
-  the sum of its unread messages; channels pinned to the top of the tree.
-- Messages in Markdown, threads beside the channel, editing, deleting (F8),
-  emoji and a preview of what is written.
-- Search in the channel as the text is typed and in all channels of all
-  servers, forgiving typos.
-- Files sent from the clipboard or a file chooser and received, a tab with
-  the files of a channel, pictures drawn in the terminal with kitty graphics
-  or sixel.
-- Channels joined, made and left, direct messages to anyone; the list follows
-  the server while the program runs.
-- Notifications of the desktop: a rule and a sound for each conversation, the
-  text of the message, a click that opens the conversation, an icon in the
-  panel that tells of unread messages.
-- turbomost-kitty runs it in a window of kitty with an icon of its own.
-- 51 skins, menus, key bindings in keymap.ini, the mouse, copy and paste as in
-  mcommander.
+- The first public release.
+- Multiple Mattermost servers in a single window, arranged in a server tree
+  with unread counts; channels can be pinned to the top.
+- Markdown messages, side-by-side threads, editing, deleting (F8), emoji, and
+  a live compose preview.
+- Live search in the current channel as you type, and search across all
+  channels and servers; both tolerate typos.
+- Send and receive files (via clipboard or file picker), browse channel files
+  in a dedicated tab, and view images in the terminal with kitty graphics or
+  sixel.
+- Join, create, and leave channels, or start direct messages with anyone; the
+  channel list syncs in real time.
+- Desktop notifications with per-conversation rules and sounds, the message
+  text in the notification, click-to-open, and a panel icon indicating unread
+  messages.
+- turbomost-kitty launches the client in its own kitty window with a custom
+  icon.
+- 51 skins, menus, customizable key bindings in keymap.ini, mouse support, and
+  copy/paste behavior from mcommander.

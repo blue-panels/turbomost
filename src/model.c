@@ -64,6 +64,32 @@ post_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+member_t *
+member_new (const char *id, const char *name, const char *full_name)
+{
+    member_t *member = g_new0 (member_t, 1);
+
+    member->id = g_strdup (id);
+    member->name = model_label (name);
+    member->full_name = model_label (full_name != NULL ? full_name : "");
+    return member;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+member_free (gpointer data)
+{
+    member_t *member = data;
+
+    g_free (member->id);
+    g_free (member->name);
+    g_free (member->full_name);
+    g_free (member);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 channel_t *
 channel_new (const char *name)
 {
@@ -91,6 +117,7 @@ channel_free (gpointer data)
     g_free (c->sound);
     g_free (c->oldest_id);
     g_ptr_array_free (c->posts, TRUE);
+    g_clear_pointer (&c->members, g_ptr_array_unref);
     g_free (c);
 }
 

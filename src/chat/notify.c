@@ -143,7 +143,7 @@ chat_notice_clicked (const char *key)
         else
         {
             // The log, the files and a thread would hide the messages.
-            chat_show_files (FALSE);
+            chat_show_tab (CHAT_TAB_MESSAGES);
             if (chat.showing_log)
                 chat_toggle_log ();
             if (chat.thread_id != NULL)

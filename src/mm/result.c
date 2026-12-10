@@ -243,6 +243,8 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
     case MM_FIND_CHANNELS:
     case MM_FIND_PEOPLE:
         return mm_add_choices (session, job, array);
+    case MM_CHANNEL_USERS:
+        return mm_add_members (session, job, array);
     case MM_LEAVE:
         mm_drop_channel (session, job->channel);
         return TRUE;

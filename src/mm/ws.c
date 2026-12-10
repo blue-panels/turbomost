@@ -106,7 +106,13 @@ mm_ws_membership (mm_session_t *session, const char *event, JsonObject *root, Js
         // Others come and go too. The one removed is told of the channel and not of the user.
         if (id == NULL || *id == '\0' || (added && g_strcmp0 (user, session->me) != 0)
             || (removed && user != NULL && strcmp (user, session->me) != 0))
+        {
+            channel = id != NULL && *id != '\0' ? mm_find_channel (session, id) : NULL;
+            // The members shown are not those any more.
+            if (channel != NULL && channel->members != NULL)
+                mm_session_members (session, channel);
             return TRUE;
+        }
     }
     else if (strcmp (event, "channel_created") != 0 && strcmp (event, "direct_added") != 0
              && strcmp (event, "group_added") != 0)

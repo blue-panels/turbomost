@@ -153,6 +153,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat_notice (channel, mm_session_notice (server->session));
     if (event == MM_CHOICES)
         pick_window_update ();
+    if (event == MM_PEOPLE)
+        chat_members_changed (channel);
     if (event == MM_FOUND)
         search_window_update ();
     if (event == MM_FILE)
@@ -218,7 +220,7 @@ chat_toggle_log (void)
                 return;
             chat.log = server->session;
         }
-        chat_show_files (FALSE);
+        chat_show_tab (CHAT_TAB_MESSAGES);
         if (chat.thread_id != NULL)
             chat_set_thread (NULL);
     }

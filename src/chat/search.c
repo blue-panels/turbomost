@@ -16,6 +16,18 @@ channel_add (const char *name)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static GPtrArray *
+chat_demo_members (void)
+{
+    GPtrArray *members = g_ptr_array_new_with_free_func (member_free);
+
+    g_ptr_array_add (members, member_new ("anna", "anna", "Анна Иванова"));
+    g_ptr_array_add (members, member_new ("boris", "boris", "Борис Петров (Боб)"));
+    return members;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 chat_demo (void)
 {
@@ -40,8 +52,11 @@ chat_demo (void)
     g_ptr_array_add (c->posts,
                      post_new (now - 400000, "boris", "make -j8\nninja: build stopped\n日本語 тоже"));
 
+    c->members = chat_demo_members ();
+
     c = channel_add ("# dev");
     g_ptr_array_add (c->posts, post_new (now - 3000000, "boris", "Кто сломал сборку?"));
+    c->members = chat_demo_members ();
     channel_add ("@ anna");
 
     for (guint j = 0; j < chat.channels->len; j++)
@@ -147,7 +162,7 @@ chat_search_found (gboolean *busy)
 void
 chat_go_to_post (const char *id, const char *root_id)
 {
-    chat_show_files (FALSE);
+    chat_show_tab (CHAT_TAB_MESSAGES);
     if (chat.showing_log)
         chat_toggle_log ();
     if (chat.thread_id != NULL)
@@ -205,7 +220,7 @@ chat_search (void)
     WFeed *feed = chat_active_feed ();
 
     if (!chat.thread_active)
-        chat_show_files (FALSE);
+        chat_show_tab (CHAT_TAB_MESSAGES);
 
     if (feed_search_text (feed) != NULL)
         feed_search_step (feed, -1);

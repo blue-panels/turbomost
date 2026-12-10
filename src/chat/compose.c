@@ -197,7 +197,7 @@ chat_send (void)
         if (files != NULL)
             g_hash_table_remove (chat.attached, chat_composer_key ());
         if (!chat.thread_active)
-            chat_show_files (FALSE);
+            chat_show_tab (CHAT_TAB_MESSAGES);
         chat_files_update ();
         textarea_set_text (chat.area, "");
         chat_layout ();

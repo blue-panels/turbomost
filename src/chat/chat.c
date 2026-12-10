@@ -83,9 +83,10 @@ chat_select_channel (channel_t *channel)
         chat.session = session;
     }
     chat.showing_log = FALSE;
-    chat.showing_files = FALSE;
-    tabset_set_current (chat.tabs, 0);
+    chat.tab = CHAT_TAB_MESSAGES;
+    tabset_set_current (chat.tabs, CHAT_TAB_MESSAGES);
     chat_files_update ();
+    chat_members_update ();
     chat_show_feed ();
     chat_restore_draft ();
     chat_layout ();
@@ -100,6 +101,39 @@ chat_select_channel (channel_t *channel)
 #endif
             // A system with no such timer loads each channel the tree passes.
             mm_session_select (chat.session, channel);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages, the files or the members of the channel over the composer */
+void
+chat_show_tab (chat_tab_t tab)
+{
+    Widget *table = tab == CHAT_TAB_FILES ? WIDGET (chat.files)
+        : tab == CHAT_TAB_MEMBERS ? WIDGET (chat.members) : NULL;
+
+    if (chat.tab == tab)
+        return;
+    if (tab != CHAT_TAB_MESSAGES && chat.showing_log)
+        chat_toggle_log ();
+
+    chat.tab = tab;
+    tabset_set_current (chat.tabs, (int) tab);
+    chat_files_update ();
+    chat_members_update ();
+    widget_select (table != NULL && widget_get_state (table, WST_VISIBLE) ? table : WIDGET (chat.area));
+    widget_draw (WIDGET (chat.dlg));
+    if (tab == CHAT_TAB_FILES)
+    {
+        chat.files_pages = FILES_PAGES;
+        chat_files_older ();
+    }
+    // Asked for each time: people come and go with no message.
+    if (tab == CHAT_TAB_MEMBERS && chat.session != NULL)
+    {
+        mm_session_members (chat.session, chat.channel);
+        widget_draw (WIDGET (chat.dlg));
     }
 }
 
@@ -242,7 +276,8 @@ chat_enter (void)
     else if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
         chat_send ();
     else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED)
-             || (widget_get_state (WIDGET (chat.files), WST_FOCUSED) && files_table_count () != 0))
+             || (widget_get_state (WIDGET (chat.files), WST_FOCUSED) && files_table_count () != 0)
+             || (widget_get_state (WIDGET (chat.members), WST_FOCUSED) && members_table_count () != 0))
         return MSG_NOT_HANDLED;
     else
         widget_select (WIDGET (chat.area));
@@ -263,8 +298,8 @@ chat_cancel (void)
     }
     else if (chat.showing_log)
         chat_toggle_log ();
-    else if (chat.showing_files && !chat.thread_active)
-        chat_show_files (FALSE);
+    else if (chat.tab != CHAT_TAB_MESSAGES && !chat.thread_active)
+        chat_show_tab (CHAT_TAB_MESSAGES);
     else if (chat_attached () != NULL)
     {
         g_hash_table_remove (chat.attached, chat_composer_key ());
@@ -448,7 +483,11 @@ chat_execute (long command)
         return MSG_HANDLED;
 
     case CK_ChatFiles:
-        chat_show_files (!chat.showing_files);
+        chat_show_tab (chat.tab == CHAT_TAB_FILES ? CHAT_TAB_MESSAGES : CHAT_TAB_FILES);
+        return MSG_HANDLED;
+
+    case CK_ChatMembers:
+        chat_show_tab (chat.tab == CHAT_TAB_MEMBERS ? CHAT_TAB_MESSAGES : CHAT_TAB_MEMBERS);
         return MSG_HANDLED;
 
     case CK_ChatReply:
@@ -485,6 +524,8 @@ chat_execute (long command)
     case CK_PageDown:
         if (composing && widget_get_state (WIDGET (chat.files), WST_VISIBLE) && !chat.thread_active)
             return send_message (chat.files, NULL, MSG_ACTION, command, NULL);
+        if (composing && widget_get_state (WIDGET (chat.members), WST_VISIBLE) && !chat.thread_active)
+            return send_message (chat.members, NULL, MSG_ACTION, command, NULL);
         return composing && widget_get_state (WIDGET (feed), WST_VISIBLE)
             ? send_message (feed, NULL, MSG_ACTION, command, NULL) : MSG_NOT_HANDLED;
 
@@ -510,7 +551,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         tty_fill_region (w->rect.y, w->rect.x, w->rect.lines, w->rect.cols, ' ');
         chat_lines ();
         (void) dlg_default_callback (w, sender, msg, parm, data);
-        chat_no_files ();
+        chat_no_rows ();
         chat_status ();
         return MSG_HANDLED;
 
@@ -570,7 +611,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         }
         if (sender == WIDGET (chat.tabs))
         {
-            chat_show_files (parm == 1);
+            chat_show_tab ((chat_tab_t) parm);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.members))
+        {
+            if (parm == CK_Enter)
+                chat_open_member ();
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.files))
@@ -579,7 +626,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
 
             if (parm == CK_Enter && row != NULL)
                 chat_open_file (row->file_id);
-            else if (chat.session != NULL && chat.showing_files
+            else if (chat.session != NULL && chat.tab == CHAT_TAB_FILES
                      && table_get_current (chat.files) + 3 >= files_table_count ())
                 mm_session_older (chat.session, chat.channel);
             return MSG_HANDLED;
@@ -621,7 +668,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             return MSG_HANDLED;
         }
         if (widget_get_state (WIDGET (chat.menu), WST_FOCUSED) || chat.list->search != NULL
-            || chat.files->qs_active)
+            || chat.files->qs_active || chat.members->qs_active)
             return MSG_NOT_HANDLED;
         if (feed_search_text (chat_active_feed ()) != NULL && chat_search_key (parm))
             return MSG_HANDLED;
@@ -706,8 +753,11 @@ chat_run (void)
     chat.files_mouse = WIDGET (chat.files)->mouse_callback;
     WIDGET (chat.files)->mouse_callback = chat_files_click;
     widget_set_visibility (WIDGET (chat.files), FALSE);
+    chat.members = members_table_new ();
+    WIDGET (chat.members)->get_colors = chat_tree_colors;
+    widget_set_visibility (WIDGET (chat.members), FALSE);
     {
-        const char *labels[] = { _ ("Messages"), _ ("Files"), NULL };
+        const char *labels[] = { _ ("Messages"), _ ("Files"), _ ("Members"), NULL };
 
         chat.tabs = tabset_new_plain (0, 0, 1, labels);
     }
@@ -727,6 +777,7 @@ chat_run (void)
     group_add_widget (g, chat.list);
     group_add_widget (g, chat.feed);
     group_add_widget (g, chat.files);
+    group_add_widget (g, chat.members);
     group_add_widget (g, chat.thread_feed);
     group_add_widget (g, chat.area);
     group_add_widget (g, chat.preview);
@@ -779,6 +830,7 @@ chat_run (void)
     g_free (chat.edit_draft);
     g_free (chat.saving_id);
     files_table_done ();
+    members_table_done ();
     g_free (chat.goto_id);
     g_free (chat.show_path);
     g_free (chat.open_path);

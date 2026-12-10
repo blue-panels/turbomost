@@ -22,6 +22,7 @@ typedef enum
     MM_NOTICE,         // a message to notify of
     MM_OPENED,         // a channel joined, made or asked for
     MM_CHANNEL_FAILED, // one that could not be joined, made or left
+    MM_PEOPLE,         // the members of a channel came, or did not
     MM_POST,
 } mm_event_t;
 
@@ -77,6 +78,11 @@ void mm_session_create (mm_session_t *session, const char *team_id, const char *
                         gboolean private_channel);
 /* The channel goes from the list, MM_CHANNEL_FAILED tells that it does not. */
 void mm_session_leave (mm_session_t *session, channel_t *channel);
+/* Ask for the members of a channel again. MM_PEOPLE tells when channel->members has them, or
+   that they did not come. */
+void mm_session_members (mm_session_t *session, channel_t *channel);
+/* Whether the members of the channel are asked for */
+gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *channel);
 /* Search all teams. Empty terms drop what was found. MM_FOUND tells of the results. */
 void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */

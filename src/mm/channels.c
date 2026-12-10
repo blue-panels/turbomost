@@ -309,20 +309,30 @@ mm_choice_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 static char *
-mm_person_label (JsonObject *object)
+mm_full_name (JsonObject *object)
 {
     static const char *const members[] = { "first_name", "last_name", "nickname" };
-    GString *label = g_string_new (mm_json_string (object, "username"));
-    g_autofree char *line = NULL;
+    GString *full = g_string_new (NULL);
 
     for (guint i = 0; i < G_N_ELEMENTS (members); i++)
     {
         const char *name = mm_json_string (object, members[i]);
 
         if (name != NULL && *name != '\0')
-            g_string_append_printf (label, i == 0 ? "  %s" : i == 1 ? " %s" : " (%s)", name);
+            g_string_append_printf (full, full->len == 0 ? i == 2 ? "(%s)" : "%s"
+                                    : i == 2 ? " (%s)" : " %s", name);
     }
-    line = g_string_free (label, FALSE);
+    return g_string_free (full, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+static char *
+mm_person_label (JsonObject *object)
+{
+    g_autofree char *full = mm_full_name (object);
+    g_autofree char *line = g_strconcat (mm_json_string (object, "username"), *full != '\0' ? "  " : "",
+                                         full, (char *) NULL);
+
     return model_label (line);
 }
 
@@ -485,6 +495,106 @@ mm_session_direct (mm_session_t *session, const char *user_id)
     }
     (void) mm_queue (session, MM_DIRECT, g_strdup ("/channels/direct"),
                      mm_json_direct_body (session->me, user_id), FALSE);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+static gint
+mm_member_order (gconstpointer a, gconstpointer b)
+{
+    const member_t *one = *(const member_t *const *) a;
+    const member_t *other = *(const member_t *const *) b;
+    g_autofree char *x = g_utf8_casefold (one->name, -1);
+    g_autofree char *y = g_utf8_casefold (other->name, -1);
+
+    return g_utf8_collate (x, y);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+static mm_job_t *
+mm_queue_members (mm_session_t *session, channel_t *channel, guint page)
+{
+    g_autofree char *id = mm_url_part (channel->id);
+    mm_job_t *job = mm_queue (session, MM_CHANNEL_USERS,
+                              g_strdup_printf ("/users?in_channel=%s&page=%u&per_page=%d", id, page,
+                                               MM_MEMBERS_PAGE),
+                              NULL, page != 0);
+
+    job->channel = channel;
+    job->page = page;
+    return job;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array)
+{
+    g_autoptr (GPtrArray) people = NULL;
+    guint len;
+
+    if (array == NULL)
+        return FALSE;
+
+    people = job->people != NULL ? g_ptr_array_ref (job->people)
+        : g_ptr_array_new_with_free_func (member_free);
+    len = json_array_get_length (array);
+    for (guint i = 0; i < len; i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *object = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        const char *id = object != NULL ? mm_json_string (object, "id") : NULL;
+        const char *name = object != NULL ? mm_json_string (object, "username") : NULL;
+        g_autofree char *full = NULL;
+
+        if (id == NULL || *id == '\0' || name == NULL || *name == '\0'
+            || mm_json_integer (object, "delete_at") != 0)
+            continue;
+        full = mm_full_name (object);
+        g_ptr_array_add (people, member_new (id, name, full));
+        g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+    }
+
+    // A full page may have more behind it; the list shows once it is whole.
+    if (len == MM_MEMBERS_PAGE && job->page + 1 < MM_MEMBERS_PAGES)
+    {
+        mm_job_t *next = mm_queue_members (session, job->channel, job->page + 1);
+
+        next->people = g_steal_pointer (&people);
+        return TRUE;
+    }
+    g_ptr_array_sort (people, mm_member_order);
+    g_clear_pointer (&job->channel->members, g_ptr_array_unref);
+    job->channel->members = g_steal_pointer (&people);
+    session->notify (MM_PEOPLE, job->channel, session->notify_data);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_members_busy (const mm_session_t *session, const channel_t *channel)
+{
+    const mm_job_t *active = session->active;
+
+    if (active != NULL && active->operation == MM_CHANNEL_USERS && active->channel == channel)
+        return TRUE;
+    for (const GList *l = session->queue.head; l != NULL; l = l->next)
+    {
+        const mm_job_t *job = l->data;
+
+        if (job->operation == MM_CHANNEL_USERS && job->channel == channel)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_members (mm_session_t *session, channel_t *channel)
+{
+    if (channel == NULL || channel->id == NULL || channel->gone || !session->ready || session->stopped
+        || mm_session_members_busy (session, channel))
+        return;
+    (void) mm_queue_members (session, channel, 0);
     mm_start_next (session);
 }
 

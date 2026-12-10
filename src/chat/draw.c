@@ -102,25 +102,35 @@ chat_draw_attached (const WRect *area)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Whether the messages or the files of the channel are on the screen */
+/* Whether the messages, the files or the members of the channel are on the screen */
 static gboolean
 chat_main_visible (void)
 {
     return widget_get_state (WIDGET (chat.feed), WST_VISIBLE)
-        || widget_get_state (WIDGET (chat.files), WST_VISIBLE);
+        || widget_get_state (WIDGET (chat.files), WST_VISIBLE)
+        || widget_get_state (WIDGET (chat.members), WST_VISIBLE);
 }
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* What an empty table of files or members stands for */
 void
-chat_no_files (void)
+chat_no_rows (void)
 {
-    const WRect *r = &WIDGET (chat.files)->rect;
-    const char *text = _ ("No files in the messages loaded");
-    const int width = str_term_width1 (text);
+    const gboolean files = widget_get_state (WIDGET (chat.files), WST_VISIBLE);
+    const WTable *table = files ? chat.files : chat.members;
+    const WRect *r = &WIDGET (table)->rect;
+    const char *text;
+    int width;
 
-    if (!widget_get_state (WIDGET (chat.files), WST_VISIBLE) || files_table_count () != 0
-        || r->lines < 3 || r->cols < width)
+    if (files ? files_table_count () != 0
+              : !widget_get_state (WIDGET (chat.members), WST_VISIBLE) || members_table_count () != 0)
+        return;
+    text = files ? _ ("No files in the messages loaded")
+        : chat.session != NULL && mm_session_members_busy (chat.session, chat.channel)
+        ? _ ("Loading the members...") : _ ("No members known");
+    width = str_term_width1 (text);
+    if (r->lines < 3 || r->cols < width)
         return;
     tty_setcolor (EDITOR_NORMAL_COLOR);
     tty_gotoyx (r->y + r->lines / 2, r->x + (r->cols - width) / 2);
@@ -260,8 +270,9 @@ chat_layout (void)
                                   chat_max_composer_lines (r, border, header, divider));
     const int feed_lines = full_lines - divider - area_lines;
     const gboolean main_visible = feed_lines > 0 && (!chat.thread_active || split);
-    const gboolean feed_visible = main_visible && !chat.showing_files;
-    const gboolean files_visible = main_visible && chat.showing_files;
+    const gboolean feed_visible = main_visible && chat.tab == CHAT_TAB_MESSAGES;
+    const gboolean files_visible = main_visible && chat.tab == CHAT_TAB_FILES;
+    const gboolean members_visible = main_visible && chat.tab == CHAT_TAB_MEMBERS;
     const gboolean thread_visible = feed_lines > 0 && chat.thread_id != NULL
         && (chat.thread_active || split);
     const int composer_y = r->y + body_lines - area_lines - border;
@@ -274,6 +285,7 @@ chat_layout (void)
     if ((!list_visible && widget_get_state (WIDGET (chat.list), WST_FOCUSED))
         || (!feed_visible && widget_get_state (WIDGET (chat.feed), WST_FOCUSED))
         || (!files_visible && widget_get_state (WIDGET (chat.files), WST_FOCUSED))
+        || (!members_visible && widget_get_state (WIDGET (chat.members), WST_FOCUSED))
         || (!thread_visible && widget_get_state (WIDGET (chat.thread_feed), WST_FOCUSED)))
         widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
 
@@ -290,6 +302,10 @@ chat_layout (void)
     widget_set_visibility (WIDGET (chat.files), files_visible);
     if (files_visible)
         widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
+                         chat.thread_active ? full_lines : feed_lines, main_cols);
+    widget_set_visibility (WIDGET (chat.members), members_visible);
+    if (members_visible)
+        widget_set_size (WIDGET (chat.members), r->y + header + border, main_x,
                          chat.thread_active ? full_lines : feed_lines, main_cols);
     if (main_visible)
         widget_set_size (WIDGET (chat.feed), r->y + header + border, main_x,
@@ -576,6 +592,7 @@ chat_apply_skin (void)
     scrollbar_set_look (chat.list->bar, &mc_skin_scrollbar_vert);
     scrollbar_set_look (chat.area->scrollbar, &mc_skin_scrollbar_vert);
     scrollbar_set_look (chat.files->bar, &mc_skin_scrollbar_vert);
+    scrollbar_set_look (chat.members->bar, &mc_skin_scrollbar_vert);
     scrollbar_set_look (chat.menu->bar, &mc_skin_scrollbar_vert);
     chat_tree_refresh (chat_tree_current ());
 }

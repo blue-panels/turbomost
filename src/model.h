@@ -44,6 +44,17 @@ void post_file_free (gpointer file);
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);
 
+/* A person in a channel */
+typedef struct
+{
+    char *id;
+    char *name;       // the handle
+    char *full_name;  // first and last name and the nickname, "" for none
+} member_t;
+
+member_t *member_new (const char *id, const char *name, const char *full_name);
+void member_free (gpointer member);
+
 /* What to notify of in a channel */
 typedef enum
 {
@@ -77,6 +88,7 @@ typedef struct
     notify_t notify;
     char *sound;     // of its notifications, as in sound.h; NULL for that of all
     gboolean gone;   // The user is not in the channel any more.
+    GPtrArray *members; // member_t by name, NULL until asked for; never changed, only replaced
 } channel_t;
 
 channel_t *channel_new (const char *name);

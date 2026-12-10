@@ -47,7 +47,7 @@ mm_job_may_be_denied (const mm_job_t *job)
 {
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
-        || mm_job_is_find (job) || mm_job_is_of_channel (job)
+        || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
 }
 
@@ -85,6 +85,7 @@ mm_job_free (mm_job_t *job)
     g_free (job->notice);
     g_free (job->edit_base);
     g_free (job->team);
+    g_clear_pointer (&job->people, g_ptr_array_unref);
     g_free (job);
 }
 
@@ -146,6 +147,8 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         session->notify (MM_CHANNEL_FAILED, NULL, session->notify_data);
     if (job->operation == MM_POSTS || job->operation == MM_BEFORE)
         job->channel->loading = FALSE;
+    if (job->operation == MM_CHANNEL_USERS)
+        session->notify (MM_PEOPLE, job->channel, session->notify_data);
     if (job->operation == MM_EDIT)
         session->notify (MM_EDIT_FAILED, job->channel, session->notify_data);
     if (job->pending != NULL && job->pending->delivery != POST_DELIVERED)

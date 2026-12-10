@@ -25,7 +25,7 @@ chat_files_click (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 void
 chat_files_older (void)
 {
-    if (chat.session != NULL && chat.showing_files && chat.files_pages > 0
+    if (chat.session != NULL && chat.tab == CHAT_TAB_FILES && chat.files_pages > 0
         && files_table_count () < table_data_lines (chat.files))
     {
         chat.files_pages--;
@@ -43,31 +43,8 @@ chat_files_update (void)
     files_table_update (chat.files, chat.channel);
     if (files_table_count () != 0)
         count = g_strdup_printf ("%d", files_table_count ());
-    tabset_set_note (chat.tabs, 1, count);
+    tabset_set_note (chat.tabs, CHAT_TAB_FILES, count);
     chat_layout ();
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-void
-chat_show_files (gboolean show)
-{
-    if (chat.showing_files == show)
-        return;
-    if (show && chat.showing_log)
-        chat_toggle_log ();
-
-    chat.showing_files = show;
-    tabset_set_current (chat.tabs, show ? 1 : 0);
-    chat_files_update ();
-    widget_select (show && widget_get_state (WIDGET (chat.files), WST_VISIBLE)
-                   ? WIDGET (chat.files) : WIDGET (chat.area));
-    widget_draw (WIDGET (chat.dlg));
-    if (show)
-    {
-        chat.files_pages = FILES_PAGES;
-        chat_files_older ();
-    }
 }
 
 /* --------------------------------------------------------------------------------------------- */

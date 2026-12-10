@@ -23,6 +23,7 @@
 #include "src/fuzzy.h"
 #include "src/keymap.h"
 #include "src/login.h"
+#include "src/members-table.h"
 #include "src/mm/session.h"
 #include "src/notifier.h"
 #include "src/notify-window.h"
@@ -44,6 +45,14 @@
 #define SOUND_SECTION "sounds"   // of the settings: the sounds of the channels
 #define NOTIFY_SECTION "notify"  // of the settings: the rules of the channels
 #define FILES_PAGES 10  // of history to look for files through at once
+
+/* The tabs over the messages */
+typedef enum
+{
+    CHAT_TAB_MESSAGES,
+    CHAT_TAB_FILES,
+    CHAT_TAB_MEMBERS,
+} chat_tab_t;
 
 typedef enum
 {
@@ -97,7 +106,8 @@ typedef struct
     WTabset *tabs;
     WTable *files;
     widget_mouse_cb_fn files_mouse;
-    gboolean showing_files;
+    WTable *members;
+    chat_tab_t tab;
     int files_pages;
     GPtrArray *found;  // mm_found_t of the demo
     char *open_path;   // a file to be opened when it comes
@@ -136,7 +146,7 @@ extern chat_state_t chat;
 
 /* draw.c */
 void chat_status (void);
-void chat_no_files (void);
+void chat_no_rows (void);
 void chat_lines (void);
 void chat_layout (void);
 WButton *chat_button_new (const char *text);
@@ -213,11 +223,15 @@ void chat_notify_rules (void);
 void chat_files_click (Widget *w, mouse_msg_t msg, mouse_event_t *event);
 void chat_files_older (void);
 void chat_files_update (void);
-void chat_show_files (gboolean show);
 void chat_view_file (const char *path);
 void chat_open_file (const char *file_id);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);
+
+/* members.c */
+void chat_members_update (void);
+void chat_members_changed (const channel_t *channel);
+void chat_open_member (void);
 
 /* search.c */
 void chat_demo (void);
@@ -228,6 +242,7 @@ gboolean chat_search_key (int key);
 
 /* chat.c */
 WFeed *chat_active_feed (void);
+void chat_show_tab (chat_tab_t tab);
 gboolean chat_showing_trace (void);
 void chat_show_feed (void);
 void chat_select_channel (channel_t *channel);

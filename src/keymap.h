@@ -31,6 +31,7 @@ enum
     CK_ChatLeave,
     CK_ChatNotifyRules,
     CK_ChatPin,
+    CK_ChatMembers,
 };
 
 extern const global_keymap_t *chat_map;

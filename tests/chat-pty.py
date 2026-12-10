@@ -1242,6 +1242,15 @@ def exercise_files(executable, skins):
                                    for y, row in enumerate(chat.screen.display)),
                        "F5 did not select the message of the file")
 
+            # The members of the channel, by name, and Esc back to the messages
+            chat.send("\x1bm")
+            shown("Борис Петров (Боб)")
+            assert "Members 2" in chat.screen.display[1]
+            assert screen().index("anna") < screen().index("boris")
+            chat.send("\x1b")
+            chat.expect("feed", "words only")
+            shown("Full name", False)
+
             # Esc and another channel bring the messages back, a message sent too.
             chat.send("\x1bf")
             shown("From")

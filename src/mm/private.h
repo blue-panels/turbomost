@@ -13,6 +13,8 @@
 #include "src/net/ws-worker.h"
 
 #define NOTICE_CHARS 298  // of a message shown whole in a notification
+#define MM_MEMBERS_PAGE 200  // members asked for at once, the most the server gives
+#define MM_MEMBERS_PAGES 50  // pages of members at most
 
 typedef enum
 {
@@ -39,6 +41,7 @@ typedef enum
     MM_CREATE,
     MM_DIRECT,
     MM_LEAVE,
+    MM_CHANNEL_USERS,  // the members of a channel, a page at a time
 } mm_operation_t;
 
 typedef struct
@@ -57,6 +60,8 @@ typedef struct
     channel_t *channel;
     guint epoch;
     guint search;
+    guint page;
+    GPtrArray *people; // member_t of the pages before
     post_t *pending;
     // Posts that arrived while a view request was in flight.
     gint64 unread;
@@ -151,6 +156,7 @@ void mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gbo
 void mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *channels);
 void mm_choice_free (gpointer data);
 gboolean mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array);
+gboolean mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array);
 
 /* posts.c */
 void mm_view (mm_session_t *session, channel_t *channel);

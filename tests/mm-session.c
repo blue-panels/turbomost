@@ -341,6 +341,66 @@ test_membership (const char *dir, const char *token)
 }
 
 static void
+test_members (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    GString *page = g_string_new ("[");
+    const member_t *member;
+
+    memset (events, 0, sizeof (events));
+    g_assert_null (general->members);
+
+    // One request at a time for a channel
+    mm_session_members (session, general);
+    g_assert_true (mm_session_members_busy (session, general));
+    mm_session_members (session, general);
+    respond ("GET", "/users?in_channel=general&page=0&per_page=200", 200,
+             "[{\"id\":\"zed\",\"username\":\"Zed\"},"
+             "{\"id\":\"al\",\"username\":\"alex\",\"first_name\":\"Alex\",\"last_name\":\"Li\","
+             "\"nickname\":\"A\"},"
+             "{\"id\":\"old\",\"username\":\"old\",\"delete_at\":5}]");
+    g_assert_null (worker->request);
+    g_assert_false (mm_session_members_busy (session, general));
+    g_assert_cmpuint (events[MM_PEOPLE], ==, 1);
+    g_assert_cmpuint (general->members->len, ==, 2);
+    member = g_ptr_array_index (general->members, 0);
+    g_assert_cmpstr (member->id, ==, "al");
+    g_assert_cmpstr (member->full_name, ==, "Alex Li (A)");
+    member = g_ptr_array_index (general->members, 1);
+    g_assert_cmpstr (member->name, ==, "Zed");
+    g_assert_cmpstr (member->full_name, ==, "");
+
+    // Someone else comes: the list is asked for again, and a full page has another behind it.
+    ws_notify (WS_TEXT, "{\"event\":\"user_added\",\"data\":{\"user_id\":\"bob\"},"
+               "\"broadcast\":{\"channel_id\":\"general\"}}", ws_data);
+    for (int i = 0; i < 200; i++)
+        g_string_append_printf (page, "%s{\"id\":\"u%03d\",\"username\":\"user%03d\"}",
+                                i == 0 ? "" : ",", i, i);
+    g_string_append (page, "]");
+    respond ("GET", "/users?in_channel=general&page=0&per_page=200", 200, page->str);
+    g_assert_cmpuint (events[MM_PEOPLE], ==, 1);
+    g_assert_cmpuint (general->members->len, ==, 2);
+    respond ("GET", "/users?in_channel=general&page=1&per_page=200", 200,
+             "[{\"id\":\"bob\",\"username\":\"robert\"}]");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_PEOPLE], ==, 2);
+    g_assert_cmpuint (general->members->len, ==, 201);
+    member = g_ptr_array_index (general->members, 0);
+    g_assert_cmpstr (member->name, ==, "robert");
+
+    // A refusal leaves the list as it was, and the session goes on.
+    mm_session_members (session, general);
+    respond ("GET", "/users?in_channel=general&page=0&per_page=200", 403, "{}");
+    g_assert_cmpuint (events[MM_PEOPLE], ==, 3);
+    g_assert_cmpuint (general->members->len, ==, 201);
+    g_assert_true (mm_session_ready (session));
+
+    g_string_free (page, TRUE);
+    mm_session_free (session);
+}
+
+static void
 test_notice (void)
 {
     g_autofree char *text = g_strnfill (298, 'x');
@@ -970,6 +1030,7 @@ main (void)
     test_delete (dir, token);
     test_files (dir, token);
     test_membership (dir, token);
+    test_members (dir, token);
     test_notify (dir, token);
     test_notice ();
 

@@ -50,6 +50,7 @@ static const item_t channel_items[] = {
 };
 static const item_t view_items[] = {
     { N_ ("&Files of the channel"), CK_ChatFiles },
+    { N_ ("&Members of the channel"), CK_ChatMembers },
     { N_ ("&Skin..."), CK_ChatSkin },
     { N_ ("&Connection log"), CK_ChatLog },
     { N_ ("&Notifications..."), CK_ChatNotifyRules },

@@ -22,7 +22,8 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             if (id != NULL && *id != '\0' && name != NULL)
             {
                 session->me = g_strdup (id);
-                g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+                session->me_handle = model_label (name);
+                mm_remember_person (session, id, object);
                 mm_queue (session, MM_TEAMS, g_strdup ("/users/me/teams"), NULL, FALSE);
                 return TRUE;
             }

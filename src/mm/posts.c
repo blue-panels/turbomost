@@ -379,6 +379,7 @@ mm_session_send_files (mm_session_t *session, channel_t *channel, const char *me
     post->pending_id = g_strdup (pending_id);
     post->root_id = g_strdup (root_id);
     post->delivery = POST_PENDING;
+    channel->last_post_ms = MAX (channel->last_post_ms, post->time_ms);
     if (files != NULL && files->len != 0)
     {
         mm_file_job_t *file_job = g_new0 (mm_file_job_t, 1);

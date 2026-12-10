@@ -229,8 +229,11 @@ mm_ws_message (mm_session_t *session, const char *payload)
     g_autofree char *notice = mm_post_notice (session, channel, post);
     g_autofree char *post_id = g_strdup (post->id);
     g_autofree char *root_id = g_strdup (post->root_id);
+    const gint64 time_ms = post->time_ms;
     const gboolean added = mm_merge_post (session, channel, post, NULL) && strcmp (event, "posted") == 0;
 
+    if (added)
+        channel->last_post_ms = MAX (channel->last_post_ms, time_ms);
     // Notes to oneself from another device. Those from here are in the list already.
     if (added && !incoming && session->selected != channel && channel->notify == NOTIFY_ALL
         && g_strcmp0 (channel->peer_id, session->me) == 0)

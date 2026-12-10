@@ -113,6 +113,7 @@ channel_free (gpointer data)
     g_free (c->team);
     g_free (c->peer_id);
     g_free (c->name);
+    g_free (c->title);
     g_free (c->draft);
     g_free (c->sound);
     g_free (c->oldest_id);

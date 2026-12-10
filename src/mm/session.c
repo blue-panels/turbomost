@@ -496,6 +496,7 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->left = g_ptr_array_new_with_free_func (channel_free);
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->full_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->notify = notify;
     session->notify_data = data;
     session->status = "Connecting to Mattermost...";
@@ -526,9 +527,11 @@ mm_session_free (mm_session_t *session)
     g_ptr_array_unref (session->left);
     g_hash_table_unref (session->teams);
     g_hash_table_unref (session->users);
+    g_hash_table_unref (session->full_names);
     g_free (session->token_file);
     g_free (session->host);
     g_free (session->me);
+    g_free (session->me_handle);
     g_free (session);
 }
 

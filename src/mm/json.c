@@ -245,6 +245,7 @@ mm_json_channel (JsonObject *object)
     channel->handle = g_strdup (name);
     channel->type = type[0];
     channel->total_posts = MAX (0, mm_json_integer (object, "total_msg_count"));
+    channel->last_post_ms = MAX (0, mm_json_integer (object, "last_post_at"));
     return channel;
 }
 

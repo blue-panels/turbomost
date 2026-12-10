@@ -159,7 +159,8 @@ session_begin (const char *dir, const char *token)
         mm_session_new ("https://mattermost.invalid", token, dir, notify, NULL, &error);
 
     g_assert_no_error (error);
-    respond ("GET", "/users/me", 200, "{\"id\":\"me\",\"username\":\"ivan\"}");
+    respond ("GET", "/users/me", 200,
+             "{\"id\":\"me\",\"username\":\"ivan\",\"first_name\":\" Иван \",\"last_name\":\"петров\"}");
     respond ("GET", "/users/me/teams", 200, "[{\"id\":\"core\",\"display_name\":\"Core Team\"}]");
     respond ("GET", "/users/me/teams/core/channels", 200,
              "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\",\"total_msg_count\":17},"
@@ -298,7 +299,8 @@ test_membership (const char *dir, const char *token)
     g_assert_null (worker->request);
     mm_session_find (session, TRUE, "al");
     respond ("POST", "/users/search", 200,
-             "[{\"id\":\"al\",\"username\":\"alex\",\"first_name\":\"Alex\",\"last_name\":\"Li\",\"nickname\":\"A\"}]");
+             "[{\"id\":\"al\",\"username\":\"alex\",\"first_name\":\"Alex\",\"last_name\":\"Li\",\"nickname\":\"A\","
+             "\"email\":\"alex@example.com\"}]");
     choices = mm_session_choices (session, &busy);
     g_assert_cmpstr (((const mm_choice_t *) g_ptr_array_index ((GPtrArray *) choices, 0))->label, ==,
                      "alex  Alex Li (A)");
@@ -309,7 +311,10 @@ test_membership (const char *dir, const char *token)
     g_assert_null (worker->request);
     g_assert_cmpuint (events[MM_OPENED], ==, 4);
     channel = g_ptr_array_index ((GPtrArray *) channels, channels->len - 1);
-    g_assert_cmpstr (channel->name, ==, "alex");
+    // People go by the first name and the initial of the last one.
+    g_assert_cmpstr (channel->name, ==, "Alex L.");
+    // Over the messages the name is whole.
+    g_assert_cmpstr (channel->title, ==, "Alex Li (alex@example.com)");
 
     // Left with a request for the channel waiting behind
     mm_session_leave (session, general);
@@ -397,6 +402,49 @@ test_members (const char *dir, const char *token)
     g_assert_true (mm_session_ready (session));
 
     g_string_free (page, TRUE);
+    mm_session_free (session);
+}
+
+static void
+test_last_post (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    channel_t *direct = g_ptr_array_index ((GPtrArray *) mm_session_channels (session), 1);
+    const gint64 before = g_get_real_time () / 1000;
+
+    g_assert_cmpint (direct->last_post_ms, ==, 0);
+
+    // A message that comes, and not one edited, is the newest.
+    ws_notify (WS_TEXT, "{\"event\":\"posted\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"d1\\\",\\\"channel_id\\\":\\\"direct\\\",\\\"user_id\\\":\\\"bob\\\","
+               "\\\"create_at\\\":1700000005000,\\\"message\\\":\\\"hi\\\"}\"}}", ws_data);
+    g_assert_cmpint (direct->last_post_ms, ==, 1700000005000);
+    ws_notify (WS_TEXT, "{\"event\":\"post_edited\",\"data\":{\"post\":\"{"
+               "\\\"id\\\":\\\"d0\\\",\\\"channel_id\\\":\\\"direct\\\",\\\"user_id\\\":\\\"bob\\\","
+               "\\\"create_at\\\":1700000009000,\\\"edit_at\\\":1700000009000,"
+               "\\\"message\\\":\\\"old\\\"}\"}}", ws_data);
+    g_assert_cmpint (direct->last_post_ms, ==, 1700000005000);
+
+    // One sent from here is newer still.
+    mm_session_select (session, direct);
+    g_assert_true (mm_session_send (session, direct, "hello", NULL));
+    g_assert_cmpint (direct->last_post_ms, >=, before);
+    // The user too, and the mentions still name the handle.
+    g_assert_cmpstr (((const post_t *) g_ptr_array_index (direct->posts, direct->posts->len - 1))->author,
+                     ==, "Иван П.");
+    g_assert_true (mm_session_notifies (session, general, "@ivan look", TRUE));
+    g_assert_cmpint (general->last_post_ms, ==, 0);
+
+    // What came while there was no connection
+    mm_session_free (session);
+    session = session_begin (dir, token);
+    general = session_finish (session);
+    ws_reconnect ();
+    respond ("GET", "/users/me/teams/core/channels", 200,
+             "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\",\"last_post_at\":1700000007000},"
+             "{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"}]");
+    g_assert_cmpint (general->last_post_ms, ==, 1700000007000);
     mm_session_free (session);
 }
 
@@ -1031,6 +1079,7 @@ main (void)
     test_files (dir, token);
     test_membership (dir, token);
     test_members (dir, token);
+    test_last_post (dir, token);
     test_notify (dir, token);
     test_notice ();
 

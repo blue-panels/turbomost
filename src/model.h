@@ -73,12 +73,14 @@ typedef struct
     char *peer_id;
     char type;
     gint64 total_posts;
+    gint64 last_post_ms; // of the newest message, which orders direct messages
     gint64 unread;
     gint64 mentions;
     // All changes up to since_ms are cached. Live events advance it only if sync_epoch is current.
     gint64 since_ms;
     guint sync_epoch;
     char *name;
+    char *title;     // over the messages, NULL for the name: the full name of the person
     char *draft;
     GPtrArray *posts;
     char *oldest_id; // Where the next page of history ends.

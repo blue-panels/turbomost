@@ -164,6 +164,7 @@ mctree_node_t *chat_tree_current (void);
 void chat_tree_refresh (const mctree_node_t *selected);
 mctree_node_t *chat_tree_find (mctree_node_t *node, const channel_t *channel);
 void chat_tree_build (void);
+gboolean chat_tree_in_order (const mctree_node_t *node);
 cb_ret_t chat_tree_turn (gboolean expand);
 void chat_tree_collect (mctree_node_t *node, gboolean expand, GPtrArray *nodes);
 void chat_find_channel (void);

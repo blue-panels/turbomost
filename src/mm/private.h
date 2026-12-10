@@ -114,8 +114,10 @@ struct mm_session_t
     GPtrArray *left;     // Channels left, which requests may still refer to.
     guint version;
     GHashTable *teams;
-    GHashTable *users;
+    GHashTable *users;      // the names of people by their IDs: "First L."
+    GHashTable *full_names; // "First Last (email)"
     char *me;
+    char *me_handle;     // which mentions name
     channel_t *selected;
     gint64 retry_at;
     gboolean stopped;
@@ -147,6 +149,7 @@ void mm_start_ws (mm_session_t *session);
 
 /* channels.c */
 void mm_queue_users (mm_session_t *session, GHashTable *ids);
+void mm_remember_person (mm_session_t *session, const char *id, JsonObject *object);
 gboolean mm_people (mm_session_t *session, JsonArray *array, gboolean teams);
 void mm_refresh_names (mm_session_t *session);
 void mm_add_channels (mm_session_t *session, const char *team_id, const char *team, GPtrArray *channels);

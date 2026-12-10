@@ -1251,6 +1251,32 @@ def exercise_files(executable, skins):
             chat.expect("feed", "words only")
             shown("Full name", False)
 
+            clip = Path(home) / "turbomost" / "clipboard"
+
+            # The mouse selects the text by characters, as in an editor, and copies it at once:
+            # the rows of a paragraph join again, and the tree and the frames are not in it.
+            def drag(x1, y1, x2, y2):
+                chat.send(f"\x1b[<0;{x1 + 1};{y1 + 1}M\x1b[<32;{x2 + 1};{y2 + 1}M"
+                          f"\x1b[<0;{x2 + 1};{y2 + 1}m")
+
+            row = next(y for y, line in enumerate(chat.screen.display) if "Длинное" in line)
+            column = chat.screen.display[row].index("Длинное")
+            drag(column, row, column + 1, row + 1)
+            chat.until(lambda: clip.exists() and clip.read_text(encoding="utf-8")
+                       == "Длинное сообщение проверяет перенос по словам: оно не",
+                       "Dragging did not copy the text from the first character to the last")
+            chat.until(lambda: chat.screen.buffer[row][column + 3].bg
+                       != chat.screen.buffer[row - 1][column + 3].bg, "The selection is not shown")
+            # From the end back to the beginning it is the same.
+            drag(column + 6, row, column + 2, row)
+            chat.until(lambda: clip.read_text(encoding="utf-8") == "инное",
+                       "Dragging back did not copy the text")
+            chat.until(lambda: chat.screen.buffer[row][column + 3].bg
+                       != chat.screen.buffer[row - 1][column + 3].bg, "The selection is not shown")
+            chat.send("\x1b")
+            chat.until(lambda: chat.screen.buffer[row][column + 3].bg
+                       == chat.screen.buffer[row - 1][column + 3].bg, "Esc did not take the selection away")
+
             # Esc and another channel bring the messages back, a message sent too.
             chat.send("\x1bf")
             shown("From")

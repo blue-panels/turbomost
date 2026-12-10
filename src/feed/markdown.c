@@ -83,6 +83,7 @@ feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const GArray
                   const post_t *post, int *text_row)
 {
     const char *start = line;
+    int join = FEED_JOIN_LINE;
 
     do
     {
@@ -126,9 +127,14 @@ feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const GArray
         }
         row->post = post;
         row->text_row = (*text_row)++;
+        row->join = join;
         start = p;
+        join = FEED_JOIN_WORD;
         if (!code && *start == ' ')
+        {
             start++;
+            join = FEED_JOIN_SPACE;
+        }
     }
     while (*start != '\0');
 }

@@ -160,9 +160,29 @@ chat_selected_post (void)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
+chat_copy_text (const char *text)
+{
+    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_text_to_file", (gpointer) text);
+    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_file_to_ext_clip", NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
 chat_copy (void)
 {
+    WFeed *feed = widget_get_state (WIDGET (chat.thread_feed), WST_FOCUSED) ? chat.thread_feed
+        : widget_get_state (WIDGET (chat.feed), WST_FOCUSED) ? chat.feed : chat_active_feed ();
     const post_t *post = chat_selected_post ();
+    g_autofree char *selected =
+        widget_get_state (WIDGET (feed), WST_VISIBLE) ? feed_selected_text (feed) : NULL;
+
+    // The text selected with the mouse, or else the message selected
+    if (selected != NULL)
+    {
+        chat_copy_text (selected);
+        return;
+    }
 
     if (post == NULL)
     {
@@ -291,6 +311,9 @@ chat_cancel (void)
 {
     if (chat.showing_md)
         chat_toggle_md ();
+    else if (widget_get_state (WIDGET (chat_active_feed ()), WST_FOCUSED)
+             && feed_clear_selection (chat_active_feed ()))
+        return;
     else if (chat.edit_id != NULL)
     {
         if (!chat_saving_edit ())
@@ -635,6 +658,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             && parm == FEED_NOTIFY_FILE)
         {
             chat_open_file (data);
+            return MSG_HANDLED;
+        }
+        // What the mouse selects is copied at once, as a terminal does.
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
+            && parm == FEED_NOTIFY_COPY)
+        {
+            chat_copy_text (data);
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.feed))

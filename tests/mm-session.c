@@ -299,7 +299,8 @@ test_membership (const char *dir, const char *token)
     g_assert_null (worker->request);
     mm_session_find (session, TRUE, "al");
     respond ("POST", "/users/search", 200,
-             "[{\"id\":\"al\",\"username\":\"alex\",\"first_name\":\"Alex\",\"last_name\":\"Li\",\"nickname\":\"A\"}]");
+             "[{\"id\":\"al\",\"username\":\"alex\",\"first_name\":\"Alex\",\"last_name\":\"Li\",\"nickname\":\"A\","
+             "\"email\":\"alex@example.com\"}]");
     choices = mm_session_choices (session, &busy);
     g_assert_cmpstr (((const mm_choice_t *) g_ptr_array_index ((GPtrArray *) choices, 0))->label, ==,
                      "alex  Alex Li (A)");
@@ -312,6 +313,8 @@ test_membership (const char *dir, const char *token)
     channel = g_ptr_array_index ((GPtrArray *) channels, channels->len - 1);
     // People go by the first name and the initial of the last one.
     g_assert_cmpstr (channel->name, ==, "Alex L.");
+    // Over the messages the name is whole.
+    g_assert_cmpstr (channel->title, ==, "Alex Li (alex@example.com)");
 
     // Left with a request for the channel waiting behind
     mm_session_leave (session, general);

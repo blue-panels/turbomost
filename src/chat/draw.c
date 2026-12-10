@@ -139,6 +139,17 @@ chat_no_rows (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Over the messages: the full name of a person, where the tree has a short one */
+static const char *
+chat_channel_title (void)
+{
+    if (chat.channel == NULL)
+        return "Messages";
+    return chat.channel->title != NULL ? chat.channel->title : chat.channel->name;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 chat_lines (void)
 {
@@ -150,7 +161,7 @@ chat_lines (void)
     const gboolean trace = chat_showing_trace ();
     const chat_server_t *server = chat_many_servers ()
         ? chat_server_of_session (trace ? chat_log_session () : chat.session) : NULL;
-    const char *name = trace ? "Connection" : chat.channel != NULL ? chat.channel->name : "Messages";
+    const char *name = trace ? "Connection" : chat_channel_title ();
     g_autofree char *title = g_strdup_printf (" %s%s%s ", name, server != NULL ? " | " : "",
                                               server != NULL ? server->name : "");
     g_autofree char *tree_title = g_strdup_printf (" %s ", chat.team != NULL ? chat.team
@@ -328,7 +339,7 @@ chat_layout (void)
 
     {
         const int width = tabset_get_row_width (chat.tabs);
-        const int title = chat.channel != NULL ? str_term_width1 (chat.channel->name) + 3 : 14;
+        const int title = str_term_width1 (chat_channel_title ()) + 3;
         const gboolean fits = main_visible && border != 0 && title + width + 1 <= main_cols;
 
         widget_set_visibility (WIDGET (chat.tabs), fits);

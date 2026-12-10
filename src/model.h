@@ -80,6 +80,7 @@ typedef struct
     gint64 since_ms;
     guint sync_epoch;
     char *name;
+    char *title;     // over the messages, NULL for the name: the full name of the person
     char *draft;
     GPtrArray *posts;
     char *oldest_id; // Where the next page of history ends.

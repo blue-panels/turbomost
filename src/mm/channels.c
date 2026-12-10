@@ -39,7 +39,7 @@ mm_queue_users (mm_session_t *session, GHashTable *ids)
 /* --------------------------------------------------------------------------------------------- */
 /* "First L.", as people call each other; the handle for one with no first name */
 
-char *
+static char *
 mm_display_name (JsonObject *object)
 {
     const char *first = mm_json_string (object, "first_name");
@@ -64,6 +64,42 @@ mm_display_name (JsonObject *object)
     }
     line = g_string_free (name, FALSE);
     return model_label (line);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* "First Last (email)", what the server lets be seen of them; the handle for no name */
+
+static char *
+mm_whole_name (JsonObject *object)
+{
+    static const char *const parts[] = { "first_name", "last_name" };
+    const char *email = mm_json_string (object, "email");
+    const char *handle = mm_json_string (object, "username");
+    GString *name = g_string_new (NULL);
+    g_autofree char *line = NULL;
+
+    for (guint i = 0; i < G_N_ELEMENTS (parts); i++)
+    {
+        g_autofree char *part = g_strstrip (g_strdup (mm_json_string (object, parts[i]) != NULL
+                                                      ? mm_json_string (object, parts[i]) : ""));
+
+        if (*part != '\0')
+            g_string_append_printf (name, name->len != 0 ? " %s" : "%s", part);
+    }
+    if (name->len == 0)
+        g_string_append (name, handle != NULL ? handle : "");
+    if (email != NULL && *email != '\0')
+        g_string_append_printf (name, " (%s)", email);
+    line = g_string_free (name, FALSE);
+    return model_label (line);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_remember_person (mm_session_t *session, const char *id, JsonObject *object)
+{
+    g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
+    g_hash_table_replace (session->full_names, g_strdup (id), mm_whole_name (object));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -100,7 +136,7 @@ mm_people (mm_session_t *session, JsonArray *array, gboolean teams)
                       g_strdup_printf ("/users/me/teams/%s/channels/members", part), NULL, FALSE);
         }
         else
-            g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
+            mm_remember_person (session, id, object);
     }
     return TRUE;
 }
@@ -124,6 +160,13 @@ mm_refresh_names (mm_session_t *session)
         {
             g_free (channel->name);
             channel->name = g_strdup (name);
+        }
+        name = channel->peer_id != NULL
+            ? g_hash_table_lookup (session->full_names, channel->peer_id) : NULL;
+        if (name != NULL && g_strcmp0 (name, channel->title) != 0)
+        {
+            g_free (channel->title);
+            channel->title = g_strdup (name);
         }
 
         for (j = 0; j < channel->posts->len; j++)
@@ -404,7 +447,7 @@ mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array)
         if (people)
         {
             choice->label = mm_person_label (object);
-            g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
+            mm_remember_person (session, id, object);
         }
         else
         {
@@ -587,7 +630,7 @@ mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array)
             continue;
         full = mm_full_name (object);
         g_ptr_array_add (people, member_new (id, name, full));
-        g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
+        mm_remember_person (session, id, object);
     }
 
     // A full page may have more behind it; the list shows once it is whole.

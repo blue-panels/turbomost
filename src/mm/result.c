@@ -23,7 +23,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             {
                 session->me = g_strdup (id);
                 session->me_handle = model_label (name);
-                g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
+                mm_remember_person (session, id, object);
                 mm_queue (session, MM_TEAMS, g_strdup ("/users/me/teams"), NULL, FALSE);
                 return TRUE;
             }

@@ -159,7 +159,8 @@ session_begin (const char *dir, const char *token)
         mm_session_new ("https://mattermost.invalid", token, dir, notify, NULL, &error);
 
     g_assert_no_error (error);
-    respond ("GET", "/users/me", 200, "{\"id\":\"me\",\"username\":\"ivan\"}");
+    respond ("GET", "/users/me", 200,
+             "{\"id\":\"me\",\"username\":\"ivan\",\"first_name\":\" Иван \",\"last_name\":\"петров\"}");
     respond ("GET", "/users/me/teams", 200, "[{\"id\":\"core\",\"display_name\":\"Core Team\"}]");
     respond ("GET", "/users/me/teams/core/channels", 200,
              "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\",\"total_msg_count\":17},"
@@ -309,7 +310,8 @@ test_membership (const char *dir, const char *token)
     g_assert_null (worker->request);
     g_assert_cmpuint (events[MM_OPENED], ==, 4);
     channel = g_ptr_array_index ((GPtrArray *) channels, channels->len - 1);
-    g_assert_cmpstr (channel->name, ==, "alex");
+    // People go by the first name and the initial of the last one.
+    g_assert_cmpstr (channel->name, ==, "Alex L.");
 
     // Left with a request for the channel waiting behind
     mm_session_leave (session, general);
@@ -425,6 +427,10 @@ test_last_post (const char *dir, const char *token)
     mm_session_select (session, direct);
     g_assert_true (mm_session_send (session, direct, "hello", NULL));
     g_assert_cmpint (direct->last_post_ms, >=, before);
+    // The user too, and the mentions still name the handle.
+    g_assert_cmpstr (((const post_t *) g_ptr_array_index (direct->posts, direct->posts->len - 1))->author,
+                     ==, "Иван П.");
+    g_assert_true (mm_session_notifies (session, general, "@ivan look", TRUE));
     g_assert_cmpint (general->last_post_ms, ==, 0);
 
     // What came while there was no connection

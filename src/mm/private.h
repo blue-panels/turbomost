@@ -116,6 +116,7 @@ struct mm_session_t
     GHashTable *teams;
     GHashTable *users;
     char *me;
+    char *me_handle;     // which mentions name
     channel_t *selected;
     gint64 retry_at;
     gboolean stopped;
@@ -147,6 +148,7 @@ void mm_start_ws (mm_session_t *session);
 
 /* channels.c */
 void mm_queue_users (mm_session_t *session, GHashTable *ids);
+char *mm_display_name (JsonObject *object);
 gboolean mm_people (mm_session_t *session, JsonArray *array, gboolean teams);
 void mm_refresh_names (mm_session_t *session);
 void mm_add_channels (mm_session_t *session, const char *team_id, const char *team, GPtrArray *channels);

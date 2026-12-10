@@ -529,6 +529,7 @@ mm_session_free (mm_session_t *session)
     g_free (session->token_file);
     g_free (session->host);
     g_free (session->me);
+    g_free (session->me_handle);
     g_free (session);
 }
 

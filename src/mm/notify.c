@@ -85,8 +85,7 @@ mm_session_set_notify_rule (mm_session_t *session, notify_t rule)
 static gboolean
 mm_names_user (const mm_session_t *session, const char *text)
 {
-    const char *me = session->me != NULL ? g_hash_table_lookup (session->users, session->me) : NULL;
-    const char *names[] = { me, "all", "channel", "here" };
+    const char *names[] = { session->me_handle, "all", "channel", "here" };
 
     for (const char *p = text; p != NULL && (p = strchr (p, '@')) != NULL; p++)
         for (guint i = 0; i < G_N_ELEMENTS (names); i++)

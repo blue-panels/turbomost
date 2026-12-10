@@ -37,6 +37,36 @@ mm_queue_users (mm_session_t *session, GHashTable *ids)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* "First L.", as people call each other; the handle for one with no first name */
+
+char *
+mm_display_name (JsonObject *object)
+{
+    const char *first = mm_json_string (object, "first_name");
+    const char *last = mm_json_string (object, "last_name");
+    g_autofree char *given = g_strstrip (g_strdup (first != NULL ? first : ""));
+    g_autofree char *family = g_strstrip (g_utf8_make_valid (last != NULL ? last : "", -1));
+    GString *name;
+    g_autofree char *line = NULL;
+
+    if (*given == '\0')
+    {
+        const char *handle = mm_json_string (object, "username");
+
+        return model_label (handle != NULL ? handle : "");
+    }
+    name = g_string_new (given);
+    if (*family != '\0')
+    {
+        g_string_append_c (name, ' ');
+        g_string_append_unichar (name, g_unichar_toupper (g_utf8_get_char (family)));
+        g_string_append_c (name, '.');
+    }
+    line = g_string_free (name, FALSE);
+    return model_label (line);
+}
+
+/* --------------------------------------------------------------------------------------------- */
 gboolean
 mm_people (mm_session_t *session, JsonArray *array, gboolean teams)
 {
@@ -70,7 +100,7 @@ mm_people (mm_session_t *session, JsonArray *array, gboolean teams)
                       g_strdup_printf ("/users/me/teams/%s/channels/members", part), NULL, FALSE);
         }
         else
-            g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+            g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
     }
     return TRUE;
 }
@@ -374,7 +404,7 @@ mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array)
         if (people)
         {
             choice->label = mm_person_label (object);
-            g_hash_table_replace (session->users, g_strdup (id), model_label (handle));
+            g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
         }
         else
         {
@@ -557,7 +587,7 @@ mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array)
             continue;
         full = mm_full_name (object);
         g_ptr_array_add (people, member_new (id, name, full));
-        g_hash_table_replace (session->users, g_strdup (id), model_label (name));
+        g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
     }
 
     // A full page may have more behind it; the list shows once it is whole.

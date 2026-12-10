@@ -218,21 +218,66 @@ chat_tree_add_pinned (char **pinned)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static void
-chat_tree_add (mctree_node_t *root, const GPtrArray *channels, char **pinned)
+static gboolean
+chat_direct (const channel_t *c)
 {
-    const char *team = chat_only_team (channels);
+    return c->type == 'D' || c->type == 'G' || (c->id == NULL && c->name[0] == '@');
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gint
+chat_newer_first (gconstpointer a, gconstpointer b)
+{
+    const channel_t *one = *(const channel_t *const *) a;
+    const channel_t *other = *(const channel_t *const *) b;
+
+    return one->last_post_ms > other->last_post_ms ? -1 : one->last_post_ms < other->last_post_ms;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The channels as they come, the direct messages in their places but the newest first, as in
+   Mattermost */
+static GPtrArray *
+chat_tree_order (const GPtrArray *channels)
+{
+    // Not g_ptr_array_copy (): the copy would free the channels.
+    GPtrArray *ordered = g_ptr_array_sized_new (channels->len);
+    g_autoptr (GPtrArray) direct = g_ptr_array_new ();
+    guint next = 0;
+
+    for (guint i = 0; i < channels->len; i++)
+        g_ptr_array_add (ordered, g_ptr_array_index ((GPtrArray *) channels, i));
+    for (guint i = 0; i < ordered->len; i++)
+        if (chat_direct (g_ptr_array_index (ordered, i)))
+            g_ptr_array_add (direct, g_ptr_array_index (ordered, i));
+    // Stable: those with no messages keep their order.
+    g_ptr_array_sort (direct, chat_newer_first);
+    for (guint i = 0; i < ordered->len; i++)
+        if (chat_direct (g_ptr_array_index (ordered, i)))
+            ordered->pdata[i] = g_ptr_array_index (direct, next++);
+    return ordered;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_add (mctree_node_t *root, const GPtrArray *all, char **pinned)
+{
+    const char *team = chat_only_team (all);
+    g_autoptr (GPtrArray) channels = chat_tree_order (all);
 
     for (guint i = 0; i < channels->len; i++)
     {
-        channel_t *c = g_ptr_array_index ((GPtrArray *) channels, i);
+        channel_t *c = g_ptr_array_index (channels, i);
         mctree_node_t *parent = root;
         const char *category;
         mctree_node_t *node;
 
         if (g_strv_contains ((const char *const *) pinned, chat_channel_key (c)))
             continue;
-        if (c->type == 'D' || c->type == 'G' || (c->id == NULL && c->name[0] == '@'))
+        if (chat_direct (c))
             category = "Direct Messages";
         else if (c->type == 'P')
             category = "Private Channels";
@@ -273,6 +318,28 @@ chat_tree_find (mctree_node_t *node, const channel_t *channel)
     for (guint i = 0; found == NULL && i < mctree_node_child_count (node); i++)
         found = chat_tree_find (g_ptr_array_index (node->children, i), channel);
     return found;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Whether the direct messages are still the newest first. A message moves one up. */
+gboolean
+chat_tree_in_order (const mctree_node_t *node)
+{
+    const gboolean direct = node->data == NULL && g_strcmp0 (node->key, "Direct Messages") == 0;
+
+    for (guint i = 0; i < mctree_node_child_count (node); i++)
+    {
+        const mctree_node_t *child = g_ptr_array_index (node->children, i);
+
+        if (direct && i > 0
+            && chat_newer_first (&((const mctree_node_t *) g_ptr_array_index (node->children, i - 1))->data,
+                                 &child->data) > 0)
+            return FALSE;
+        if (child->data == NULL && !chat_tree_in_order (child))
+            return FALSE;
+    }
+    return TRUE;
 }
 
 /* --------------------------------------------------------------------------------------------- */

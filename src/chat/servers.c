@@ -173,6 +173,10 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
             widget_idle (WIDGET (chat.dlg), TRUE);
         }
     }
+    // A message moves its conversation with people to the top, as in Mattermost.
+    if ((event == MM_POST || event == MM_CHANNELS) && chat.tree != NULL
+        && !chat_tree_in_order (chat.tree->root))
+        chat_tree_build ();
     if (event == MM_CHANNELS)
         chat_show_unread ();
     // Not the chat alone: a window may be open over it.

@@ -73,6 +73,7 @@ typedef struct
     char *peer_id;
     char type;
     gint64 total_posts;
+    gint64 last_post_ms; // of the newest message, which orders direct messages
     gint64 unread;
     gint64 mentions;
     // All changes up to since_ms are cached. Live events advance it only if sync_epoch is current.

@@ -137,9 +137,12 @@ mm_add_channels (mm_session_t *session, const char *team_id, const char *team, G
     while (channels->len != 0)
     {
         channel_t *channel = g_ptr_array_steal_index (channels, 0);
+        channel_t *known = mm_find_channel (session, channel->id);
 
-        if (mm_find_channel (session, channel->id) != NULL)
+        if (known != NULL)
         {
+            // Asked for again after a break: messages may have come meanwhile.
+            known->last_post_ms = MAX (known->last_post_ms, channel->last_post_ms);
             channel_free (channel);
             continue;
         }
@@ -283,7 +286,10 @@ mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *channels
     for (guint i = 0; i < channels->len; i++)
     {
         const channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, i);
+        channel_t *known = mm_find_channel (session, channel->id);
 
+        if (known != NULL)
+            known->last_post_ms = MAX (known->last_post_ms, channel->last_post_ms);
         g_hash_table_add (ids, channel->id);
         mm_fetch_channel (session, channel->id, FALSE, FALSE, NULL);
     }

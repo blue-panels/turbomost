@@ -1,0 +1,4 @@
+lua-markdown of mcommander, taken as it is, so that a fix there comes over by a diff:
+  https://github.com/blue-panels/mcommander
+  src/lua/scripts/mc/lua-markdown/lib at fc2bd4d3aef05774cddffb4eea4aaf02674244c3
+Do not change these files here; change them in mcommander and copy them again.

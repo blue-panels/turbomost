@@ -44,6 +44,29 @@ typedef enum
     FEED_STYLE_COUNT,
 } feed_style_t;
 
+/* What is between a row and the one before when the text is copied */
+typedef enum
+{
+    FEED_JOIN_LINE,   // a new line
+    FEED_JOIN_SPACE,  // wrapped at a space
+    FEED_JOIN_WORD,   // wrapped in a word, as code is
+} feed_join_t;
+
+/* A place in the text of the rows: the row and the byte of the character there */
+typedef struct
+{
+    int row;
+    int offset;
+} feed_point_t;
+
+/* A place that outlives the rows: the post and the row from its first one */
+typedef struct
+{
+    const post_t *post;  // NULL for a row counted from the end
+    int row;
+    int offset;
+} feed_place_t;
+
 typedef struct
 {
     gsize first, end;
@@ -59,6 +82,7 @@ typedef struct
     guint8 *styles;  // one style per UTF-8 byte of a formatted text row
     const post_t *post;
     int text_row;
+    int join;  // how it goes on from the row before: one of feed_join_t
 } row_t;
 
 struct WFeed
@@ -68,6 +92,10 @@ struct WFeed
     post_t *preview;
     char *root_id;
     char *selected_id;
+    feed_point_t drag_from, drag_to;  // the text selected with the mouse, both ends in
+    gboolean dragged;                 // something is selected so
+    int rows_width;                   // the width the rows are made for
+    int drag_color;
     int selection_color;
     int name_color;
     int time_color;
@@ -96,6 +124,7 @@ struct WFeed
 
 /* feed.c */
 int feed_max_top (const WFeed *f);
+int feed_row_x (const row_t *row, int cols);
 
 /* markdown.c */
 void row_free (gpointer data);
@@ -104,6 +133,12 @@ void feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const G
 void feed_wrap (WFeed *f, const char *line, int width, const post_t *post, int *text_row);
 void feed_post_files (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_text (WFeed *f, const post_t *post, int width, int *text_row);
+
+/* select.c */
+feed_point_t feed_point_at (const WFeed *f, int x, int y);
+void feed_draw_drag (const WFeed *f, const row_t *row, int index, int y);
+feed_place_t feed_place_of (const WFeed *f, feed_point_t point);
+gboolean feed_point_of (const WFeed *f, const feed_place_t *place, feed_point_t *point);
 
 /* search.c */
 void feed_draw_matches (const WFeed *f, const row_t *row, int y, int width);

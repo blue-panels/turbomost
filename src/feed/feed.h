@@ -12,6 +12,8 @@
 /* MSG_NOTIFY of the feed: with no parameter the data is a post to be opened, or NULL for older
    posts to be loaded; with this one it is the ID of a file clicked. */
 #define FEED_NOTIFY_FILE 1
+/* The data is the text just selected with the mouse, to be copied. */
+#define FEED_NOTIFY_COPY 2
 
 /* The feed of a channel: posts of any height, wrapped to the width, the newest at the bottom */
 typedef struct WFeed WFeed;
@@ -20,6 +22,11 @@ WFeed *feed_new (int y, int x, int lines, int cols);
 /* The bar is not in the feed: its owner adds it to the group after the feed. */
 WScrollBar *feed_scrollbar (WFeed *f);
 const post_t *feed_selected_post (const WFeed *f);
+/* The text selected with the mouse, as in an editor: the rows of a paragraph joined again;
+   NULL for none */
+char *feed_selected_text (const WFeed *f);
+/* Take the text selected away; FALSE if there was none */
+gboolean feed_clear_selection (WFeed *f);
 void feed_select_at (WFeed *f, int y);
 gboolean feed_select_last_visible (WFeed *f);
 /* Select a post and scroll to it. FALSE if it is not in the feed. */

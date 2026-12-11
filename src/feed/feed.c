@@ -15,7 +15,7 @@ feed_max_top (const WFeed *f)
 /* --------------------------------------------------------------------------------------------- */
 
 static void
-feed_layout (WFeed *f)
+feed_build_rows (WFeed *f)
 {
     const int width = MAX (1, WIDGET (f)->rect.cols - 4);
     char *last_day = NULL;
@@ -111,6 +111,26 @@ feed_layout (WFeed *f)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The rows for the width; the text selected stays where it is while the width does */
+static void
+feed_layout (WFeed *f)
+{
+    const int width = WIDGET (f)->rect.cols;
+    const gboolean keep = f->dragged && width == f->rows_width;
+    feed_place_t from = { NULL, 0, 0 }, to = { NULL, 0, 0 };
+
+    if (keep)
+    {
+        from = feed_place_of (f, f->drag_from);
+        to = feed_place_of (f, f->drag_to);
+    }
+    feed_build_rows (f);
+    f->rows_width = width;
+    f->dragged = keep && feed_point_of (f, &from, &f->drag_from) && feed_point_of (f, &to, &f->drag_to);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 feed_draw_text (const WFeed *f, const row_t *row, int width, gboolean hovered)
 {
@@ -144,7 +164,7 @@ feed_draw_text (const WFeed *f, const row_t *row, int width, gboolean hovered)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static int
+int
 feed_row_x (const row_t *row, int cols)
 {
     if (row->styles != NULL && row->styles[0] == FEED_REPLY)
@@ -159,6 +179,19 @@ feed_row_selected (const WFeed *f, const row_t *row)
 {
     return f->selected_id != NULL && row->post != NULL
         && g_strcmp0 (f->selected_id, row->post->id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Take the text selected away; FALSE if there was none */
+static gboolean
+feed_clear_drag (WFeed *f)
+{
+    if (!f->dragged)
+        return FALSE;
+    f->dragged = FALSE;
+    widget_draw (WIDGET (f));
+    return TRUE;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -221,6 +254,7 @@ feed_draw (WFeed *f)
         default:
             break;
         }
+        feed_draw_drag (f, row, f->top + y, y);
     }
 
     if (max > 0)
@@ -311,10 +345,12 @@ feed_execute (WFeed *f, long command)
     switch (command)
     {
     case CK_Up:
+        (void) feed_clear_drag (f);
         if (!feed_step_post (f, -1))
             feed_scroll (f, f->top - 1);
         return MSG_HANDLED;
     case CK_Down:
+        (void) feed_clear_drag (f);
         if (!feed_step_post (f, 1))
             feed_scroll (f, f->top + 1);
         return MSG_HANDLED;
@@ -477,6 +513,30 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     {
         if (feed_link_at (f, event->x, event->y) == NULL)
             widget_select (w);
+        // A press begins a selection of the text, as in an editor.
+        if ((event->buttons & GPM_B_LEFT) != 0)
+        {
+            (void) feed_clear_drag (f);
+            f->drag_from = f->drag_to = feed_point_at (f, event->x, event->y);
+        }
+    }
+    else if (msg == MSG_MOUSE_DRAG && (event->buttons & GPM_B_LEFT) != 0)
+    {
+        // Beyond the feed it scrolls.
+        if (event->y < 0)
+            feed_scroll (f, f->top - 1);
+        else if (event->y >= w->rect.lines)
+            feed_scroll (f, f->top + 1);
+        f->drag_to = feed_point_at (f, event->x, event->y);
+        f->dragged = TRUE;
+        widget_draw (w);
+    }
+    else if (msg == MSG_MOUSE_UP && f->dragged)
+    {
+        g_autofree char *text = feed_selected_text (f);
+
+        if (text != NULL)
+            send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_COPY, text);
     }
     else if (msg == MSG_MOUSE_CLICK && (event->buttons & GPM_B_LEFT) != 0
              && event->y >= 0 && event->y < w->rect.lines
@@ -496,6 +556,7 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
             browser_open (target);
         else if (row->post != NULL)
         {
+            (void) feed_clear_drag (f);
             feed_select_post (f, row->post);
             if (event->count == GPM_DOUBLE || feed_reply_hit (f, event->x, event->y))
                 send_message (w->owner, f, MSG_NOTIFY, 0, (void *) row->post);
@@ -534,6 +595,7 @@ feed_apply_skin (WFeed *f)
     f->found_color = skin_color ("chatfound", EDITOR_MARKED_COLOR);
     f->search_color = skin_color ("chatcompose", CORE_INPUT_COLOR);
     f->selection_color = skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
+    f->drag_color = skin_color ("chatmarked", EDITOR_MARKED_COLOR);
     g_free (f->selected_char);
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
     g_free (f->bullet_char);
@@ -608,6 +670,14 @@ feed_selected_post (const WFeed *f)
             return post;
     }
     return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+feed_clear_selection (WFeed *f)
+{
+    return feed_clear_drag (f);
 }
 
 /* --------------------------------------------------------------------------------------------- */

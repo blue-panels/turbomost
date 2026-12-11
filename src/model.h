@@ -73,6 +73,7 @@ typedef struct
     char *id;
     char *name;       // the handle
     char *full_name;  // first and last name and the nickname, "" for none
+    char *display;    // "Имя Ф." as the feed names people, NULL for the handle
 } member_t;
 
 member_t *member_new (const char *id, const char *name, const char *full_name);

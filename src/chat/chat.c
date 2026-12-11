@@ -102,6 +102,7 @@ chat_select_channel (channel_t *channel)
         chat_layout ();
     }
     chat.channel = channel;
+    chat_hints_hide ();
     // The line of the new messages, taken before the channel is seen
     feed_set_new_since (chat.feed, channel != NULL && channel->unread > 0 ? channel->viewed_ms : 0);
     if (channel != NULL && chat.servers->len != 0)
@@ -739,11 +740,21 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         return dlg_default_callback (w, sender, msg, parm, data);
 
     case MSG_PASTE:
+        // A paste moves the cursor past the word the list was made for.
+        chat_hints_hide ();
         return chat.showing_md || widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
             ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
 
+    case MSG_POST_KEY:
+        // What is typed may be completed: @people, ~channels and :emoji:.
+        chat_hints_update ();
+        return MSG_HANDLED;
+
     case MSG_KEY:
         chat_resume ();
+        // The list of what the composer may be completed with takes its keys first.
+        if (widget_get_state (WIDGET (chat.area), WST_FOCUSED) && chat_hints_key (parm))
+            return MSG_HANDLED;
         // The menu and the search in the list take every key.
         if (chat.list->search != NULL && parm == ESC_CHAR)
         {
@@ -865,6 +876,7 @@ chat_run (void)
     group_add_widget (g, chat.area);
     group_add_widget (g, chat.preview);
     group_add_widget (g, chat.tabs);
+    chat_hints_new (g);
     group_add_widget (g, chat.emoji_button);
     group_add_widget (g, chat.md_button);
     group_add_widget (g, chat.list->bar);
@@ -922,6 +934,7 @@ chat_run (void)
     md_message_done ();
 #endif
     members_table_done ();
+    chat_hints_done ();
     g_free (chat.goto_id);
     g_free (chat.show_path);
     g_free (chat.open_path);

@@ -447,6 +447,16 @@ textarea_paste (WTextArea *area, const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
+char *
+textarea_get_before_point (const WTextArea *area)
+{
+    const char *line = textarea_current_line (area);
+
+    return line == NULL ? g_strdup ("") : g_strndup (line, (gsize) textarea_offset (line, area->point));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /** Take the marked text through the clipboard file, the way an input line does. */
 static void
 textarea_copy_to_clip (WTextArea *area)
@@ -745,6 +755,25 @@ textarea_redraw_edit (WTextArea *area, int previous_rows)
     widget_draw (w);
     if (w->owner != NULL && area->full_rows != previous_rows)
         send_message (w->owner, w, MSG_NOTIFY, 0, NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+textarea_replace_before_point (WTextArea *area, int count, const char *text)
+{
+    const int rows = area->full_rows;
+
+    if (area->read_only)
+        return;
+    // The word is replaced; what is marked stays, unmarked.
+    area->mark_line = -1;
+    area->mark_point = 0;
+    for (int i = 0; i < count && area->point > 0; i++)
+        textarea_backspace (area);
+    textarea_paste (area, text);
+    // As typing does: the composer grows with a line wrapped.
+    textarea_redraw_edit (area, rows);
 }
 
 /* --------------------------------------------------------------------------------------------- */

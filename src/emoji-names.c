@@ -86,3 +86,14 @@ emoji_by_name (const char *name)
             return names[i].symbol;
     return NULL;
 }
+
+/* --------------------------------------------------------------------------------------------- */
+
+const char *
+emoji_name_at (gsize index, const char **symbol)
+{
+    if (index >= G_N_ELEMENTS (names))
+        return NULL;
+    *symbol = names[index].symbol;
+    return names[index].name;
+}

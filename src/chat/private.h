@@ -117,6 +117,7 @@ typedef struct
     WTable *files;
     widget_mouse_cb_fn files_mouse;
     WTable *members;
+    WListbox *hints;    // what the composer may be completed with
     chat_tab_t tab;
     int files_pages;
     GPtrArray *found;  // mm_found_t of the demo
@@ -247,6 +248,15 @@ void chat_view_file (const char *path);
 void chat_open_file (const char *file_id);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);
+
+/* hints.c */
+void chat_hints_new (WGroup *g);
+void chat_hints_done (void);
+void chat_hints_load_colors (void);
+void chat_hints_update (void);
+void chat_hints_hide (void);
+void chat_hints_redraw (void);
+gboolean chat_hints_key (int key);
 
 /* members.c */
 void chat_members_update (void);

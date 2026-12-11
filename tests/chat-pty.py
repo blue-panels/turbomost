@@ -1669,6 +1669,46 @@ def exercise_markdown(executable, skins):
 
         try:
             chat.header("# general")
+            # What is typed is completed: @people with their names, ~channels and :emoji:, by Tab.
+            for typed, row, done in (("@an", "@anna  Анна И.", "@anna "), ("~de", "~dev  # dev", "~dev "),
+                                     (":thu", "\U0001f44d  :thumbsup:", ":thumbsup: ")):
+                chat.send(typed)
+                shown(row)
+                chat.send("\t")
+                shown(row, False)
+                chat.until(lambda: chat.text("input").startswith(done), f"{typed!r} was not completed")
+                chat.send("\x7f" * len(done))
+                chat.until(lambda: chat.text("input").strip() in ("", "Message"), "The composer was not emptied")
+            # Down chooses the next row, and Tab puts that one; a name in Cyrillic is found too.
+            chat.send("@")
+            shown("@boris  Борис П.")
+            first = next(line for line in chat.screen.display if "@anna  Анна И." in line or "@boris  Борис П." in line)
+            chat.send("\x1b[B")
+            time.sleep(0.2)
+            chat.send("\t")
+            second = "@boris " if "@anna" in first else "@anna "
+            chat.until(lambda: chat.text("input").startswith(second), "Down did not choose the next row")
+            chat.send("\x7f" * len(second) + "@Ан")
+            shown("@anna  Анна И.")
+            # A double click puts the row and leaves the window open.
+            y = next(y for y, line in enumerate(chat.screen.display) if "@anna  Анна И." in line)
+            x = chat.screen.display[y].index("@anna") + 2
+            chat.click(x, y + 1)
+            chat.click(x, y + 1)
+            chat.until(lambda: chat.text("input").startswith("@anna "), "A double click did not put the row")
+            assert chat.process.poll() is None
+            chat.send("\x7f" * len("@anna "))
+            chat.until(lambda: chat.text("input").strip() in ("", "Message"), "The composer was not emptied")
+            # Esc closes the list and keeps what is typed; a colon in the time of a day opens none.
+            chat.send("@an")
+            shown("@anna  Анна И.")
+            chat.send("\x1b")
+            shown("@anna  Анна И.", False)
+            chat.send("\x7f" * 3 + "at 12:30")
+            time.sleep(0.3)
+            assert not any(":thumbsup:" in line for line in chat.screen.display)
+            chat.send("\x7f" * 8)
+
             # A channel with an alert of its own, every message told of, has its name in magenta.
             chat.click(chat.cell_column(0, "Channel") + 1, 1)
             shown("Notifications...")

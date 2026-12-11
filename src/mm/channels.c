@@ -637,6 +637,7 @@ mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array)
             continue;
         full = mm_full_name (object);
         g_ptr_array_add (people, member_new (id, name, full));
+        ((member_t *) g_ptr_array_index (people, people->len - 1))->display = mm_display_name (object);
         mm_remember_person (session, id, object);
     }
 

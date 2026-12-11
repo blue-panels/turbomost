@@ -17,6 +17,7 @@
 
 #include "src/browser.h"
 #include "src/emoji-names.h"
+#include "src/message-text.h"
 #include "src/feed/feed.h"
 #include "src/fuzzy.h"
 #include "src/keymap.h"

@@ -31,7 +31,7 @@ main (int argc, char **argv)
 {
     g_autoptr (GError) error = NULL;
     gint64 t0 = g_get_monotonic_time ();
-    md_renderer_t *r = md_renderer_new (argv[1], &error);
+    md_renderer_t *r = md_renderer_new (argv[1], NULL, &error);
     printf ("start of the engine: %.1f ms\n", (g_get_monotonic_time () - t0) / 1000.0);
     for (int a = 2; a < argc; a++)
     {

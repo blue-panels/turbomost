@@ -3,6 +3,9 @@
 #include <config.h>
 
 #include "src/feed/private.h"
+#ifdef HAVE_LUA_MARKDOWN
+#include "src/markdown/message.h"
+#endif
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -611,6 +614,15 @@ feed_apply_skin (WFeed *f)
     g_free (f->file_char);
     f->file_char = mc_skin_get ("widget-editor", "chat-file-char", "+");
     f->quote_char[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_VERT], f->quote_char)] = '\0';
+#ifdef HAVE_LUA_MARKDOWN
+    {
+        char horiz[7], cross[7];
+
+        horiz[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_HORIZ], horiz)] = '\0';
+        cross[g_unichar_to_utf8 (mc_tty_frm[MC_TTY_FRM_CROSS], cross)] = '\0';
+        md_message_set_glyphs (f->bullet_char, f->quote_char, horiz, cross);
+    }
+#endif
     scrollbar_set_look (f->bar, &mc_skin_scrollbar_vert);
     feed_layout (f);
 }

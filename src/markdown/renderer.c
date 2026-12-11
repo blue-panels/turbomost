@@ -28,8 +28,20 @@ md_renderer_error (GError **error, lua_State *lua, const char *what)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* A glyph of the config of the engine, on the top of the stack, when one is given */
+static void
+md_renderer_glyph (lua_State *lua, const char *name, const char *glyph)
+{
+    if (glyph == NULL || *glyph == '\0')
+        return;
+    lua_pushstring (lua, glyph);
+    lua_setfield (lua, -2, name);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 md_renderer_t *
-md_renderer_new (const char *lib_dir, GError **error)
+md_renderer_new (const char *lib_dir, const md_glyphs_t *glyphs, GError **error)
 {
     // The libraries the drawing needs, and none that reaches files or programs
     static const luaL_Reg libraries[] = {
@@ -55,6 +67,41 @@ md_renderer_new (const char *lib_dir, GError **error)
     lua_setfield (renderer->lua, -2, "cpath");
     lua_pop (renderer->lua, 1);
 
+    // The settings of the engine for a feed of messages, made through its config, not its files
+    lua_getglobal (renderer->lua, "require");
+    lua_pushstring (renderer->lua, "config");
+    if (lua_pcall (renderer->lua, 1, 1, 0) != LUA_OK)
+    {
+        md_renderer_error (error, renderer->lua, "lua-markdown");
+        md_renderer_free (renderer);
+        return NULL;
+    }
+    // A link opens at a click: its address after the text is only noise.
+    lua_pushboolean (renderer->lua, 0);
+    lua_setfield (renderer->lua, -2, "SHOW_LINK_TARGET");
+    // The text takes the width of the feed, which is no page of a document.
+    lua_pushinteger (renderer->lua, 100000);
+    lua_setfield (renderer->lua, -2, "MAX_WIDTH");
+    // A block of code is told from the text by a background; with no mc to ask for a shade of
+    // the skin, the feed sets one, and draws it in the colors of its own skin.
+    lua_pushstring (renderer->lua, "100");
+    lua_setfield (renderer->lua, -2, "CODE_BG");
+    // A block of code is as wide as its code, not wider than a narrow pane.
+    lua_pushinteger (renderer->lua, 0);
+    lua_setfield (renderer->lua, -2, "CODE_MIN");
+    // The glyphs of the skin, as the frames around have them. The modules take them as they load.
+    if (glyphs != NULL && glyphs->bullet != NULL)
+    {
+        lua_getfield (renderer->lua, -1, "BULLETS");
+        lua_pushstring (renderer->lua, glyphs->bullet);
+        lua_rawseti (renderer->lua, -2, 1);
+        lua_pop (renderer->lua, 1);
+    }
+    md_renderer_glyph (renderer->lua, "BOX_V", glyphs != NULL ? glyphs->vert : NULL);
+    md_renderer_glyph (renderer->lua, "BOX_H", glyphs != NULL ? glyphs->horiz : NULL);
+    md_renderer_glyph (renderer->lua, "BOX_X", glyphs != NULL ? glyphs->cross : NULL);
+    lua_pop (renderer->lua, 1);
+
     lua_getglobal (renderer->lua, "require");
     lua_pushstring (renderer->lua, "document");
     if (lua_pcall (renderer->lua, 1, 1, 0) != LUA_OK)
@@ -67,18 +114,6 @@ md_renderer_new (const char *lib_dir, GError **error)
     renderer->render = luaL_ref (renderer->lua, LUA_REGISTRYINDEX);
     lua_pop (renderer->lua, 1);
 
-    // A link opens at a click in the feed: its address after the text is only noise there.
-    lua_getglobal (renderer->lua, "require");
-    lua_pushstring (renderer->lua, "config");
-    if (lua_pcall (renderer->lua, 1, 1, 0) != LUA_OK)
-    {
-        md_renderer_error (error, renderer->lua, "lua-markdown");
-        md_renderer_free (renderer);
-        return NULL;
-    }
-    lua_pushboolean (renderer->lua, 0);
-    lua_setfield (renderer->lua, -2, "SHOW_LINK_TARGET");
-    lua_pop (renderer->lua, 1);
     return renderer;
 }
 
@@ -100,7 +135,19 @@ md_renderer_render (md_renderer_t *renderer, const char *markdown, int width, GE
         md_renderer_error (error, lua, "Markdown");
         return NULL;
     }
-    text = g_strdup (lua_tostring (lua, -1) != NULL ? lua_tostring (lua, -1) : "");
+    {
+        // The text is taken whole: a NUL in it, as &#0; gives, would end it there.
+        gsize len = 0;
+        const char *drawn = lua_tolstring (lua, -1, &len);
+        GString *whole = g_string_sized_new (len);
+
+        for (gsize i = 0; drawn != NULL && i < len; i++)
+            if (drawn[i] == '\0')
+                g_string_append (whole, "\xef\xbf\xbd");
+            else
+                g_string_append_c (whole, drawn[i]);
+        text = g_string_free (whole, FALSE);
+    }
     lua_pop (lua, 1);
     return text;
 }

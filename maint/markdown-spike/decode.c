@@ -8,7 +8,7 @@ main (int argc, char **argv)
 {
     g_autoptr (GError) error = NULL;
     g_autofree char *text = NULL;
-    md_renderer_t *r = md_renderer_new (argv[1], &error);
+    md_renderer_t *r = md_renderer_new (argv[1], NULL, &error);
     g_file_get_contents (argv[2], &text, NULL, NULL);
     g_autofree char *out = md_renderer_render (r, text, atoi (argv[3]), &error);
     g_autoptr (GPtrArray) lines = tt_decode (out);

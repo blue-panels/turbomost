@@ -9,3 +9,5 @@ option('nls', type: 'feature', value: 'auto',
 option('assert', type: 'boolean', value: true,
        description: 'Keep the GLib assertions')
 
+option('lua_markdown', type: 'feature', value: 'auto',
+       description: 'Draw the messages with lua-markdown of mcommander, which needs Lua 5.4')

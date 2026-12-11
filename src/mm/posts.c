@@ -148,6 +148,62 @@ mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* reaction_added and reaction_removed: the reaction is a JSON string of its own. */
+void
+mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added)
+{
+    JsonNode *node = json_object_get_member (root, "broadcast");
+    JsonObject *broadcast = node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+    const char *text = mm_json_string (data, "reaction");
+    g_autoptr (JsonParser) parser = json_parser_new ();
+    JsonObject *reaction;
+    const char *post_id, *user_id, *name, *channel_id;
+    channel_t *channel;
+    post_t *post;
+
+    if (text == NULL || !json_parser_load_from_data (parser, text, -1, NULL)
+        || !JSON_NODE_HOLDS_OBJECT (json_parser_get_root (parser)))
+        return;
+    reaction = json_node_get_object (json_parser_get_root (parser));
+    post_id = mm_json_string (reaction, "post_id");
+    user_id = mm_json_string (reaction, "user_id");
+    name = mm_json_string (reaction, "emoji_name");
+    channel_id = broadcast != NULL ? mm_json_string (broadcast, "channel_id") : NULL;
+    channel = channel_id != NULL ? mm_find_channel (session, channel_id) : NULL;
+    post = channel != NULL && post_id != NULL ? mm_find_post (channel, post_id, NULL) : NULL;
+    if (post == NULL || user_id == NULL || name == NULL || *name == '\0')
+        return;
+
+    for (guint i = 0; post->reactions != NULL && i < post->reactions->len; i++)
+    {
+        const post_reaction_t *each = g_ptr_array_index (post->reactions, i);
+
+        // A reaction is there once, whatever comes twice.
+        if (strcmp (each->name, name) == 0 && strcmp (each->user_id, user_id) == 0)
+        {
+            if (added)
+                return;
+            g_ptr_array_remove_index (post->reactions, i);
+            break;
+        }
+    }
+    if (added)
+    {
+        if (post->reactions == NULL)
+            post->reactions = g_ptr_array_new_with_free_func (post_reaction_free);
+        g_ptr_array_add (post->reactions, post_reaction_new (name, user_id));
+    }
+    if (post->reactions != NULL && post->reactions->len == 0)
+        g_clear_pointer (&post->reactions, g_ptr_array_unref);
+    // The server changes the time of the post with it: a copy older than the reaction does not
+    // take it away again.
+    post->update_ms = MAX (post->update_ms, MAX (mm_json_integer (reaction, "create_at"),
+                                                 MAX (mm_json_integer (reaction, "update_at"),
+                                                      mm_json_integer (reaction, "delete_at"))));
+    session->notify (MM_POST, channel, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
 gboolean
 mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base)
 {
@@ -182,6 +238,12 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         {
             g_clear_pointer (&existing->files, g_ptr_array_unref);
             existing->files = g_steal_pointer (&post->files);
+        }
+        // A reaction changes the time of the post: the newer one has them all.
+        if (pending || post->update_ms >= existing->update_ms)
+        {
+            g_clear_pointer (&existing->reactions, g_ptr_array_unref);
+            existing->reactions = g_steal_pointer (&post->reactions);
         }
         existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
         if (post->deleted)

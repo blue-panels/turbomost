@@ -55,7 +55,16 @@ chat_demo (void)
     c->members = chat_demo_members ();
 
     c = channel_add ("# dev");
-    g_ptr_array_add (c->posts, post_new (now - 3000000, "boris", "Кто сломал сборку?"));
+    {
+        post_t *question = post_new (now - 3000000, "boris", "Кто сломал сборку?");
+
+        // Reactions, as Mattermost shows them
+        question->reactions = g_ptr_array_new_with_free_func (post_reaction_free);
+        g_ptr_array_add (question->reactions, post_reaction_new ("confused", "anna"));
+        g_ptr_array_add (question->reactions, post_reaction_new ("+1", "anna"));
+        g_ptr_array_add (question->reactions, post_reaction_new ("confused", "ilia"));
+        g_ptr_array_add (c->posts, question);
+    }
     c->members = chat_demo_members ();
     channel_add ("@ anna");
 

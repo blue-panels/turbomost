@@ -358,3 +358,48 @@ feed_post_text (WFeed *f, const post_t *post, int width, int *text_row)
         else
             feed_wrap (f, *line, width, post, text_row);
 }
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_post_reactions (WFeed *f, const post_t *post, int width, int *text_row)
+{
+    g_autoptr (GPtrArray) names = g_ptr_array_new ();
+    g_autoptr (GArray) counts = g_array_new (FALSE, TRUE, sizeof (guint));
+    g_autoptr (GString) line = g_string_new (NULL);
+
+    // Each emoji once, with how many chose it, in the order they came
+    for (guint i = 0; i < post->reactions->len; i++)
+    {
+        const char *name = ((const post_reaction_t *) g_ptr_array_index (post->reactions, i))->name;
+        guint index;
+
+        for (index = 0; index < names->len; index++)
+            if (strcmp (g_ptr_array_index (names, index), name) == 0)
+                break;
+        if (index == names->len)
+        {
+            const guint zero = 0;
+
+            g_ptr_array_add (names, (gpointer) name);
+            g_array_append_val (counts, zero);
+        }
+        g_array_index (counts, guint, index)++;
+    }
+    for (guint i = 0; i < names->len; i++)
+    {
+        const char *name = g_ptr_array_index (names, i);
+        const char *symbol = emoji_by_name (name);
+        g_autofree char *label = model_label (name);
+
+        if (line->len != 0)
+            g_string_append (line, "  ");
+        if (symbol != NULL)
+            g_string_append (line, symbol);
+        else
+            g_string_append_printf (line, ":%s:", label);
+        g_string_append_printf (line, " %u", g_array_index (counts, guint, i));
+    }
+    if (line->len != 0)
+        feed_wrap (f, line->str, width, post, text_row);
+}

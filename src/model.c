@@ -32,6 +32,30 @@ post_file_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+post_reaction_t *
+post_reaction_new (const char *name, const char *user_id)
+{
+    post_reaction_t *reaction = g_new (post_reaction_t, 1);
+
+    reaction->name = g_strdup (name);
+    reaction->user_id = g_strdup (user_id);
+    return reaction;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+post_reaction_free (gpointer data)
+{
+    post_reaction_t *reaction = data;
+
+    g_free (reaction->name);
+    g_free (reaction->user_id);
+    g_free (reaction);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_t *
 post_new (gint64 time_ms, const char *author, const char *text)
 {
@@ -59,6 +83,7 @@ post_free (gpointer data)
     g_free (p->author);
     g_free (p->text);
     g_clear_pointer (&p->files, g_ptr_array_unref);
+    g_clear_pointer (&p->reactions, g_ptr_array_unref);
     g_free (p);
 }
 

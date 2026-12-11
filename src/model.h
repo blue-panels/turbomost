@@ -20,6 +20,13 @@ typedef struct
     GBytes *data;  // of a file to be sent
 } post_file_t;
 
+/* One reaction of one person */
+typedef struct
+{
+    char *name;     // of the emoji, as Mattermost calls it: "+1", "smile"
+    char *user_id;
+} post_reaction_t;
+
 typedef struct
 {
     char *id;
@@ -35,11 +42,15 @@ typedef struct
     char *author;
     char *text;
     GPtrArray *files;  // post_file_t, NULL for none
+    GPtrArray *reactions;  // post_reaction_t in the order they came, NULL for none
     post_delivery_t delivery;
 } post_t;
 
 post_file_t *post_file_new (const char *id, const char *name, gint64 size);
 void post_file_free (gpointer file);
+
+post_reaction_t *post_reaction_new (const char *name, const char *user_id);
+void post_reaction_free (gpointer reaction);
 
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);

@@ -5,7 +5,7 @@ gio = dependency('gio-2.0')
 turbomost = executable('turbomost',
   'main.c', 'keymap.c', 'skin-picker.c', 'skin-color.c', 'search-window.c',
   'pick-window.c', 'notify-window.c', 'sound.c', 'notifier.c', 'tray.c', 'sound-picker.c',
-  'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'members-table.c', 'emoji-picker.c', 'clipboard.c',
+  'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'members-table.c', 'emoji-picker.c', 'emoji-names.c', 'clipboard.c',
   'browser.c', 'model.c', 'login.c', 'servers.c', 'oauth.c', 'desktop-login.c',
   'mm/api.c', 'mm/json.c', 'mm/session.c', 'mm/result.c', 'mm/ws.c', 'mm/channels.c',
   'mm/posts.c', 'mm/search.c', 'mm/notify.c',

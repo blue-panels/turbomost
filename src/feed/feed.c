@@ -82,6 +82,8 @@ feed_build_rows (WFeed *f)
         if (*p->text != '\0' || p->files == NULL)
             feed_post_text (f, p, width, &text_row);
         feed_post_files (f, p, width, &text_row);
+        if (p->reactions != NULL)
+            feed_post_reactions (f, p, width, &text_row);
         if (replies != NULL && p->id != NULL)
         {
             gpointer value = g_hash_table_lookup (replies, p->id);

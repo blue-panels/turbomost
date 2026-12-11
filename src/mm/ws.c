@@ -194,6 +194,11 @@ mm_ws_message (mm_session_t *session, const char *payload)
     }
     if (mm_ws_membership (session, event, root, data))
         return;
+    if (strcmp (event, "reaction_added") == 0 || strcmp (event, "reaction_removed") == 0)
+    {
+        mm_react (session, root, data, event[9] == 'a');
+        return;
+    }
     if (strcmp (event, "posted") != 0 && strcmp (event, "post_edited") != 0
         && strcmp (event, "post_deleted") != 0)
         return;

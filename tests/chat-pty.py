@@ -1287,6 +1287,8 @@ def exercise_files(executable, skins):
             chat.click(4, 5)
             chat.header("# dev")
             shown("From", False)
+            # The reactions under a message
+            shown("😕 2  👍 1")
             assert "[ Files ]" in chat.screen.display[1]
             chat.send("\x1bf")
             shown("No files in the messages loaded")

@@ -133,6 +133,40 @@ mm_json_post_files (JsonObject *object)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static JsonObject *
+mm_json_object (JsonObject *object, const char *member)
+{
+    JsonNode *node = object != NULL ? json_object_get_member (object, member) : NULL;
+
+    return node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static GPtrArray *
+mm_json_post_reactions (JsonObject *metadata)
+{
+    JsonArray *array = metadata != NULL ? mm_json_array (metadata, "reactions") : NULL;
+    GPtrArray *reactions = NULL;
+
+    for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *object = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        const char *name = object != NULL ? mm_json_string (object, "emoji_name") : NULL;
+        const char *user_id = object != NULL ? mm_json_string (object, "user_id") : NULL;
+
+        if (name == NULL || *name == '\0' || user_id == NULL || *user_id == '\0')
+            continue;
+        if (reactions == NULL)
+            reactions = g_ptr_array_new_with_free_func (post_reaction_free);
+        g_ptr_array_add (reactions, post_reaction_new (name, user_id));
+    }
+    return reactions;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_t *
 mm_json_post (JsonObject *object)
 {
@@ -161,6 +195,7 @@ mm_json_post (JsonObject *object)
     post->update_ms = MAX (MAX (created, deleted), MAX (post->edit_ms, mm_json_integer (object, "update_at")));
     post->deleted = deleted > 0;
     post->files = mm_json_post_files (object);
+    post->reactions = mm_json_post_reactions (mm_json_object (object, "metadata"));
     return post;
 }
 

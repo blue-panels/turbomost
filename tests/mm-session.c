@@ -449,6 +449,69 @@ test_last_post (const char *dir, const char *token)
 }
 
 static void
+react (const char *event, const char *user, const char *name)
+{
+    g_autofree char *reaction = g_strdup_printf ("{\"user_id\":\"%s\",\"post_id\":\"q1\",\"emoji_name\":\"%s\","
+                                                 "\"create_at\":1700000005000}", user, name);
+    g_autofree char *escaped = g_strescape (reaction, NULL);
+    g_autofree char *text = g_strdup_printf ("{\"event\":\"%s\",\"data\":{\"reaction\":\"%s\"},"
+                                             "\"broadcast\":{\"channel_id\":\"general\"}}", event, escaped);
+
+    ws_notify (WS_TEXT, text, ws_data);
+}
+
+static void
+test_reactions (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    static const char post[] =
+        "{\"id\":\"q1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000001000,"
+        "\"message\":\"look\",\"metadata\":{"
+        "\"embeds\":[{\"type\":\"opengraph\",\"data\":{}},{\"type\":\"permalink\",\"data\":{"
+        "\"post\":{\"id\":\"p0\",\"user_id\":\"bob\",\"create_at\":1700000000000,\"message\":\"original\"},"
+        "\"channel_display_name\":\"Town\"}}],"
+        "\"reactions\":[{\"user_id\":\"me\",\"emoji_name\":\"+1\"},{\"user_id\":\"bob\",\"emoji_name\":\"smile\"}]}}";
+    g_autofree char *escaped = g_strescape (post, NULL);
+    g_autofree char *posted = g_strdup_printf ("{\"event\":\"posted\",\"data\":{\"post\":\"%s\"},"
+                                               "\"broadcast\":{\"channel_id\":\"general\"}}", escaped);
+    const post_t *message;
+    const post_reaction_t *reaction;
+
+    memset (events, 0, sizeof (events));
+    ws_notify (WS_TEXT, posted, ws_data);
+    message = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (message->id, ==, "q1");
+
+    g_assert_cmpuint (message->reactions->len, ==, 2);
+    reaction = g_ptr_array_index (message->reactions, 0);
+    g_assert_cmpstr (reaction->name, ==, "+1");
+    g_assert_cmpstr (reaction->user_id, ==, "me");
+
+    // Reactions come and go; one that comes twice is there once.
+    react ("reaction_added", "bob", "+1");
+    react ("reaction_added", "bob", "+1");
+    g_assert_cmpuint (message->reactions->len, ==, 3);
+    react ("reaction_removed", "me", "+1");
+    g_assert_cmpuint (message->reactions->len, ==, 2);
+    reaction = g_ptr_array_index (message->reactions, 1);
+    g_assert_cmpstr (reaction->user_id, ==, "bob");
+    g_assert_cmpstr (reaction->name, ==, "+1");
+    // A copy of the post older than the reactions does not bring the old ones back.
+    ws_notify (WS_TEXT, posted, ws_data);
+    g_assert_cmpuint (message->reactions->len, ==, 2);
+    reaction = g_ptr_array_index (message->reactions, 1);
+    g_assert_cmpstr (reaction->user_id, ==, "bob");
+    g_assert_cmpstr (reaction->name, ==, "+1");
+    react ("reaction_removed", "bob", "+1");
+    react ("reaction_removed", "bob", "smile");
+    g_assert_null (message->reactions);
+    g_assert_cmpuint (events[MM_POST], >=, 5);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
+static void
 test_notice (void)
 {
     g_autofree char *text = g_strnfill (298, 'x');
@@ -1080,6 +1143,7 @@ main (void)
     test_membership (dir, token);
     test_members (dir, token);
     test_last_post (dir, token);
+    test_reactions (dir, token);
     test_notify (dir, token);
     test_notice ();
 

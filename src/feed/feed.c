@@ -436,9 +436,13 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_RESIZE:
     {
         const gboolean bottom = f->top >= feed_max_top (f);
+        const gboolean same_width = w->rect.cols == ((const WRect *) data)->cols;
 
         w->rect = *(WRect *) data;
-        feed_layout (f);
+        // The rows are made for the width alone: the window is laid out at each drawing of it,
+        // and making them again for the same width cost a feed of thousands of rows each time.
+        if (!same_width || f->rows->len == 0)
+            feed_layout (f);
         f->top = bottom ? feed_max_top (f) : MIN (f->top, feed_max_top (f));
         return MSG_HANDLED;
     }

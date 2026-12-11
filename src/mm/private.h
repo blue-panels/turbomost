@@ -162,6 +162,7 @@ gboolean mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *
 gboolean mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array);
 
 /* posts.c */
+void mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids);
 void mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added);
 void mm_view (mm_session_t *session, channel_t *channel);
 void mm_sync_channel (mm_session_t *session, channel_t *channel);

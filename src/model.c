@@ -32,6 +32,20 @@ post_file_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+void
+post_quote_free (post_quote_t *quote)
+{
+    if (quote == NULL)
+        return;
+    g_free (quote->user_id);
+    g_free (quote->author);
+    g_free (quote->text);
+    g_free (quote->channel);
+    g_free (quote);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_reaction_t *
 post_reaction_new (const char *name, const char *user_id)
 {
@@ -83,6 +97,7 @@ post_free (gpointer data)
     g_free (p->author);
     g_free (p->text);
     g_clear_pointer (&p->files, g_ptr_array_unref);
+    post_quote_free (p->quote);
     g_clear_pointer (&p->reactions, g_ptr_array_unref);
     g_free (p);
 }

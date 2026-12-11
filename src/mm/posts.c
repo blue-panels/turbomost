@@ -70,6 +70,7 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         }
         else
             g_hash_table_add (ids, post->user_id);
+        mm_name_quote (session, post->quote, ids);
         // Live events may have cached posts on either side of this one.
         while (insert < channel->posts->len
                && ((const post_t *) g_ptr_array_index (channel->posts, insert))->time_ms < post->time_ms)
@@ -145,6 +146,24 @@ mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms)
     post->time_ms = time_ms;
     if (g_ptr_array_find (channel->posts, post, &index))
         mm_insert_post (channel, g_ptr_array_steal_index (channel->posts, index));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* The name of the one quoted; one not known yet goes to the IDs to be asked for. */
+void
+mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids)
+{
+    const char *name = quote != NULL ? g_hash_table_lookup (session->users, quote->user_id) : NULL;
+
+    if (quote == NULL)
+        return;
+    if (name == NULL)
+    {
+        g_hash_table_add (ids, quote->user_id);
+        return;
+    }
+    g_free (quote->author);
+    quote->author = g_strdup (name);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -242,8 +261,14 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         // A reaction changes the time of the post: the newer one has them all.
         if (pending || post->update_ms >= existing->update_ms)
         {
+            g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
             g_clear_pointer (&existing->reactions, g_ptr_array_unref);
             existing->reactions = g_steal_pointer (&post->reactions);
+            post_quote_free (existing->quote);
+            existing->quote = g_steal_pointer (&post->quote);
+            mm_name_quote (session, existing->quote, ids);
+            mm_queue_users (session, ids);
         }
         existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
         if (post->deleted)
@@ -253,16 +278,17 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         return FALSE;
     }
 
-    if (author != NULL)
-    {
-        g_free (post->author);
-        post->author = g_strdup (author);
-    }
-    else
     {
         g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
 
-        g_hash_table_add (ids, post->user_id);
+        if (author != NULL)
+        {
+            g_free (post->author);
+            post->author = g_strdup (author);
+        }
+        else
+            g_hash_table_add (ids, post->user_id);
+        mm_name_quote (session, post->quote, ids);
         mm_queue_users (session, ids);
     }
     mm_insert_post (channel, post);

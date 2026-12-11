@@ -461,7 +461,7 @@ react (const char *event, const char *user, const char *name)
 }
 
 static void
-test_reactions (const char *dir, const char *token)
+test_quotes_reactions (const char *dir, const char *token)
 {
     mm_session_t *session = session_begin (dir, token);
     channel_t *general = session_finish (session);
@@ -482,6 +482,13 @@ test_reactions (const char *dir, const char *token)
     ws_notify (WS_TEXT, posted, ws_data);
     message = g_ptr_array_index (general->posts, general->posts->len - 1);
     g_assert_cmpstr (message->id, ==, "q1");
+
+    // The message a link shows, its author by name
+    g_assert_nonnull (message->quote);
+    g_assert_cmpstr (message->quote->text, ==, "original");
+    g_assert_cmpstr (message->quote->author, ==, "robert");
+    g_assert_cmpstr (message->quote->channel, ==, "Town");
+    g_assert_cmpint (message->quote->time_ms, ==, 1700000000000);
 
     g_assert_cmpuint (message->reactions->len, ==, 2);
     reaction = g_ptr_array_index (message->reactions, 0);
@@ -1143,7 +1150,7 @@ main (void)
     test_membership (dir, token);
     test_members (dir, token);
     test_last_post (dir, token);
-    test_reactions (dir, token);
+    test_quotes_reactions (dir, token);
     test_notify (dir, token);
     test_notice ();
 

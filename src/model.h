@@ -20,6 +20,16 @@ typedef struct
     GBytes *data;  // of a file to be sent
 } post_file_t;
 
+/* A message a link of it shows: Mattermost puts it in the one with the link. */
+typedef struct
+{
+    char *user_id;
+    char *author;   // the name, the ID until it is known
+    gint64 time_ms;
+    char *text;
+    char *channel;  // where it is, NULL if not known
+} post_quote_t;
+
 /* One reaction of one person */
 typedef struct
 {
@@ -42,6 +52,7 @@ typedef struct
     char *author;
     char *text;
     GPtrArray *files;  // post_file_t, NULL for none
+    post_quote_t *quote;   // NULL for none
     GPtrArray *reactions;  // post_reaction_t in the order they came, NULL for none
     post_delivery_t delivery;
 } post_t;
@@ -49,6 +60,7 @@ typedef struct
 post_file_t *post_file_new (const char *id, const char *name, gint64 size);
 void post_file_free (gpointer file);
 
+void post_quote_free (post_quote_t *quote);
 post_reaction_t *post_reaction_new (const char *name, const char *user_id);
 void post_reaction_free (gpointer reaction);
 

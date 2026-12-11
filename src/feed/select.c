@@ -160,8 +160,12 @@ feed_selected_text (const WFeed *f)
             g_string_append (text, row->kind != ROW_TEXT || row->join == FEED_JOIN_LINE ? "\n"
                              : row->join == FEED_JOIN_SPACE ? " " : "");
         first_row = FALSE;
-        if (feed_row_range (&from, &to, i, line, &first, &end))
-            g_string_append_len (text, line + first, end - first);
+        if (!feed_row_range (&from, &to, i, line, &first, &end))
+            continue;
+        // The bar of a quote is not in the middle of a sentence wrapped.
+        if (row->kind == ROW_TEXT && row->join != FEED_JOIN_LINE)
+            first = MAX (first, MIN (row->lead, end));
+        g_string_append_len (text, line + first, end - first);
     }
     if (text->len == 0)
     {

@@ -493,6 +493,60 @@ textarea_paste_from_clip (WTextArea *area)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Whether a character is of a word, as Ctrl and the arrows go by words */
+static gboolean
+textarea_word_char (const char *p)
+{
+    const gunichar c = g_utf8_get_char (p);
+
+    return g_unichar_isalnum (c) || c == '_';
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* To the start of the word before the cursor, or of the one after it; across lines */
+static void
+textarea_move_word (WTextArea *area, gboolean forward)
+{
+    const char *line = textarea_current_line (area);
+    int length = line == NULL ? 0 : (int) str_length (line);
+
+    if (forward && area->point >= length && area->line + 1 < (int) area->lines->len)
+    {
+        area->line++;
+        area->point = 0;
+        line = textarea_current_line (area);
+        length = line == NULL ? 0 : (int) str_length (line);
+    }
+    else if (!forward && area->point == 0 && area->line > 0)
+    {
+        area->line--;
+        line = textarea_current_line (area);
+        area->point = length = line == NULL ? 0 : (int) str_length (line);
+    }
+    if (line == NULL)
+        return;
+#define TEXTAREA_CHAR_AT(n) (line + textarea_offset (line, (n)))
+    if (forward)
+    {
+        // Past the word the cursor is in, then past what is between words
+        while (area->point < length && textarea_word_char (TEXTAREA_CHAR_AT (area->point)))
+            area->point++;
+        while (area->point < length && !textarea_word_char (TEXTAREA_CHAR_AT (area->point)))
+            area->point++;
+    }
+    else
+    {
+        while (area->point > 0 && !textarea_word_char (TEXTAREA_CHAR_AT (area->point - 1)))
+            area->point--;
+        while (area->point > 0 && textarea_word_char (TEXTAREA_CHAR_AT (area->point - 1)))
+            area->point--;
+    }
+#undef TEXTAREA_CHAR_AT
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 textarea_key (WTextArea *area, int key)
 {
@@ -506,6 +560,8 @@ textarea_key (WTextArea *area, int key)
 
         switch (plain)
         {
+        case KEY_M_CTRL | KEY_LEFT:
+        case KEY_M_CTRL | KEY_RIGHT:
         case KEY_LEFT:
         case KEY_RIGHT:
         case KEY_UP:
@@ -525,7 +581,7 @@ textarea_key (WTextArea *area, int key)
     else if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN
              || key == KEY_HOME || key == KEY_END || key == KEY_A1 || key == KEY_C1
              || key == KEY_PPAGE || key == KEY_NPAGE || key == XCTRL ('n') || key == XCTRL ('p')
-             || key == XCTRL ('a') || key == XCTRL ('e'))
+             || key == XCTRL ('e') || key == (KEY_M_CTRL | KEY_LEFT) || key == (KEY_M_CTRL | KEY_RIGHT))
         area->mark_line = -1;
 
     // a text to be read: what would change it is not its key, a letter may be a hotkey
@@ -602,7 +658,20 @@ textarea_key (WTextArea *area, int key)
         textarea_move_to_cell (area, area->cursor_row + 1, area->cursor_col);
         return MSG_HANDLED;
 
+    case KEY_M_CTRL | KEY_LEFT:
+    case KEY_M_CTRL | KEY_RIGHT:
+        textarea_move_word (area, key == (KEY_M_CTRL | KEY_RIGHT));
+        return MSG_HANDLED;
+
     case XCTRL ('a'):
+        // All the text marked, as in the fields of other programs
+        area->mark_line = 0;
+        area->mark_point = 0;
+        area->line = (int) area->lines->len - 1;
+        line = textarea_current_line (area);
+        area->point = line == NULL ? 0 : (int) str_length (line);
+        return MSG_HANDLED;
+
     case KEY_HOME:
     case KEY_A1:
         area->point = 0;

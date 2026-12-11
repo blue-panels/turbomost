@@ -220,6 +220,15 @@ def exercise(executable, skins, cols, rows):
             chat.send("\r")
             chat.until(lambda: not any("There are no new messages" in r for r in chat.screen.display),
                        "The message of Alt-U did not close")
+            # Ctrl and the arrows go by words, with Shift they mark them; Ctrl-A marks all.
+            chat.send("hello big world\x1b[1;5DX")
+            chat.until(lambda: chat.text("input").splitlines()[0].strip().startswith("hello big Xworld"),
+                       "Ctrl-Left did not go to the word before")
+            chat.send("\x7f\x1b[1;5C\x1b[1;6D\x1b[2;5~")
+            chat.until(lambda: clip.exists() and clip.read_text(encoding="utf-8") == "world",
+                       "Ctrl-Shift-Left did not mark the word")
+            chat.send("\x01\x1b[3~")
+            chat.until(lambda: chat.text("input").strip() in ("", "Message"), "Ctrl-A did not mark all the text")
             chat.header("# general")
             chat.until(lambda: lefttop + " # general \u2500" in chat.screen.display[1],
                        "The channel title needs spaces on both sides")

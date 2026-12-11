@@ -1150,6 +1150,8 @@ def exercise_files(executable, skins):
 
         try:
             chat.header("# general")
+            # :name: of an emoji in the text is the emoji, as the web client shows it
+            shown("Всем привет! 👋")
             # A picture becomes a file, for this channel only.
             clipboard({"image+png": b"\x89PNG\r\n\x1a\n" + bytes(2000)})
             chat.send("look\x16")
@@ -1292,6 +1294,10 @@ def exercise_files(executable, skins):
             shown("│ boris")
             shown("│ make -j8")
             shown("│ ~general")
+            # :name: in code stays as it is written.
+            chat.click(30, 21)
+            chat.send("`a[0:100:2]` :100:\r")
+            shown("a[0:100:2] 💯")
             assert "[ Files ]" in chat.screen.display[1]
             chat.send("\x1bf")
             shown("No files in the messages loaded")

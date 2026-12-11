@@ -43,7 +43,7 @@ chat_demo (void)
         g_ptr_array_add (c->posts, post_new (now - 86400000 + i * 400000, i % 3 ? "anna" : "boris", s));
         g_free (s);
     }
-    g_ptr_array_add (c->posts, post_new (now - 900000, "anna", "Всем привет!"));
+    g_ptr_array_add (c->posts, post_new (now - 900000, "anna", "Всем привет! :wave:"));
     g_ptr_array_add (
         c->posts,
         post_new (now - 880000, "anna",

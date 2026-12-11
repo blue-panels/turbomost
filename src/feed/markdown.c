@@ -34,6 +34,41 @@ feed_row (WFeed *f, row_kind_t kind, char *text, char *time)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* :name: of an emoji Mattermost knows, as the web client shows it; other text with colons stays */
+static char *
+feed_emoji (char *text)
+{
+    GString *out = NULL;
+    const char *copied = text;
+
+    for (const char *p = strchr (text, ':'); p != NULL; p = strchr (p + 1, ':'))
+    {
+        const gsize len = strspn (p + 1, "abcdefghijklmnopqrstuvwxyz0123456789_+-");
+        g_autofree char *name = NULL;
+        const char *symbol;
+
+        if (len == 0 || p[len + 1] != ':')
+            continue;
+        name = g_strndup (p + 1, len);
+        symbol = emoji_by_name (name);
+        if (symbol == NULL)
+            continue;
+        if (out == NULL)
+            out = g_string_new (NULL);
+        g_string_append_len (out, copied, p - copied);
+        g_string_append (out, symbol);
+        copied = p + len + 2;
+        p += len + 1;
+    }
+    if (out == NULL)
+        return text;
+    g_string_append (out, copied);
+    g_free (text);
+    return g_string_free (out, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static char *
 feed_clean (const char *text)
 {
@@ -165,6 +200,18 @@ feed_markdown_append (GString *text, GByteArray *styles, const char *part, gsize
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Text that is no code and no address: its :name: are emoji. */
+static void
+feed_markdown_text (GString *text, GByteArray *styles, const char *part, gsize length,
+                    feed_style_t style)
+{
+    g_autofree char *shown = feed_emoji (g_strndup (part, length));
+
+    feed_markdown_append (text, styles, shown, strlen (shown), style);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static gboolean
 feed_http_url (const char *target)
 {
@@ -247,7 +294,9 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
     if (!g_regex_match (f->markdown_inline, line, 0, &match)
         && base == FEED_PLAIN && text->len == 0)
     {
-        feed_wrap (f, line, width, post, text_row);
+        g_autofree char *shown = feed_emoji (g_strdup (line));
+
+        feed_wrap (f, shown, width, post, text_row);
         return;
     }
     while (g_match_info_matches (match))
@@ -255,7 +304,7 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
         int start, end;
 
         g_match_info_fetch_pos (match, 0, &start, &end);
-        feed_markdown_append (text, styles, line + offset, (gsize) (start - offset), base);
+        feed_markdown_text (text, styles, line + offset, (gsize) (start - offset), base);
         for (guint group = 1; group <= G_N_ELEMENTS (inline_styles); group++)
         {
             int first, last;
@@ -280,7 +329,7 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
 
                 if (group == LINK_LABEL)
                 {
-                    feed_markdown_append (text, styles, line + first, (gsize) (last - first), style);
+                    feed_markdown_text (text, styles, line + first, (gsize) (last - first), style);
                     feed_markdown_append (text, styles, " (", 2, base);
                 }
                 feed_markdown_append (text, styles, url, strlen (url), style);
@@ -301,8 +350,12 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
             {
                 const feed_style_t style = inline_styles[group - 1];
 
-                feed_markdown_append (text, styles, line + first, (gsize) (last - first),
-                                      style == FEED_PLAIN ? base : style);
+                // Code and a character escaped stay as they are written.
+                if (style == FEED_BOLD || style == FEED_ITALIC)
+                    feed_markdown_text (text, styles, line + first, (gsize) (last - first), style);
+                else
+                    feed_markdown_append (text, styles, line + first, (gsize) (last - first),
+                                          style == FEED_PLAIN ? base : style);
             }
             break;
         }
@@ -310,7 +363,7 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
         if (!g_match_info_next (match, NULL))
             break;
     }
-    feed_markdown_append (text, styles, line + offset, strlen (line + offset), base);
+    feed_markdown_text (text, styles, line + offset, strlen (line + offset), base);
     feed_wrap_styled (f, text->str, styles->data, links, FALSE, width, post, text_row);
 }
 

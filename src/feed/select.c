@@ -137,12 +137,53 @@ feed_draw_drag (const WFeed *f, const row_t *row, int index, int y)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The bytes of a row from @first to @end as a copy takes them: a link that shows less than its
+   address gives the address, once for all its rows. */
+static void
+feed_copy_part (GString *text, const row_t *row, const char *line, int first, int end,
+                const char **last_copy)
+{
+    int pos = first;
+
+    while (pos < end)
+    {
+        const feed_link_t *link = NULL;
+        int next = end;
+
+        for (guint i = 0; row->links != NULL && i < row->links->len; i++)
+        {
+            const feed_link_t *each = &g_array_index (row->links, feed_link_t, i);
+
+            if (each->copy == NULL)
+                continue;
+            if ((int) each->first <= pos && pos < (int) each->end)
+                link = each;
+            else if ((int) each->first > pos)
+                next = MIN (next, (int) each->first);
+        }
+        if (link != NULL)
+        {
+            if (link->copy != *last_copy)
+                g_string_append (text, link->copy);
+            *last_copy = link->copy;
+            pos = MIN ((int) link->end, end);
+            continue;
+        }
+        g_string_append_len (text, line + pos, next - pos);
+        *last_copy = NULL;
+        pos = next;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 char *
 feed_selected_text (const WFeed *f)
 {
     feed_point_t from, to;
     GString *text;
     gboolean first_row = TRUE;
+    const char *last_copy = NULL;
 
     if (!feed_drag_range (f, &from, &to))
         return NULL;
@@ -151,17 +192,31 @@ feed_selected_text (const WFeed *f)
     {
         const row_t *row = g_ptr_array_index (f->rows, i);
         g_autofree char *line = NULL;
-        int x, first, end;
+        gboolean selected, joined = FALSE;
+        int x, first = 0, end = 0;
 
         if (feed_row_is_button (row))
             continue;
         line = feed_row_line (f, row, &x);
-        if (!first_row)
+        selected = feed_row_range (&from, &to, i, line, &first, &end);
+        // The bar of a quote is not in the middle of a sentence wrapped.
+        if (selected && row->kind == ROW_TEXT && row->join != FEED_JOIN_LINE)
+            first = MAX (first, MIN (row->lead, end));
+        // A link wrapped goes on in the next row with no gap.
+        for (guint j = 0; selected && last_copy != NULL && row->links != NULL && j < row->links->len; j++)
+        {
+            const feed_link_t *link = &g_array_index (row->links, feed_link_t, j);
+
+            joined |= link->copy == last_copy && (int) link->first <= first && first < (int) link->end;
+        }
+        if (!first_row && !joined)
             g_string_append (text, row->kind != ROW_TEXT || row->join == FEED_JOIN_LINE ? "\n"
                              : row->join == FEED_JOIN_SPACE ? " " : "");
         first_row = FALSE;
-        if (feed_row_range (&from, &to, i, line, &first, &end))
-            g_string_append_len (text, line + first, end - first);
+        if (!joined)
+            last_copy = NULL;
+        if (selected)
+            feed_copy_part (text, row, line, first, end, &last_copy);
     }
     if (text->len == 0)
     {

@@ -43,7 +43,7 @@ chat_demo (void)
         g_ptr_array_add (c->posts, post_new (now - 86400000 + i * 400000, i % 3 ? "anna" : "boris", s));
         g_free (s);
     }
-    g_ptr_array_add (c->posts, post_new (now - 900000, "anna", "Всем привет!"));
+    g_ptr_array_add (c->posts, post_new (now - 900000, "anna", "Всем привет! :wave:"));
     g_ptr_array_add (
         c->posts,
         post_new (now - 880000, "anna",
@@ -55,7 +55,24 @@ chat_demo (void)
     c->members = chat_demo_members ();
 
     c = channel_add ("# dev");
-    g_ptr_array_add (c->posts, post_new (now - 3000000, "boris", "Кто сломал сборку?"));
+    {
+        post_t *question = post_new (now - 3000000, "boris", "Кто сломал сборку?");
+        post_t *answer = post_new (now - 2900000, "anna", "Вот, в общем канале:");
+
+        // Reactions and a message quoted by its link, as Mattermost shows them
+        question->reactions = g_ptr_array_new_with_free_func (post_reaction_free);
+        g_ptr_array_add (question->reactions, post_reaction_new ("confused", "anna"));
+        g_ptr_array_add (question->reactions, post_reaction_new ("+1", "anna"));
+        g_ptr_array_add (question->reactions, post_reaction_new ("confused", "ilia"));
+        answer->quote = g_new0 (post_quote_t, 1);
+        answer->quote->user_id = g_strdup ("boris");
+        answer->quote->author = g_strdup ("boris");
+        answer->quote->time_ms = now - 3100000;
+        answer->quote->text = g_strdup ("make -j8\nninja: build stopped");
+        answer->quote->channel = g_strdup ("general");
+        g_ptr_array_add (c->posts, question);
+        g_ptr_array_add (c->posts, answer);
+    }
     c->members = chat_demo_members ();
     channel_add ("@ anna");
 
@@ -203,8 +220,12 @@ chat_search_all (const char *text)
     {
         mctree_node_t *node = g_ptr_array_index (nodes, i);
 
+        // Only a jump that happens is one to come back from.
         if (node->data == found->channel)
+        {
+            chat_remember_place ();
             chat_open_node (node);
+        }
     }
     if (chat.channel != found->channel)
         return;

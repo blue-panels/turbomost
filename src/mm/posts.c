@@ -70,6 +70,7 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         }
         else
             g_hash_table_add (ids, post->user_id);
+        mm_name_quote (session, post->quote, ids);
         // Live events may have cached posts on either side of this one.
         while (insert < channel->posts->len
                && ((const post_t *) g_ptr_array_index (channel->posts, insert))->time_ms < post->time_ms)
@@ -148,6 +149,80 @@ mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* The name of the one quoted; one not known yet goes to the IDs to be asked for. */
+void
+mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids)
+{
+    const char *name = quote != NULL ? g_hash_table_lookup (session->users, quote->user_id) : NULL;
+
+    if (quote == NULL)
+        return;
+    if (name == NULL)
+    {
+        g_hash_table_add (ids, quote->user_id);
+        return;
+    }
+    g_free (quote->author);
+    quote->author = g_strdup (name);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* reaction_added and reaction_removed: the reaction is a JSON string of its own. */
+void
+mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added)
+{
+    JsonNode *node = json_object_get_member (root, "broadcast");
+    JsonObject *broadcast = node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+    const char *text = mm_json_string (data, "reaction");
+    g_autoptr (JsonParser) parser = json_parser_new ();
+    JsonObject *reaction;
+    const char *post_id, *user_id, *name, *channel_id;
+    channel_t *channel;
+    post_t *post;
+
+    if (text == NULL || !json_parser_load_from_data (parser, text, -1, NULL)
+        || !JSON_NODE_HOLDS_OBJECT (json_parser_get_root (parser)))
+        return;
+    reaction = json_node_get_object (json_parser_get_root (parser));
+    post_id = mm_json_string (reaction, "post_id");
+    user_id = mm_json_string (reaction, "user_id");
+    name = mm_json_string (reaction, "emoji_name");
+    channel_id = broadcast != NULL ? mm_json_string (broadcast, "channel_id") : NULL;
+    channel = channel_id != NULL ? mm_find_channel (session, channel_id) : NULL;
+    post = channel != NULL && post_id != NULL ? mm_find_post (channel, post_id, NULL) : NULL;
+    if (post == NULL || user_id == NULL || name == NULL || *name == '\0')
+        return;
+
+    for (guint i = 0; post->reactions != NULL && i < post->reactions->len; i++)
+    {
+        const post_reaction_t *each = g_ptr_array_index (post->reactions, i);
+
+        // A reaction is there once, whatever comes twice.
+        if (strcmp (each->name, name) == 0 && strcmp (each->user_id, user_id) == 0)
+        {
+            if (added)
+                return;
+            g_ptr_array_remove_index (post->reactions, i);
+            break;
+        }
+    }
+    if (added)
+    {
+        if (post->reactions == NULL)
+            post->reactions = g_ptr_array_new_with_free_func (post_reaction_free);
+        g_ptr_array_add (post->reactions, post_reaction_new (name, user_id));
+    }
+    if (post->reactions != NULL && post->reactions->len == 0)
+        g_clear_pointer (&post->reactions, g_ptr_array_unref);
+    // The server changes the time of the post with it: a copy older than the reaction does not
+    // take it away again.
+    post->update_ms = MAX (post->update_ms, MAX (mm_json_integer (reaction, "create_at"),
+                                                 MAX (mm_json_integer (reaction, "update_at"),
+                                                      mm_json_integer (reaction, "delete_at"))));
+    session->notify (MM_POST, channel, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
 gboolean
 mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base)
 {
@@ -183,6 +258,18 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
             g_clear_pointer (&existing->files, g_ptr_array_unref);
             existing->files = g_steal_pointer (&post->files);
         }
+        // A reaction changes the time of the post: the newer one has them all.
+        if (pending || post->update_ms >= existing->update_ms)
+        {
+            g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
+
+            g_clear_pointer (&existing->reactions, g_ptr_array_unref);
+            existing->reactions = g_steal_pointer (&post->reactions);
+            post_quote_free (existing->quote);
+            existing->quote = g_steal_pointer (&post->quote);
+            mm_name_quote (session, existing->quote, ids);
+            mm_queue_users (session, ids);
+        }
         existing->update_ms = pending ? post->update_ms : MAX (existing->update_ms, post->update_ms);
         if (post->deleted)
             channel_delete_post (channel, existing);
@@ -191,16 +278,17 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         return FALSE;
     }
 
-    if (author != NULL)
-    {
-        g_free (post->author);
-        post->author = g_strdup (author);
-    }
-    else
     {
         g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
 
-        g_hash_table_add (ids, post->user_id);
+        if (author != NULL)
+        {
+            g_free (post->author);
+            post->author = g_strdup (author);
+        }
+        else
+            g_hash_table_add (ids, post->user_id);
+        mm_name_quote (session, post->quote, ids);
         mm_queue_users (session, ids);
     }
     mm_insert_post (channel, post);
@@ -414,4 +502,33 @@ mm_session_send_files (mm_session_t *session, channel_t *channel, const char *me
     session->notify (MM_POST, channel, session->notify_data);
     mm_start_next (session);
     return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_locate (mm_session_t *session, const char *post_id)
+{
+    g_autofree char *part = mm_url_part (post_id);
+    mm_job_t *job;
+
+    if (!session->ready || session->stopped)
+    {
+        for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)
+            g_clear_pointer (&session->located[i], g_free);
+        session->located[1] = g_strdup (post_id);
+        session->notify (MM_LOCATED, NULL, session->notify_data);
+        return;
+    }
+    job = mm_queue (session, MM_LOCATE, g_strdup_printf ("/posts/%s", part), NULL, TRUE);
+    job->post_id = g_strdup (post_id);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+const char *
+mm_session_located (const mm_session_t *session, const char **post_id, const char **root_id)
+{
+    *post_id = session->located[1];
+    *root_id = session->located[2];
+    return session->located[0];
 }

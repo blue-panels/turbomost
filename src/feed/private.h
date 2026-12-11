@@ -16,6 +16,7 @@
 #include "lib/widget/scrollbar.h"
 
 #include "src/browser.h"
+#include "src/emoji-names.h"
 #include "src/feed/feed.h"
 #include "src/fuzzy.h"
 #include "src/keymap.h"
@@ -71,6 +72,7 @@ typedef struct
 {
     gsize first, end;
     char *target;
+    char *copy;  // a GRefString: what a copy takes in place of the text shown, NULL for that text
 } feed_link_t;
 
 typedef struct
@@ -83,6 +85,7 @@ typedef struct
     const post_t *post;
     int text_row;
     int join;  // how it goes on from the row before: one of feed_join_t
+    int lead;  // bytes of a frame before the text, which a wrapped row does not copy
 } row_t;
 
 struct WFeed
@@ -133,6 +136,8 @@ void feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const G
 void feed_wrap (WFeed *f, const char *line, int width, const post_t *post, int *text_row);
 void feed_post_files (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_text (WFeed *f, const post_t *post, int width, int *text_row);
+void feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row);
+void feed_post_reactions (WFeed *f, const post_t *post, int width, int *text_row);
 
 /* select.c */
 feed_point_t feed_point_at (const WFeed *f, int x, int y);

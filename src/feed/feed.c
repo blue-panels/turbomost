@@ -82,6 +82,10 @@ feed_build_rows (WFeed *f)
         if (*p->text != '\0' || p->files == NULL)
             feed_post_text (f, p, width, &text_row);
         feed_post_files (f, p, width, &text_row);
+        if (p->quote != NULL)
+            feed_post_quote (f, p, width, &text_row);
+        if (p->reactions != NULL)
+            feed_post_reactions (f, p, width, &text_row);
         if (replies != NULL && p->id != NULL)
         {
             gpointer value = g_hash_table_lookup (replies, p->id);
@@ -553,7 +557,11 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
                           (void *) (target + strlen (FEED_FILE_PREFIX)));
         }
         else if (target != NULL)
-            browser_open (target);
+        {
+            // The owner may go to another channel: the rows are made again, the row is gone.
+            if (send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_LINK, (void *) target) != MSG_HANDLED)
+                browser_open (target);
+        }
         else if (row->post != NULL)
         {
             (void) feed_clear_drag (f);

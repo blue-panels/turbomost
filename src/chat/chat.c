@@ -509,6 +509,11 @@ chat_execute (long command)
         chat_show_tab (chat.tab == CHAT_TAB_FILES ? CHAT_TAB_MESSAGES : CHAT_TAB_FILES);
         return MSG_HANDLED;
 
+    case CK_ChatBack:
+    case CK_ChatForward:
+        chat_history_step (command == CK_ChatBack ? -1 : 1);
+        return MSG_HANDLED;
+
     case CK_ChatMembers:
         chat_show_tab (chat.tab == CHAT_TAB_MEMBERS ? CHAT_TAB_MESSAGES : CHAT_TAB_MEMBERS);
         return MSG_HANDLED;
@@ -665,6 +670,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             && parm == FEED_NOTIFY_COPY)
         {
             chat_copy_text (data);
+            return MSG_HANDLED;
+        }
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed)
+             || sender == WIDGET (chat.preview))
+            && parm == FEED_NOTIFY_LINK)
+        {
+            chat_open_link (data);
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.feed))
@@ -864,6 +876,10 @@ chat_run (void)
     g_free (chat.goto_id);
     g_free (chat.show_path);
     g_free (chat.open_path);
+    g_free (chat.link_url);
+    g_free (chat.link_post);
+    g_clear_pointer (&chat.back, g_ptr_array_unref);
+    g_clear_pointer (&chat.forward, g_ptr_array_unref);
     g_ptr_array_unref (chat.found);
     g_ptr_array_unref (chat.merged);
     g_hash_table_unref (chat.edits);

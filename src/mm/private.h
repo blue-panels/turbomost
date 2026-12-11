@@ -41,6 +41,7 @@ typedef enum
     MM_CREATE,
     MM_DIRECT,
     MM_LEAVE,
+    MM_LOCATE,         // the channel of a message
     MM_CHANNEL_USERS,  // the members of a channel, a page at a time
 } mm_operation_t;
 
@@ -118,6 +119,7 @@ struct mm_session_t
     GHashTable *full_names; // "First Last (email)"
     char *me;
     char *me_handle;     // which mentions name
+    char *located[3];    // the channel, the message and the root of the last one located
     channel_t *selected;
     gint64 retry_at;
     gboolean stopped;
@@ -162,6 +164,8 @@ gboolean mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *
 gboolean mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array);
 
 /* posts.c */
+void mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids);
+void mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added);
 void mm_view (mm_session_t *session, channel_t *channel);
 void mm_sync_channel (mm_session_t *session, channel_t *channel);
 void mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts);

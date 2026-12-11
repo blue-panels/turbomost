@@ -180,6 +180,13 @@ mm_refresh_names (mm_session_t *session)
                 post->author = g_strdup (name);
                 changed = TRUE;
             }
+            name = post->quote != NULL ? g_hash_table_lookup (session->users, post->quote->user_id) : NULL;
+            if (name != NULL && g_strcmp0 (name, post->quote->author) != 0)
+            {
+                g_free (post->quote->author);
+                post->quote->author = g_strdup (name);
+                changed = TRUE;
+            }
         }
         if (changed)
             session->notify (MM_POST, channel, session->notify_data);

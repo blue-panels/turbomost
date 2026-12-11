@@ -47,6 +47,7 @@ mm_job_may_be_denied (const mm_job_t *job)
 {
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
+        || job->operation == MM_LOCATE
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
 }
@@ -149,6 +150,14 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         job->channel->loading = FALSE;
     if (job->operation == MM_CHANNEL_USERS)
         session->notify (MM_PEOPLE, job->channel, session->notify_data);
+    if (job->operation == MM_LOCATE)
+    {
+        for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)
+            g_clear_pointer (&session->located[i], g_free);
+        // Which message was not found
+        session->located[1] = g_strdup (job->post_id);
+        session->notify (MM_LOCATED, NULL, session->notify_data);
+    }
     if (job->operation == MM_EDIT)
         session->notify (MM_EDIT_FAILED, job->channel, session->notify_data);
     if (job->pending != NULL && job->pending->delivery != POST_DELIVERED)
@@ -532,6 +541,8 @@ mm_session_free (mm_session_t *session)
     g_free (session->host);
     g_free (session->me);
     g_free (session->me_handle);
+    for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)
+        g_free (session->located[i]);
     g_free (session);
 }
 

@@ -519,6 +519,37 @@ test_quotes_reactions (const char *dir, const char *token)
 }
 
 static void
+test_locate (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    const char *post_id, *root_id;
+
+    (void) session_finish (session);
+    memset (events, 0, sizeof (events));
+
+    // A reply of a channel: the channel and the root of its thread
+    mm_session_locate (session, "r1");
+    respond ("GET", "/posts/r1", 200,
+             "{\"id\":\"r1\",\"channel_id\":\"direct\",\"root_id\":\"t1\",\"user_id\":\"bob\","
+             "\"create_at\":1700000000000,\"message\":\"here\"}");
+    g_assert_cmpuint (events[MM_LOCATED], ==, 1);
+    g_assert_cmpstr (mm_session_located (session, &post_id, &root_id), ==, "direct");
+    g_assert_cmpstr (post_id, ==, "r1");
+    g_assert_cmpstr (root_id, ==, "t1");
+
+    // One the user may not see is not found, and the session goes on.
+    mm_session_locate (session, "x1");
+    respond ("GET", "/posts/x1", 403, "{}");
+    g_assert_cmpuint (events[MM_LOCATED], ==, 2);
+    g_assert_null (mm_session_located (session, &post_id, &root_id));
+    // It tells which one was not found.
+    g_assert_cmpstr (post_id, ==, "x1");
+    g_assert_true (mm_session_ready (session));
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
+static void
 test_notice (void)
 {
     g_autofree char *text = g_strnfill (298, 'x');
@@ -1151,6 +1182,7 @@ main (void)
     test_members (dir, token);
     test_last_post (dir, token);
     test_quotes_reactions (dir, token);
+    test_locate (dir, token);
     test_notify (dir, token);
     test_notice ();
 

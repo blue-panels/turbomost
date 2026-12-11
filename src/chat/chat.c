@@ -667,6 +667,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             chat_copy_text (data);
             return MSG_HANDLED;
         }
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed)
+             || sender == WIDGET (chat.preview))
+            && parm == FEED_NOTIFY_LINK)
+        {
+            chat_open_link (data);
+            return MSG_HANDLED;
+        }
         if (sender == WIDGET (chat.feed))
         {
             if (data != NULL)
@@ -864,6 +871,8 @@ chat_run (void)
     g_free (chat.goto_id);
     g_free (chat.show_path);
     g_free (chat.open_path);
+    g_free (chat.link_url);
+    g_free (chat.link_post);
     g_ptr_array_unref (chat.found);
     g_ptr_array_unref (chat.merged);
     g_hash_table_unref (chat.edits);

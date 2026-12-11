@@ -14,6 +14,9 @@
 #define FEED_NOTIFY_FILE 1
 /* The data is the text just selected with the mouse, to be copied. */
 #define FEED_NOTIFY_COPY 2
+/* The data is the address of a link clicked; the feed opens it in the browser unless the owner
+   takes it. */
+#define FEED_NOTIFY_LINK 3
 
 /* The feed of a channel: posts of any height, wrapped to the width, the newest at the bottom */
 typedef struct WFeed WFeed;

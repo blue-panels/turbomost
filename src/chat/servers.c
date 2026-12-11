@@ -153,6 +153,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat_notice (channel, mm_session_notice (server->session));
     if (event == MM_CHOICES)
         pick_window_update ();
+    if (event == MM_LOCATED)
+        chat_link_located (server);
     if (event == MM_PEOPLE)
         chat_members_changed (channel);
     if (event == MM_FOUND)

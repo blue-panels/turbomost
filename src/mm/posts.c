@@ -503,3 +503,32 @@ mm_session_send_files (mm_session_t *session, channel_t *channel, const char *me
     mm_start_next (session);
     return TRUE;
 }
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_locate (mm_session_t *session, const char *post_id)
+{
+    g_autofree char *part = mm_url_part (post_id);
+    mm_job_t *job;
+
+    if (!session->ready || session->stopped)
+    {
+        for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)
+            g_clear_pointer (&session->located[i], g_free);
+        session->located[1] = g_strdup (post_id);
+        session->notify (MM_LOCATED, NULL, session->notify_data);
+        return;
+    }
+    job = mm_queue (session, MM_LOCATE, g_strdup_printf ("/posts/%s", part), NULL, TRUE);
+    job->post_id = g_strdup (post_id);
+    mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+const char *
+mm_session_located (const mm_session_t *session, const char **post_id, const char **root_id)
+{
+    *post_id = session->located[1];
+    *root_id = session->located[2];
+    return session->located[0];
+}

@@ -23,6 +23,7 @@ typedef enum
     MM_OPENED,         // a channel joined, made or asked for
     MM_CHANNEL_FAILED, // one that could not be joined, made or left
     MM_PEOPLE,         // the members of a channel came, or did not
+    MM_LOCATED,        // where a message asked for is, or that it is not to be found
     MM_POST,
 } mm_event_t;
 
@@ -83,6 +84,11 @@ void mm_session_leave (mm_session_t *session, channel_t *channel);
 void mm_session_members (mm_session_t *session, channel_t *channel);
 /* Whether the members of the channel are asked for */
 gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *channel);
+/* Ask where a message is. MM_LOCATED tells of the answer. */
+void mm_session_locate (mm_session_t *session, const char *post_id);
+/* The channel of the message MM_LOCATED told of, NULL if it was not found; with the ID of the
+   message asked for, and the first one of its thread, NULL for none */
+const char *mm_session_located (const mm_session_t *session, const char **post_id, const char **root_id);
 /* Search all teams. Empty terms drop what was found. MM_FOUND tells of the results. */
 void mm_session_search (mm_session_t *session, const char *terms);
 /* mm_found_t, the newest first; busy while more may come */

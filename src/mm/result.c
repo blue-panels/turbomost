@@ -246,6 +246,25 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         return mm_add_choices (session, job, array);
     case MM_CHANNEL_USERS:
         return mm_add_members (session, job, array);
+    case MM_LOCATE:
+    {
+        post_t *post = object != NULL ? mm_json_post (object) : NULL;
+
+        if (post == NULL || post->channel_id == NULL)
+        {
+            if (post != NULL)
+                post_free (post);
+            return FALSE;
+        }
+        for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)
+            g_clear_pointer (&session->located[i], g_free);
+        session->located[0] = g_strdup (post->channel_id);
+        session->located[1] = g_strdup (post->id);
+        session->located[2] = g_strdup (post->root_id);
+        post_free (post);
+        session->notify (MM_LOCATED, NULL, session->notify_data);
+        return TRUE;
+    }
     case MM_LEAVE:
         mm_drop_channel (session, job->channel);
         return TRUE;

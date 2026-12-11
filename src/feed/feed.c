@@ -557,7 +557,11 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
                           (void *) (target + strlen (FEED_FILE_PREFIX)));
         }
         else if (target != NULL)
-            browser_open (target);
+        {
+            // The owner may go to another channel: the rows are made again, the row is gone.
+            if (send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_LINK, (void *) target) != MSG_HANDLED)
+                browser_open (target);
+        }
         else if (row->post != NULL)
         {
             (void) feed_clear_drag (f);

@@ -116,6 +116,8 @@ typedef struct
     gboolean pick_people;
     char *show_path;   // a picture to be shown when the dialog is idle
     char *goto_id;     // a post to select when its thread is loaded
+    char *link_url;    // of a message asked for, opened in the browser if it is not found
+    char *link_post;   // its ID: an answer about another one is not for it
     char *edit_id;
     char *edit_draft;
     char *saving_id;
@@ -233,6 +235,11 @@ void chat_go_to_file_post (void);
 void chat_members_update (void);
 void chat_members_changed (const channel_t *channel);
 void chat_open_member (void);
+
+/* links.c */
+gboolean chat_open_post (channel_t *channel, const char *id, const char *root_id);
+void chat_open_link (const char *url);
+void chat_link_located (const chat_server_t *server);
 
 /* search.c */
 void chat_demo (void);

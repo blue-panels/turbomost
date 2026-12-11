@@ -41,6 +41,7 @@ typedef enum
     MM_CREATE,
     MM_DIRECT,
     MM_LEAVE,
+    MM_LOCATE,         // the channel of a message
     MM_CHANNEL_USERS,  // the members of a channel, a page at a time
 } mm_operation_t;
 
@@ -118,6 +119,7 @@ struct mm_session_t
     GHashTable *full_names; // "First Last (email)"
     char *me;
     char *me_handle;     // which mentions name
+    char *located[3];    // the channel, the message and the root of the last one located
     channel_t *selected;
     gint64 retry_at;
     gboolean stopped;

@@ -118,6 +118,34 @@ listbox_draw_bar (WListbox *l, int color)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The text of an item with its mark in a color of its own, where the text fits so that the mark
+   is still where it was */
+static void
+listbox_draw_marked (const char *text, int cols, const WLEntry *e, int normalc)
+{
+    char *fitted = g_strdup (str_fit_to_term (text, cols, J_LEFT_FIT));
+    const size_t first = (size_t) e->mark_first, end = (size_t) e->mark_end;
+
+    if (end <= strlen (fitted) && strncmp (fitted, text, end) == 0 && first <= end)
+    {
+        char *part = g_strndup (fitted, first);
+
+        tty_print_string (part);
+        g_free (part);
+        tty_setcolor (e->mark_color);
+        part = g_strndup (fitted + first, end - first);
+        tty_print_string (part);
+        g_free (part);
+        tty_setcolor (normalc);
+        tty_print_string (fitted + end);
+    }
+    else
+        tty_print_string (fitted);
+    g_free (fitted);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 listbox_draw (WListbox *l, gboolean focused)
 {
@@ -154,6 +182,7 @@ listbox_draw (WListbox *l, gboolean focused)
         const char *text = "";
         gboolean is_sel;
         gboolean emphasis = FALSE;
+        const WLEntry *entry = NULL;
 
         is_sel = (pos == l->current && sel_line == -1);
         if (is_sel)
@@ -165,6 +194,7 @@ listbox_draw (WListbox *l, gboolean focused)
 
             text = e->text;
             emphasis = e->emphasis;
+            entry = e;
             le = g_list_next (le);
             pos++;
         }
@@ -178,7 +208,10 @@ listbox_draw (WListbox *l, gboolean focused)
 
         widget_gotoyx (l, i, 1);
 
-        tty_print_string (str_fit_to_term (text, w->cols - 2, J_LEFT_FIT));
+        if (entry != NULL && entry->mark_color != 0 && !is_sel && !disabled && !emphasis)
+            listbox_draw_marked (text, w->cols - 2, entry, normalc);
+        else
+            tty_print_string (str_fit_to_term (text, w->cols - 2, J_LEFT_FIT));
     }
 
     l->cursor_y = MAX (0, sel_line);
@@ -821,6 +854,23 @@ listbox_set_emphasis (WListbox *l, int pos, gboolean emphasis)
 /* --------------------------------------------------------------------------------------------- */
 
 void
+listbox_set_mark (WListbox *l, int pos, int first, int end, int color)
+{
+    GList *le = l->list != NULL ? g_queue_peek_nth_link (l->list, (guint) pos) : NULL;
+
+    if (le != NULL)
+    {
+        WLEntry *e = LENTRY (le->data);
+
+        e->mark_first = first;
+        e->mark_end = end;
+        e->mark_color = color;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
 listbox_search_stop (WListbox *l)
 {
     if (l->search == NULL)
@@ -1133,6 +1183,8 @@ listbox_add_item_take (WListbox *l, listbox_append_t pos, int hotkey, char *text
     entry->free_data = free_data;
     entry->hotkey = hotkey;
     entry->emphasis = FALSE;
+    entry->mark_color = 0;
+    entry->mark_first = entry->mark_end = 0;
 
     listbox_add_entry (l, entry, pos);
 

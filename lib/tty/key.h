@@ -48,6 +48,10 @@
    tty_kitty_modifiers () gives them. */
 #define MCKEY_MODIFIERS -7
 
+/* No key: the window of the terminal got or lost the focus, where the program asked to be told
+   (tty_report_focus ()). tty_window_focused () tells which. */
+#define MCKEY_FOCUS -8
+
 /* A kitty key event mc has no key code for: a release, a media key, a key with Super. The
    widget that wants it reads it with tty_key_event (). */
 #define KEY_KITTY_EVENT 0xFFF
@@ -188,6 +192,11 @@ void disable_bracketed_paste (void);
 /* Kitty keyboard protocol, if the terminal knows it, else the Win32 input mode of Windows
    Terminal, if it knows that */
 void enable_kitty_keyboard (void);
+/* Ask the terminal to tell of the focus of its window, where it speaks the protocol of kitty or
+   the Win32 input mode; elsewhere the window stays focused. */
+void tty_report_focus (void);
+/* Whether the window of the terminal has the focus, as it told last */
+gboolean tty_window_focused (void);
 void disable_kitty_keyboard (void);
 /* Ask the terminal for the kitty flags 2, 8 and 16 in @flags on top of mc's own, or for no more */
 void tty_kitty_keyboard_want (guint flags);

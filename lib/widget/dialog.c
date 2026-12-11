@@ -612,6 +612,11 @@ dlg_process_event (WDialog *h, int key, Gpm_Event *event)
         dlg_check_modifiers (h);
         break;
 
+    // The window of the terminal got or lost the focus: the dialog is told, no widget.
+    case MCKEY_FOCUS:
+        (void) send_message (h, NULL, MSG_NOTIFY, MCKEY_FOCUS, NULL);
+        break;
+
     case MCKEY_PASTE:
     {
         GString *text = tty_paste_take ();

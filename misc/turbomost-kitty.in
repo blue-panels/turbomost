@@ -17,5 +17,7 @@ if [ -n "$shell" ]; then
     SHELL=$shell
     export SHELL
 fi
-exec kitty --config "$settings" --class turbomost --name turbomost --title turbomost \
+# No --title: kitty would keep it over the one turbomost sets, "(3) turbomost" for messages to
+# be told of.
+exec kitty --config "$settings" --class turbomost --name turbomost \
     @bindir@/turbomost "$@"

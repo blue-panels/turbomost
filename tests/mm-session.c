@@ -549,6 +549,62 @@ test_locate (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+/* A message of @user to @channel by the WebSocket */
+static void
+post_by_ws (const char *id, const char *channel, const char *user)
+{
+    g_autofree char *post = g_strdup_printf ("{\"id\":\"%s\",\"channel_id\":\"%s\",\"user_id\":\"%s\","
+                                             "\"create_at\":1700000009000,\"message\":\"note\"}",
+                                             id, channel, user);
+    g_autofree char *escaped = g_strescape (post, NULL);
+    g_autofree char *event = g_strdup_printf ("{\"event\":\"posted\",\"data\":{\"post\":\"%s\"},"
+                                              "\"broadcast\":{\"channel_id\":\"%s\"}}", escaped, channel);
+
+    ws_notify (WS_TEXT, event, ws_data);
+}
+
+static void
+test_unseen (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const GPtrArray *channels = mm_session_channels (session);
+    channel_t *self;
+
+    // The window away from the channel shown: no channel is seen, its messages are not read.
+    general->unread = 0;
+    mm_session_select (session, NULL);
+    post_by_ws ("u1", "general", "bob");
+    g_assert_cmpint (general->unread, ==, 1);
+    g_assert_null (worker->request);
+
+    // The channel of the user with themself comes with a first note.
+    post_by_ws ("n0", "self", "me");
+    respond ("GET", "/channels/self/members/me", 200, "{\"channel_id\":\"self\",\"msg_count\":1}");
+    respond ("GET", "/channels/self", 200,
+             "{\"id\":\"self\",\"team_id\":\"\",\"type\":\"D\",\"name\":\"me__me\",\"total_msg_count\":1}");
+    g_assert_null (worker->request);
+    self = g_ptr_array_index ((GPtrArray *) channels, channels->len - 1);
+    g_assert_cmpstr (self->id, ==, "self");
+    g_assert_cmpint (self->unread, ==, 0);
+
+    // A note to oneself from another device is a message not read; it is told of only where every
+    // message is.
+    memset (events, 0, sizeof (events));
+    post_by_ws ("n1", "self", "me");
+    g_assert_cmpint (self->unread, ==, 1);
+    g_assert_cmpuint (events[MM_NOTICE], ==, 0);
+    self->notify = NOTIFY_ALL;
+    post_by_ws ("n2", "self", "me");
+    g_assert_cmpint (self->unread, ==, 2);
+    g_assert_cmpuint (events[MM_NOTICE], ==, 1);
+    // An own message in another channel is read.
+    post_by_ws ("o1", "general", "me");
+    g_assert_cmpint (general->unread, ==, 1);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
 static void
 test_notice (void)
 {
@@ -1183,6 +1239,7 @@ main (void)
     test_last_post (dir, token);
     test_quotes_reactions (dir, token);
     test_locate (dir, token);
+    test_unseen (dir, token);
     test_notify (dir, token);
     test_notice ();
 

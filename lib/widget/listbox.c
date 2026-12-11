@@ -98,6 +98,8 @@ listbox_entry_free (void *data)
     WLEntry *e = data;
 
     g_free (e->text);
+    if (e->marks != NULL)
+        g_array_free (e->marks, TRUE);
     if (e->free_data)
         g_free (e->data);
     g_free (e);
@@ -118,29 +120,39 @@ listbox_draw_bar (WListbox *l, int color)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The text of an item with its mark in a color of its own, where the text fits so that the mark
-   is still where it was */
+/* The text of an item with its marks in colors of their own, where the text fits so that the
+   marks are still where they were */
 static void
 listbox_draw_marked (const char *text, int cols, const WLEntry *e, int normalc)
 {
     char *fitted = g_strdup (str_fit_to_term (text, cols, J_LEFT_FIT));
-    const size_t first = (size_t) e->mark_first, end = (size_t) e->mark_end;
+    const listbox_mark_t *last = &g_array_index (e->marks, listbox_mark_t, e->marks->len - 1);
+    size_t done = 0;
 
-    if (end <= strlen (fitted) && strncmp (fitted, text, end) == 0 && first <= end)
+    if ((size_t) last->end > strlen (fitted) || strncmp (fitted, text, (size_t) last->end) != 0)
     {
-        char *part = g_strndup (fitted, first);
+        tty_print_string (fitted);
+        g_free (fitted);
+        return;
+    }
+    for (guint i = 0; i < e->marks->len; i++)
+    {
+        const listbox_mark_t *mark = &g_array_index (e->marks, listbox_mark_t, i);
+        char *part;
 
+        if ((size_t) mark->first < done || mark->first > mark->end)
+            continue;
+        part = g_strndup (fitted + done, (size_t) mark->first - done);
         tty_print_string (part);
         g_free (part);
-        tty_setcolor (e->mark_color);
-        part = g_strndup (fitted + first, end - first);
+        tty_setcolor (mark->color);
+        part = g_strndup (fitted + mark->first, (size_t) (mark->end - mark->first));
         tty_print_string (part);
         g_free (part);
         tty_setcolor (normalc);
-        tty_print_string (fitted + end);
+        done = (size_t) mark->end;
     }
-    else
-        tty_print_string (fitted);
+    tty_print_string (fitted + done);
     g_free (fitted);
 }
 
@@ -208,7 +220,8 @@ listbox_draw (WListbox *l, gboolean focused)
 
         widget_gotoyx (l, i, 1);
 
-        if (entry != NULL && entry->mark_color != 0 && !is_sel && !disabled && !emphasis)
+        if (entry != NULL && entry->marks != NULL && entry->marks->len != 0 && !is_sel && !disabled
+            && !emphasis)
             listbox_draw_marked (text, w->cols - 2, entry, normalc);
         else
             tty_print_string (str_fit_to_term (text, w->cols - 2, J_LEFT_FIT));
@@ -854,18 +867,16 @@ listbox_set_emphasis (WListbox *l, int pos, gboolean emphasis)
 /* --------------------------------------------------------------------------------------------- */
 
 void
-listbox_set_mark (WListbox *l, int pos, int first, int end, int color)
+listbox_add_mark (WListbox *l, int pos, int first, int end, int color)
 {
     GList *le = l->list != NULL ? g_queue_peek_nth_link (l->list, (guint) pos) : NULL;
+    const listbox_mark_t mark = { first, end, color };
 
-    if (le != NULL)
-    {
-        WLEntry *e = LENTRY (le->data);
-
-        e->mark_first = first;
-        e->mark_end = end;
-        e->mark_color = color;
-    }
+    if (le == NULL)
+        return;
+    if (LENTRY (le->data)->marks == NULL)
+        LENTRY (le->data)->marks = g_array_new (FALSE, FALSE, sizeof (listbox_mark_t));
+    g_array_append_val (LENTRY (le->data)->marks, mark);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1183,8 +1194,7 @@ listbox_add_item_take (WListbox *l, listbox_append_t pos, int hotkey, char *text
     entry->free_data = free_data;
     entry->hotkey = hotkey;
     entry->emphasis = FALSE;
-    entry->mark_color = 0;
-    entry->mark_first = entry->mark_end = 0;
+    entry->marks = NULL;
 
     listbox_add_entry (l, entry, pos);
 

@@ -289,6 +289,8 @@ chat_set_channel_rule (const notify_entry_t *entry)
 {
     if (entry->channel != NULL)
         entry->channel->notify = entry->rule;
+    // A channel with an alert of its own has its name in magenta in the tree.
+    chat_tree_refresh (chat_tree_current ());
     // The channels of the demo have no IDs.
     if (entry->id != NULL)
     {

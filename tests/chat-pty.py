@@ -1655,6 +1655,29 @@ def exercise_markdown(executable, skins):
 
         try:
             chat.header("# general")
+            # A channel with an alert of its own, every message told of, has its name in magenta.
+            chat.click(chat.cell_column(0, "Channel") + 1, 1)
+            shown("Notifications...")
+            chat.send("o")
+            shown("ALL THE OTHERS")
+            chat.send("\x1b[2~")
+            shown("Notify of every message")
+            chat.send("\r")
+            chat.until(lambda: any("# general" in r and "Every message" in r for r in chat.screen.display),
+                       "No rule of every message")
+            chat.send("\x1b")
+            shown("ALL THE OTHERS", False)
+            dev_y = next(y for y, line in enumerate(chat.screen.display) if "# dev" in line[:26])
+            chat.click(8, dev_y + 1)
+            chat.header("# dev")
+            general_y = next(y for y, line in enumerate(chat.screen.display) if "# general" in line[:26])
+            general_x = chat.screen.display[general_y].index("general")
+            dev_x = chat.screen.display[dev_y].index("dev")
+            chat.until(lambda: chat.screen.buffer[general_y][general_x].fg == "magenta",
+                       "The name of a channel with an alert of its own is not magenta")
+            chat.click(8, general_y + 1)
+            chat.header("# general")
+
             # A new line of a message is a new line, as in Mattermost, not a space.
             shown("ninja: build stopped")
             row = next(y for y, line in enumerate(chat.screen.display) if "make -j8" in line)

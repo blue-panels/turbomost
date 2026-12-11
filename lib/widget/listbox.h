@@ -40,9 +40,15 @@ typedef struct WLEntry
     void *data;          // Client information
     gboolean free_data;  // Whether to free the data on entry's removal
     gboolean emphasis;   // Draw in the hot color, e.g. a group among plain items
-    int mark_color;      // Of the bytes mark_first to mark_end of the text, 0 for none
-    int mark_first, mark_end;
+    GArray *marks;       // listbox_mark_t, in their order in the text; NULL for none
 } WLEntry;
+
+/* Bytes of the text of an item in a color of their own */
+typedef struct
+{
+    int first, end;
+    int color;
+} listbox_mark_t;
 
 typedef struct WListbox
 {
@@ -75,8 +81,8 @@ int listbox_search_data (WListbox *l, const void *data);
 void listbox_search_stop (WListbox *l);
 void listbox_set_emphasis (WListbox *l, int pos, gboolean emphasis);
 /* A color of its own for the bytes @first to @end of the text of an item, as a mark before a name;
-   the current item is drawn in its colors whole. A color of 0 takes the mark away. */
-void listbox_set_mark (WListbox *l, int pos, int first, int end, int color);
+   marks go in their order in the text. The current item is drawn in its colors whole. */
+void listbox_add_mark (WListbox *l, int pos, int first, int end, int color);
 void listbox_select_first (WListbox *l);
 void listbox_select_last (WListbox *l);
 void listbox_set_current (WListbox *l, int dest);

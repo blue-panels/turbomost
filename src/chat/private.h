@@ -110,6 +110,7 @@ typedef struct
     dlg_colors_t button_colors;
     int title_color;
     int unread_color;   // of the count of messages not read before a channel
+    int alert_color;    // of the name of a channel with an alert of its own
     gboolean showing_md;
     gboolean showing_log;
     WTabset *tabs;

@@ -7,5 +7,15 @@ settings=${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitt
 [ -r "$settings" ] || settings=NONE
 KITTY_CONFIG_DIRECTORY=@pkgdatadir@/kitty
 export KITTY_CONFIG_DIRECTORY
+# The shell is the one of the system, not whatever $SHELL came with the launcher
+# (a dock started from another program's shell hands over its own). macOS has no getent;
+# where neither tells, $SHELL stays.
+user=$(id -un)
+shell=$(getent passwd "$user" 2>/dev/null | cut -d: -f7)
+[ -n "$shell" ] || shell=$(dscl . -read "/Users/$user" UserShell 2>/dev/null | sed -n 's/^UserShell: *//p')
+if [ -n "$shell" ]; then
+    SHELL=$shell
+    export SHELL
+fi
 exec kitty --config "$settings" --class turbomost --name turbomost --title turbomost \
     @bindir@/turbomost "$@"

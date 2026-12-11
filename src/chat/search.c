@@ -55,6 +55,8 @@ chat_demo (void)
     c->members = chat_demo_members ();
 
     c = channel_add ("# dev");
+    // Messages not read, none of them to the user: a channel of many
+    c->unread = 7;
     {
         post_t *question = post_new (now - 3000000, "boris", "Кто сломал сборку?");
         post_t *answer = post_new (now - 2900000, "anna", "Вот, в общем канале:");
@@ -74,7 +76,8 @@ chat_demo (void)
         g_ptr_array_add (c->posts, answer);
     }
     c->members = chat_demo_members ();
-    channel_add ("@ anna");
+    // A message of anna not read yet
+    channel_add ("@ anna")->unread = 1;
 
     for (guint j = 0; j < chat.channels->len; j++)
     {

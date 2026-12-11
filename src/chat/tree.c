@@ -56,7 +56,8 @@ chat_tree_badge (const mctree_node_t *node)
     }
     if (mentions > 0)
         return g_strdup_printf (" [@%" G_GINT64_FORMAT "]", mentions);
-    return unread > 0 ? g_strdup_printf (" [%" G_GINT64_FORMAT "]", unread) : NULL;
+    // A channel has its count before it, as ❸.
+    return unread > 0 && channel == NULL ? g_strdup_printf (" [%" G_GINT64_FORMAT "]", unread) : NULL;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -94,11 +95,34 @@ chat_tree_refresh (const mctree_node_t *selected)
         else if (channel != NULL && channel->type == 'P')
             marker = chat.glyph_private;
 
-        label = g_strdup_printf ("%*s%s%s%s%s", row->depth, "", marker,
-                                 *marker != '\0' ? " " : "", name, badge != NULL ? badge : "");
+        // A channel starts with the count of the messages written to the user, ❸, a ● for others
+        // not read, or as wide a gap.
+        const char *count = channel == NULL ? NULL
+            : chat_personal_count (channel) > 0 ? chat_count_glyph (chat_personal_count (channel))
+            : channel->unread > 0 ? "\u25cf" : NULL;
+        const char *lead = channel == NULL ? "" : count != NULL ? count : " ";
 
-        listbox_add_item_take (chat.list, LISTBOX_APPEND_AT_END, 0, label, node, FALSE);
-        listbox_set_emphasis (chat.list, (int) i, node->data == NULL);
+        GString *text = g_string_new (NULL);
+        int name_first;
+
+        g_string_append_printf (text, "%*s%s%s%s%s", row->depth, "", lead, *lead != '\0' ? " " : "",
+                                marker, *marker != '\0' ? " " : "");
+        name_first = (int) text->len;
+        g_string_append (text, name);
+        {
+            const int name_end = (int) text->len;
+
+            g_string_append (text, badge != NULL ? badge : "");
+            label = g_string_free (text, FALSE);
+            listbox_add_item_take (chat.list, LISTBOX_APPEND_AT_END, 0, label, node, FALSE);
+            listbox_set_emphasis (chat.list, (int) i, node->data == NULL);
+            if (count != NULL)
+                listbox_add_mark (chat.list, (int) i, row->depth, row->depth + (int) strlen (count),
+                                  chat.unread_color);
+            // A channel with an alert of its own, every message told of, has its name in magenta.
+            if (channel != NULL && channel->notify == NOTIFY_ALL)
+                listbox_add_mark (chat.list, (int) i, name_first, name_end, chat.alert_color);
+        }
         if (node == selected)
             current = (int) i;
     }

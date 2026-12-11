@@ -82,11 +82,59 @@ chat_update_channels (chat_server_t *server)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The icon in the panel tells of what notifies. */
+/* The messages of a channel written to the user, as the badge of Mattermost counts them: those
+   not read of a conversation with people, the mentions of a channel */
+gint64
+chat_personal_count (const channel_t *channel)
+{
+    return MAX (0, channel->type == 'D' || channel->type == 'G' || (channel->id == NULL && channel->name[0] == '@')
+                       ? channel->unread : channel->mentions);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* What stands for a number of messages not read: ❶ to ❿, ● for more; NULL for none */
+const char *
+chat_count_glyph (gint64 count)
+{
+    static char glyph[7];
+
+    if (count <= 0)
+        return NULL;
+    glyph[g_unichar_to_utf8 (count > 10 ? 0x25cf : 0x2775 + (gunichar) count, glyph)] = '\0';
+    return glyph;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The title of the window of the terminal: "❸ turbomost" for three messages not read */
+static void
+chat_set_title (gint64 count)
+{
+    static char *shown = NULL;
+    const char *glyph = chat_count_glyph (count);
+    g_autofree char *title = glyph != NULL ? g_strconcat (glyph, " turbomost", (char *) NULL)
+                                           : g_strdup ("turbomost");
+    g_autofree char *sequence = NULL;
+
+    // The Linux console does not know the sequence and may show it as text.
+    if (!mc_global.tty.xterm_flag || g_strcmp0 (title, shown) == 0)
+        return;
+    g_free (shown);
+    shown = g_strdup (title);
+    sequence = g_strconcat ("\033]2;", title, "\033\\", (char *) NULL);
+    tty_raw_write (sequence, strlen (sequence));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages written to the user in all the channels: in the title of the window, on the icon
+   in the dock, and the icon in the panel. Those not read of a channel with no mention are many and
+   of no one in particular: they are not counted. */
 void
 chat_show_unread (void)
 {
-    gboolean unread = FALSE;
+    gint64 count = 0;
 
     for (guint i = 0; i < chat.servers->len; i++)
     {
@@ -94,14 +142,38 @@ chat_show_unread (void)
         const GPtrArray *channels = server->listed ? mm_session_channels (server->session) : NULL;
 
         for (guint j = 0; channels != NULL && j < channels->len; j++)
-        {
-            const channel_t *channel = g_ptr_array_index ((GPtrArray *) channels, j);
-
-            unread |= channel->unread > 0
-                && mm_session_notifies (server->session, channel, NULL, channel->mentions > 0);
-        }
+            count += chat_personal_count (g_ptr_array_index ((GPtrArray *) channels, j));
     }
-    notifier_set_unread (unread);
+    // The demo has channels of its own and no server.
+    for (guint i = 0; chat.servers->len == 0 && i < chat.channels->len; i++)
+        count += chat_personal_count (g_ptr_array_index (chat.channels, i));
+    notifier_set_unread (count);
+    chat_set_title (count);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The title of the terminal is kept to be given back at the end. */
+void
+chat_title_begin (void)
+{
+    static const char push[] = "\033[22;0t";
+
+    if (!mc_global.tty.xterm_flag)
+        return;
+    tty_raw_write (push, strlen (push));
+    chat_set_title (0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_title_end (void)
+{
+    static const char pop[] = "\033[23;0t";
+
+    if (mc_global.tty.xterm_flag)
+        tty_raw_write (pop, strlen (pop));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -217,6 +289,8 @@ chat_set_channel_rule (const notify_entry_t *entry)
 {
     if (entry->channel != NULL)
         entry->channel->notify = entry->rule;
+    // A channel with an alert of its own has its name in magenta in the tree.
+    chat_tree_refresh (chat_tree_current ());
     // The channels of the demo have no IDs.
     if (entry->id != NULL)
     {

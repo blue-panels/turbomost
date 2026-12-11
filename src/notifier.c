@@ -42,7 +42,7 @@ static struct
     GAsyncQueue *clicks;  // char *
     int fds[2];
     notifier_fn clicked;
-    gboolean unread;
+    gint64 unread;
     // Of the thread alone
     GDBusConnection *bus;
     GHashTable *keys;  // of the notifications by their IDs
@@ -247,6 +247,8 @@ notifier_start (notifier_fn clicked)
     (void) g_unix_set_fd_nonblocking (notifier.fds[0], TRUE, NULL);
     (void) g_unix_set_fd_nonblocking (notifier.fds[1], TRUE, NULL);
     notifier.clicked = clicked;
+    // The first count reaches the tray, none too.
+    notifier.unread = -1;
     notifier.context = g_main_context_new ();
     notifier.loop = g_main_loop_new (notifier.context, FALSE);
     notifier.clicks = g_async_queue_new_full (g_free);
@@ -278,12 +280,12 @@ notifier_show (const char *key, const char *title, const char *body, gboolean si
 /* --------------------------------------------------------------------------------------------- */
 
 void
-notifier_set_unread (gboolean unread)
+notifier_set_unread (gint64 count)
 {
-    if (notifier.thread != NULL && notifier.unread != unread)
+    if (notifier.thread != NULL && notifier.unread != count)
     {
-        notifier.unread = unread;
-        notifier_invoke (tray_set_unread, GINT_TO_POINTER (unread));
+        notifier.unread = count;
+        notifier_invoke (tray_set_unread, GINT_TO_POINTER ((int) MIN (count, G_MAXINT)));
     }
 }
 
@@ -304,6 +306,9 @@ notifier_done (void)
 {
     if (notifier.thread == NULL)
         return;
+    // The dock keeps a number until it is told: none is left on the icon.
+    if (notifier.unread != 0)
+        notifier_invoke (tray_set_unread, GINT_TO_POINTER (0));
     // Not at once: the loop may not run yet.
     notifier_invoke (notifier_quit, NULL);
     g_thread_join (g_steal_pointer (&notifier.thread));

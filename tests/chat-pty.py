@@ -196,6 +196,23 @@ def exercise(executable, skins, cols, rows):
         chat = Chat(executable, skins, cols, rows, home)
         try:
             chat.until(lambda: "turbomost" in chat.screen.display[0], "Startup")
+            # A message of anna is not read: ❶ in the title of the window, and in yellow before the
+            # channel in the tree, which has the gap of it before another.
+            chat.until(lambda: chat.screen.title == "\u2776 turbomost", "The title did not count messages not read")
+            anna_y = next(y for y, line in enumerate(chat.screen.display) if "\u2776 @ anna" in line)
+            dev_y = next(y for y, line in enumerate(chat.screen.display) if "# dev" in line)
+            mark_x = chat.screen.display[anna_y].index("\u2776")
+            anna_x = chat.screen.display[anna_y].index("anna")
+            assert chat.screen.display[dev_y].index("# dev") == chat.screen.display[anna_y].index("@ anna")
+            assert chat.screen.buffer[anna_y][mark_x].fg != chat.screen.buffer[anna_y][anna_x].fg
+            assert "[1]" not in chat.screen.display[anna_y]
+            # # dev has 7 not read, none written to the user: a yellow dot, and no count in the title.
+            assert "\u25cf # dev" in chat.screen.display[dev_y]
+            dot_x = chat.screen.display[dev_y].index("\u25cf")
+            assert chat.screen.buffer[dev_y][dot_x].fg == chat.screen.buffer[anna_y][mark_x].fg
+            if cols == 120:
+                # Where the terminal speaks the keys of kitty, it is asked to tell of the focus.
+                assert b"\x1b[?1004h" in chat.output
             chat.header("# general")
             chat.until(lambda: lefttop + " # general \u2500" in chat.screen.display[1],
                        "The channel title needs spaces on both sides")
@@ -700,6 +717,8 @@ def exercise(executable, skins, cols, rows):
                 chat.size(cols, rows)
                 chat.until(lambda: "10Quit" in chat.screen.display[-1], "Keybar did not return after resizing")
             chat.finish(use_keybar=cols == 120)
+            # The title the terminal had is given back.
+            assert b"\x1b[23;0t" in chat.output
         finally:
             chat.close()
 
@@ -1636,6 +1655,29 @@ def exercise_markdown(executable, skins):
 
         try:
             chat.header("# general")
+            # A channel with an alert of its own, every message told of, has its name in magenta.
+            chat.click(chat.cell_column(0, "Channel") + 1, 1)
+            shown("Notifications...")
+            chat.send("o")
+            shown("ALL THE OTHERS")
+            chat.send("\x1b[2~")
+            shown("Notify of every message")
+            chat.send("\r")
+            chat.until(lambda: any("# general" in r and "Every message" in r for r in chat.screen.display),
+                       "No rule of every message")
+            chat.send("\x1b")
+            shown("ALL THE OTHERS", False)
+            dev_y = next(y for y, line in enumerate(chat.screen.display) if "# dev" in line[:26])
+            chat.click(8, dev_y + 1)
+            chat.header("# dev")
+            general_y = next(y for y, line in enumerate(chat.screen.display) if "# general" in line[:26])
+            general_x = chat.screen.display[general_y].index("general")
+            dev_x = chat.screen.display[dev_y].index("dev")
+            chat.until(lambda: chat.screen.buffer[general_y][general_x].fg == "magenta",
+                       "The name of a channel with an alert of its own is not magenta")
+            chat.click(8, general_y + 1)
+            chat.header("# general")
+
             # A new line of a message is a new line, as in Mattermost, not a space.
             shown("ninja: build stopped")
             row = next(y for y, line in enumerate(chat.screen.display) if "make -j8" in line)

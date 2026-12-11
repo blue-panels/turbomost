@@ -239,11 +239,11 @@ mm_ws_message (mm_session_t *session, const char *payload)
 
     if (added)
         channel->last_post_ms = MAX (channel->last_post_ms, time_ms);
-    // Notes to oneself from another device. Those from here are in the list already.
-    if (added && !incoming && session->selected != channel && channel->notify == NOTIFY_ALL
-        && g_strcmp0 (channel->peer_id, session->me) == 0)
-        mm_tell (session, channel, notice, post_id, root_id);
-    if (added && incoming)
+    // Notes to oneself from another device come as the messages of others do: those from here
+    // are in the list already. They are told of only where every message is.
+    const gboolean to_self = !incoming && g_strcmp0 (channel->peer_id, session->me) == 0;
+
+    if (added && (incoming || to_self))
     {
         channel->total_posts++;
         if (session->selected == channel)
@@ -261,7 +261,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
                 view->unread++;
                 view->mentions += mentioned ? 1 : 0;
             }
-            if (mm_session_notifies (session, channel, text, mentioned))
+            if (to_self ? channel->notify == NOTIFY_ALL : mm_session_notifies (session, channel, text, mentioned))
                 mm_tell (session, channel, notice, post_id, root_id);
             session->notify (MM_CHANNELS, NULL, session->notify_data);
         }

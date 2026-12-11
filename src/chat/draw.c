@@ -579,6 +579,20 @@ chat_load_colors (void)
     chat.tree_colors[DLG_COLOR_HOT_NORMAL] = CORE_NORMAL_COLOR;
     chat.tree_colors[DLG_COLOR_FRAME] = EDITOR_FRAME_COLOR;
     chat.tree_colors[DLG_COLOR_TITLE] = chat.title_color;
+    // Yellow on the plain background, unless the skin says otherwise
+    {
+        tty_color_pair_t yellow = { (char *) "yellow", (char *) tty_color_pair_background (EDITOR_NORMAL_COLOR),
+                                    NULL, 0 };
+
+        chat.unread_color = skin_color ("chatunread", tty_try_alloc_color_pair (&yellow, FALSE));
+    }
+    // Magenta for a channel with an alert of its own
+    {
+        tty_color_pair_t magenta = { (char *) "brightmagenta",
+                                     (char *) tty_color_pair_background (EDITOR_NORMAL_COLOR), NULL, 0 };
+
+        chat.alert_color = skin_color ("chatalert", tty_try_alloc_color_pair (&magenta, FALSE));
+    }
     if (current >= 0)
     {
         chat.tree_colors[DLG_COLOR_SELECTED_FOCUS] = current;

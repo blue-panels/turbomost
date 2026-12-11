@@ -593,6 +593,8 @@ static int *seq_append = NULL;
 static int *pending_keys = NULL;
 
 static gboolean kitty_keyboard_active = FALSE;
+static gboolean focus_wanted = FALSE;   // the program asked for MCKEY_FOCUS
+static gboolean window_focused = TRUE;
 /* Win32 input mode of Windows Terminal (DECSET 9001), used before the kitty protocol */
 static gboolean win32_input_active = FALSE;
 /* The high half of a UTF-16 pair a Win32 input record gave, waiting for the low one */
@@ -2280,7 +2282,8 @@ kitty_read_csi (int c)
             if (params->len == 1 && (ch == 'I' || ch == 'O'))
             {
                 // the terminal got or lost the focus: a modifier released elsewhere is not seen
-                code = kitty_mod_keys != 0 ? MCKEY_MODIFIERS : -1;
+                window_focused = ch == 'I';
+                code = kitty_mod_keys != 0 ? MCKEY_MODIFIERS : focus_wanted ? MCKEY_FOCUS : -1;
                 kitty_mod_keys = 0;
             }
             else if (key_parse_csi (params->str, params->len, &kitty_event))
@@ -3382,7 +3385,7 @@ nodelay_try_again:
                 if (c != MCKEY_BRACKETED_PASTING_START)
                     kitty_event_valid = FALSE;
             }
-            if (c == -1 || c == KEY_KITTY_EVENT || c == MCKEY_MODIFIERS)
+            if (c == -1 || c == KEY_KITTY_EVENT || c == MCKEY_MODIFIERS || c == MCKEY_FOCUS)
             {
                 this = NULL;
                 kitty_event_code = c;
@@ -4321,7 +4324,7 @@ enable_kitty_keyboard (void)
     if (tty_has_win32_input ())
     {
         printf (ESC_STR "[?9001h");
-        if (keybar_modifiers)
+        if (keybar_modifiers || focus_wanted)
             printf (ESC_STR "[?1004h");
         fflush (stdout);
         win32_input_active = TRUE;
@@ -4336,7 +4339,7 @@ enable_kitty_keyboard (void)
 
     kitty_flags_sent = kitty_flags_base () | kitty_flags_wanted;
     printf (ESC_STR "[>%uu", kitty_flags_sent);
-    if (keybar_modifiers)
+    if (keybar_modifiers || focus_wanted)
         printf (ESC_STR "[?1004h");
     fflush (stdout);
     kitty_keyboard_active = TRUE;
@@ -4387,11 +4390,35 @@ drop_late_key_events (void)
 /* --------------------------------------------------------------------------------------------- */
 
 void
+tty_report_focus (void)
+{
+    if (focus_wanted)
+        return;
+    focus_wanted = TRUE;
+    // Asked for once the keyboard is set up: the report starts now.
+    if ((kitty_keyboard_active || win32_input_active) && !keybar_modifiers)
+    {
+        printf (ESC_STR "[?1004h");
+        fflush (stdout);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+tty_window_focused (void)
+{
+    return window_focused;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
 disable_kitty_keyboard (void)
 {
     if (win32_input_active)
     {
-        if (keybar_modifiers)
+        if (keybar_modifiers || focus_wanted)
             printf (ESC_STR "[?1004l");
         printf (ESC_STR "[?9001l");
         fflush (stdout);
@@ -4405,7 +4432,7 @@ disable_kitty_keyboard (void)
     if (!kitty_keyboard_active)
         return;
 
-    if (keybar_modifiers)
+    if (keybar_modifiers || focus_wanted)
         printf (ESC_STR "[?1004l");
     printf (ESC_STR "[<u");
     fflush (stdout);

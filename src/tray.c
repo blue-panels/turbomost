@@ -8,6 +8,9 @@
 
 #include "tray.h"
 
+/* The number on the icon of the dock: any path does, the docks listen to the signal */
+#define LAUNCHER_PATH "/org/turbomost/LauncherEntry"
+#define LAUNCHER_NAME "com.canonical.Unity.LauncherEntry"
 #define TRAY_PATH    "/StatusNotifierItem"
 #define TRAY_NAME    "org.kde.StatusNotifierItem"
 #define WATCHER_NAME "org.kde.StatusNotifierWatcher"
@@ -71,6 +74,7 @@ static struct
     GDBusNodeInfo *info;
     guint item, menu, watch;
     gboolean unread;
+    int count;  // of the messages on the icon of the dock
     void (*push) (const char *key);
 } tray;
 
@@ -276,6 +280,24 @@ tray_register (GDBusConnection *bus, const char *name, const char *owner, gpoint
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The number on the icon of the dock, as Plank, the dock of Ubuntu and KDE draw it: the
+   application is named by its desktop file. */
+static void
+tray_launcher_update (void)
+{
+    GVariantBuilder properties;
+
+    g_variant_builder_init (&properties, G_VARIANT_TYPE ("a{sv}"));
+    g_variant_builder_add (&properties, "{sv}", "count", g_variant_new_int64 (tray.count));
+    g_variant_builder_add (&properties, "{sv}", "count-visible", g_variant_new_boolean (tray.count > 0));
+    (void) g_dbus_connection_emit_signal (tray.bus, NULL, LAUNCHER_PATH, LAUNCHER_NAME, "Update",
+                                          g_variant_new ("(sa{sv})", "application://turbomost.desktop",
+                                                         &properties),
+                                          NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 tray_start (GDBusConnection *bus, void (*push) (const char *key))
 {
@@ -292,6 +314,8 @@ tray_start (GDBusConnection *bus, void (*push) (const char *key))
     if (tray.item != 0 && tray.menu != 0)
         tray.watch = g_bus_watch_name_on_connection (bus, WATCHER_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
                                                      tray_register, NULL, NULL, NULL);
+    // The dock keeps the number it was told last, by a turbomost before this one too.
+    tray_launcher_update ();
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -314,11 +338,14 @@ tray_stop (void)
 /* --------------------------------------------------------------------------------------------- */
 
 gboolean
-tray_set_unread (gpointer unread)
+tray_set_unread (gpointer count)
 {
-    tray.unread = GPOINTER_TO_INT (unread) != 0;
-    if (tray.bus != NULL)
-        (void) g_dbus_connection_emit_signal (tray.bus, NULL, TRAY_PATH, TRAY_NAME, "NewStatus",
-                                              g_variant_new ("(s)", tray_status ()), NULL);
+    tray.count = GPOINTER_TO_INT (count);
+    tray.unread = tray.count > 0;
+    if (tray.bus == NULL)
+        return G_SOURCE_REMOVE;
+    (void) g_dbus_connection_emit_signal (tray.bus, NULL, TRAY_PATH, TRAY_NAME, "NewStatus",
+                                          g_variant_new ("(s)", tray_status ()), NULL);
+    tray_launcher_update ();
     return G_SOURCE_REMOVE;
 }

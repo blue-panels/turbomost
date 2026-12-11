@@ -109,6 +109,8 @@ typedef struct
     WButton *md_button;
     dlg_colors_t button_colors;
     int title_color;
+    int unread_color;   // of the count of messages not read before a channel
+    int alert_color;    // of the name of a channel with an alert of its own
     gboolean showing_md;
     gboolean showing_log;
     WTabset *tabs;
@@ -228,7 +230,11 @@ void chat_leave (void);
 /* notify.c */
 notify_t chat_common_rule (void);
 void chat_update_channels (chat_server_t *server);
+gint64 chat_personal_count (const channel_t *channel);
+const char *chat_count_glyph (gint64 count);
 void chat_show_unread (void);
+void chat_title_begin (void);
+void chat_title_end (void);
 void chat_notice_clicked (const char *key);
 void chat_notice (const channel_t *channel, const mm_notice_t *notice);
 void chat_notify_rules (void);

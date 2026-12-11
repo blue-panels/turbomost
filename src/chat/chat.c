@@ -45,6 +45,26 @@ chat_show_feed (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The channel the user sees: the one shown, while the window of the terminal has the focus. Away
+   from it, the messages that come are not read: they are counted and told of. */
+static channel_t *
+chat_seen_channel (void)
+{
+    return tty_window_focused () ? chat.channel : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The window got or lost the focus: back to it, the channel shown is read. */
+static void
+chat_focus_changed (void)
+{
+    if (chat.session != NULL)
+        mm_session_select (chat.session, chat_seen_channel ());
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static int
 chat_load_channel (int fd, void *data)
 {
@@ -55,7 +75,7 @@ chat_load_channel (int fd, void *data)
         return 0;
 
     if (chat.session != NULL)
-        mm_session_select (chat.session, chat.channel);
+        mm_session_select (chat.session, chat_seen_channel ());
     return 1;
 }
 
@@ -103,7 +123,7 @@ chat_select_channel (channel_t *channel)
         else
 #endif
             // A system with no such timer loads each channel the tree passes.
-            mm_session_select (chat.session, channel);
+            mm_session_select (chat.session, chat_seen_channel ());
     }
 }
 
@@ -614,6 +634,11 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         return MSG_HANDLED;
 
     case MSG_NOTIFY:
+        if (sender == NULL && parm == MCKEY_FOCUS)
+        {
+            chat_focus_changed ();
+            return MSG_HANDLED;
+        }
         if (sender == WIDGET (chat.area))
         {
             const int previous = WIDGET (chat.area)->rect.lines;
@@ -856,8 +881,13 @@ chat_run (void)
         chat_show_feed ();
     }
     widget_select (WIDGET (chat.area));
+    chat_title_begin ();
+    chat_show_unread ();
+    // The terminal tells when its window loses the focus: what comes then is not read.
+    tty_report_focus ();
 
     (void) dlg_run (chat.dlg);
+    chat_title_end ();
     if (chat.channel_timer >= 0)
     {
         delete_select_channel (chat.channel_timer);

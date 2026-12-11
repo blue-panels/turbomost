@@ -175,7 +175,7 @@ chat_pinned (void)
 /* --------------------------------------------------------------------------------------------- */
 
 /* The channels of all servers that are in the tree */
-static GPtrArray *
+GPtrArray *
 chat_all_channels (void)
 {
     GPtrArray *all = g_ptr_array_new ();

@@ -137,6 +137,7 @@ chat_notice_clicked (const char *key)
         if (strcmp (channel->id, ids[0]) != 0
             || (node = chat_tree_find (chat.tree->root, channel)) == NULL)
             continue;
+        chat_remember_place ();
         chat_open_node (node);
         if (ids[1] != NULL && ids[2] != NULL)
             chat_go_to_post (ids[1], ids[2]);

@@ -910,6 +910,13 @@ def exercise_menu(executable, skins):
             chat.header("# dev")
             chat.until(lambda: any(chat.screen.buffer[y][25].data == "▌" for y in range(2, 10)),
                        "The message found was not selected")
+            # Alt-Left goes back to where the jump came from, Alt-Right to the message again.
+            chat.send("\x1b[1;3D")
+            chat.header("# general")
+            chat.send("\x1b[1;3C")
+            chat.header("# dev")
+            chat.until(lambda: any(chat.screen.buffer[y][25].data == "▌" for y in range(2, 10)),
+                       "Alt-Right did not select the message again")
             chat.send("\x1b[18;2~")
             shown("Search all channels")
             chat.send("nowhere\r")

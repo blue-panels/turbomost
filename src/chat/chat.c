@@ -509,6 +509,11 @@ chat_execute (long command)
         chat_show_tab (chat.tab == CHAT_TAB_FILES ? CHAT_TAB_MESSAGES : CHAT_TAB_FILES);
         return MSG_HANDLED;
 
+    case CK_ChatBack:
+    case CK_ChatForward:
+        chat_history_step (command == CK_ChatBack ? -1 : 1);
+        return MSG_HANDLED;
+
     case CK_ChatMembers:
         chat_show_tab (chat.tab == CHAT_TAB_MEMBERS ? CHAT_TAB_MESSAGES : CHAT_TAB_MEMBERS);
         return MSG_HANDLED;
@@ -873,6 +878,8 @@ chat_run (void)
     g_free (chat.open_path);
     g_free (chat.link_url);
     g_free (chat.link_post);
+    g_clear_pointer (&chat.back, g_ptr_array_unref);
+    g_clear_pointer (&chat.forward, g_ptr_array_unref);
     g_ptr_array_unref (chat.found);
     g_ptr_array_unref (chat.merged);
     g_hash_table_unref (chat.edits);

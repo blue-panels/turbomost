@@ -54,6 +54,14 @@ typedef enum
     CHAT_TAB_MEMBERS,
 } chat_tab_t;
 
+/* A place of the history of jumps: a channel, and a message in it or in a thread */
+typedef struct
+{
+    char *channel;    // its key: the ID, or the name in the demo
+    char *post_id;    // selected, NULL for none
+    char *thread_id;  // open, NULL for none
+} chat_place_t;
+
 typedef enum
 {
     CHAT_RESIZE_NONE,
@@ -118,6 +126,8 @@ typedef struct
     char *goto_id;     // a post to select when its thread is loaded
     char *link_url;    // of a message asked for, opened in the browser if it is not found
     char *link_post;   // its ID: an answer about another one is not for it
+    GPtrArray *back;    // chat_place_t: where the jumps came from, the last one last
+    GPtrArray *forward; // chat_place_t: where Back came from
     char *edit_id;
     char *edit_draft;
     char *saving_id;
@@ -166,6 +176,7 @@ mctree_node_t *chat_tree_current (void);
 void chat_tree_refresh (const mctree_node_t *selected);
 mctree_node_t *chat_tree_find (mctree_node_t *node, const channel_t *channel);
 void chat_tree_build (void);
+GPtrArray *chat_all_channels (void);
 gboolean chat_tree_in_order (const mctree_node_t *node);
 cb_ret_t chat_tree_turn (gboolean expand);
 void chat_tree_collect (mctree_node_t *node, gboolean expand, GPtrArray *nodes);
@@ -240,6 +251,9 @@ void chat_open_member (void);
 gboolean chat_open_post (channel_t *channel, const char *id, const char *root_id);
 void chat_open_link (const char *url);
 void chat_link_located (const chat_server_t *server);
+void chat_place_free (gpointer data);
+void chat_remember_place (void);
+void chat_history_step (int direction);
 
 /* search.c */
 void chat_demo (void);

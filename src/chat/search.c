@@ -220,8 +220,12 @@ chat_search_all (const char *text)
     {
         mctree_node_t *node = g_ptr_array_index (nodes, i);
 
+        // Only a jump that happens is one to come back from.
         if (node->data == found->channel)
+        {
+            chat_remember_place ();
             chat_open_node (node);
+        }
     }
     if (chat.channel != found->channel)
         return;

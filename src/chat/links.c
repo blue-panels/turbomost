@@ -95,6 +95,7 @@ chat_open_post (channel_t *channel, const char *id, const char *root_id)
 
     if (node == NULL)
         return FALSE;
+    chat_remember_place ();
     chat_open_node (node);
     chat_go_to_post (post, root);
     return TRUE;
@@ -159,4 +160,135 @@ chat_link_located (const chat_server_t *server)
             return;
     }
     browser_open (url);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_place_free (gpointer data)
+{
+    chat_place_t *place = data;
+
+    g_free (place->channel);
+    g_free (place->post_id);
+    g_free (place->thread_id);
+    g_free (place);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Where the user is; NULL with no channel */
+static chat_place_t *
+chat_place_here (void)
+{
+    const post_t *post = feed_selected_post (chat_active_feed ());
+    chat_place_t *place;
+
+    if (chat.channel == NULL)
+        return NULL;
+    place = g_new0 (chat_place_t, 1);
+    place->channel = g_strdup (chat.channel->id != NULL ? chat.channel->id : chat.channel->name);
+    place->post_id = post != NULL ? g_strdup (post->id) : NULL;
+    // The message selected is of the thread only when the thread has the focus.
+    place->thread_id = chat.thread_active ? g_strdup (chat.thread_id) : NULL;
+    return place;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+chat_same_place (const chat_place_t *one, const chat_place_t *other)
+{
+    return g_strcmp0 (one->channel, other->channel) == 0 && g_strcmp0 (one->post_id, other->post_id) == 0
+        && g_strcmp0 (one->thread_id, other->thread_id) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_push_place (GPtrArray *places, chat_place_t *place)
+{
+    enum { PLACES = 50 };
+
+    if (place == NULL)
+        return;
+    if (places->len != 0 && chat_same_place (g_ptr_array_index (places, places->len - 1), place))
+    {
+        chat_place_free (place);
+        return;
+    }
+    if (places->len == PLACES)
+        g_ptr_array_remove_index (places, 0);
+    g_ptr_array_add (places, place);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Before a jump to another message or channel: Back comes here again. */
+void
+chat_remember_place (void)
+{
+    if (chat.back == NULL)
+    {
+        chat.back = g_ptr_array_new_with_free_func (chat_place_free);
+        chat.forward = g_ptr_array_new_with_free_func (chat_place_free);
+    }
+    chat_push_place (chat.back, chat_place_here ());
+    g_ptr_array_set_size (chat.forward, 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* FALSE if its channel is not in the tree any more */
+static gboolean
+chat_go_to_place (const chat_place_t *place)
+{
+    g_autoptr (GPtrArray) all = chat_all_channels ();
+    mctree_node_t *node = NULL;
+
+    for (guint i = 0; i < all->len && node == NULL; i++)
+    {
+        const channel_t *channel = g_ptr_array_index (all, i);
+
+        if (g_strcmp0 (channel->id != NULL ? channel->id : channel->name, place->channel) == 0)
+            node = chat_tree_find (chat.tree->root, channel);
+    }
+    if (node == NULL)
+        return FALSE;
+    chat_open_node (node);
+    if (place->thread_id != NULL)
+        chat_go_to_post (place->post_id != NULL ? place->post_id : place->thread_id, place->thread_id);
+    else if (place->post_id != NULL)
+        chat_go_to_post (place->post_id, NULL);
+    else
+        widget_select (WIDGET (chat.area));
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Back (-1) to where a jump came from, or forward (1) again */
+void
+chat_history_step (int direction)
+{
+    GPtrArray *from = direction < 0 ? chat.back : chat.forward;
+    GPtrArray *to = direction < 0 ? chat.forward : chat.back;
+
+    while (from != NULL && from->len != 0)
+    {
+        chat_place_t *place = g_ptr_array_steal_index (from, from->len - 1);
+        chat_place_t *here = chat_place_here ();
+        const gboolean gone = chat_go_to_place (place);
+
+        chat_place_free (place);
+        if (gone)
+        {
+            chat_push_place (to, here);
+            widget_draw (WIDGET (chat.dlg));
+            return;
+        }
+        // A channel left is passed over.
+        if (here != NULL)
+            chat_place_free (here);
+    }
 }

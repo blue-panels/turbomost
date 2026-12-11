@@ -38,6 +38,15 @@ M.CODE_BG = "auto"
 M.CODE_BG_SHIFT = 24
 
 ------------------------------------------------------------------------
+-- Links.
+
+-- write the address after the text of a link that says something else,
+-- "text <https://...>": a reader of a document sees where it goes.  One
+-- that opens the link at a click may do without it.  A picture keeps its
+-- address whatever this says: it is not drawn, and it is no link.
+M.SHOW_LINK_TARGET = true
+
+------------------------------------------------------------------------
 -- Code blocks.
 
 -- draw the corners of a code block, with the language of the fence in the

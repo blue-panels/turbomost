@@ -8,6 +8,7 @@
 -- the numbers footnotes get in the order they are first referenced.  Two
 -- documents can therefore be rendered at once.
 
+local cfg = require("config")
 local txt = require("text")
 local sgr = require("sgr")
 local latex = require("formula.latex")
@@ -414,7 +415,7 @@ render_tokens = function(tokens, style, out)
             local plain = {}
             render_tokens(t[2], {}, plain)
             local shown = t[3]:gsub("^mailto:", "")
-            if table.concat(plain) ~= shown then
+            if cfg.SHOW_LINK_TARGET and table.concat(plain) ~= shown then
                 out[#out + 1] = styled(" <" .. t[3] .. ">", current())
             end
         else

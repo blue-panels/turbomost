@@ -66,6 +66,19 @@ md_renderer_new (const char *lib_dir, GError **error)
     lua_getfield (renderer->lua, -1, "render");
     renderer->render = luaL_ref (renderer->lua, LUA_REGISTRYINDEX);
     lua_pop (renderer->lua, 1);
+
+    // A link opens at a click in the feed: its address after the text is only noise there.
+    lua_getglobal (renderer->lua, "require");
+    lua_pushstring (renderer->lua, "config");
+    if (lua_pcall (renderer->lua, 1, 1, 0) != LUA_OK)
+    {
+        md_renderer_error (error, renderer->lua, "lua-markdown");
+        md_renderer_free (renderer);
+        return NULL;
+    }
+    lua_pushboolean (renderer->lua, 0);
+    lua_setfield (renderer->lua, -2, "SHOW_LINK_TARGET");
+    lua_pop (renderer->lua, 1);
     return renderer;
 }
 

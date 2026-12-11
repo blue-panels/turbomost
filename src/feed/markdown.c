@@ -401,6 +401,18 @@ feed_style_of (const tt_attr_t *attr)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Whether a character is of the frames the engine draws: of tables, code and quotes. The
+   characters of drawing are; one of plain text, as a skin of | - + has, would be taken for one. */
+static gboolean
+feed_frame_char (const char *p)
+{
+    const gunichar c = g_utf8_get_char (p);
+
+    return c >= 0x2500 && c <= 0x257f;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* What a copy takes of each link the engine drew: the whole address of one shown short, the
    label and the address of another. A link wrapped over rows has one, in each of them; a list for
    all the links of @lines in their order. */
@@ -523,6 +535,10 @@ feed_rich_text (WFeed *f, const char *key, const char *text, int width, const po
         for (gsize j = 0; j < len; j++)
             styles[j] = feed_style_of (&line->attrs[j]);
         styles[len] = FEED_PLAIN;
+        // The frames are grey, as the bar of a quote is: they hold the text, they are not it.
+        for (const char *c = line->text; *c != '\0'; c = g_utf8_next_char (c))
+            if (feed_frame_char (c) && styles[c - line->text] == FEED_PLAIN)
+                memset (styles + (c - line->text), FEED_QUOTE, (gsize) (g_utf8_next_char (c) - c));
         for (guint j = 0; j < line->links->len; j++)
         {
             const tt_link_t *link = &g_array_index (line->links, tt_link_t, j);

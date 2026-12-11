@@ -3,6 +3,9 @@
 #include <config.h>
 
 #include "src/feed/private.h"
+#ifdef HAVE_LUA_MARKDOWN
+#include "src/markdown/message.h"
+#endif
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -30,41 +33,6 @@ feed_row (WFeed *f, row_kind_t kind, char *text, char *time)
     r->time = time;
     g_ptr_array_add (f->rows, r);
     return r;
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-/* :name: of an emoji Mattermost knows, as the web client shows it; other text with colons stays */
-static char *
-feed_emoji (char *text)
-{
-    GString *out = NULL;
-    const char *copied = text;
-
-    for (const char *p = strchr (text, ':'); p != NULL; p = strchr (p + 1, ':'))
-    {
-        const gsize len = strspn (p + 1, "abcdefghijklmnopqrstuvwxyz0123456789_+-");
-        g_autofree char *name = NULL;
-        const char *symbol;
-
-        if (len == 0 || p[len + 1] != ':')
-            continue;
-        name = g_strndup (p + 1, len);
-        symbol = emoji_by_name (name);
-        if (symbol == NULL)
-            continue;
-        if (out == NULL)
-            out = g_string_new (NULL);
-        g_string_append_len (out, copied, p - copied);
-        g_string_append (out, symbol);
-        copied = p + len + 2;
-        p += len + 1;
-    }
-    if (out == NULL)
-        return text;
-    g_string_append (out, copied);
-    g_free (text);
-    return g_string_free (out, FALSE);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -208,7 +176,7 @@ static void
 feed_markdown_text (GString *text, GByteArray *styles, const char *part, gsize length,
                     feed_style_t style)
 {
-    g_autofree char *shown = feed_emoji (g_strndup (part, length));
+    g_autofree char *shown = message_emoji (g_strndup (part, length));
 
     feed_markdown_append (text, styles, shown, strlen (shown), style);
 }
@@ -223,47 +191,6 @@ feed_http_url (const char *target)
     return uri != NULL && g_uri_get_host (uri) != NULL && *g_uri_get_host (uri) != '\0'
         && (g_ascii_strcasecmp (g_uri_get_scheme (uri), "https") == 0
             || g_ascii_strcasecmp (g_uri_get_scheme (uri), "http") == 0);
-}
-
-/* --------------------------------------------------------------------------------------------- */
-
-/* What a link shows of its address: the site alone under a label, else the address with no
-   scheme and, when it is long, with no middle of the path. The link keeps the address whole. */
-static char *
-feed_short_url (const char *url, gboolean labelled)
-{
-    enum { SHORT = 40, TAIL = 12 };
-    g_autoptr (GUri) uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
-    const char *host = uri != NULL ? g_uri_get_host (uri) : NULL;
-    const char *rest;
-    const char *last;
-    glong tail;
-
-    if (host == NULL || *host == '\0')
-        return g_strdup (url);
-    if (labelled)
-        return g_strdup (host);
-    rest = strstr (url, "://") != NULL ? strstr (url, "://") + 3 : url;
-    if (g_utf8_strlen (rest, -1) <= SHORT)
-        return g_strdup (rest);
-    // The last part of the path tells one link from another: an ID, a name of a file.
-    last = strrchr (g_uri_get_path (uri), '/');
-    // With no part of a path to tell it, it is cut at the end.
-    if (last == NULL || last[1] == '\0')
-    {
-        g_autofree char *start = g_utf8_substring (rest, 0, SHORT);
-
-        return g_strconcat (start, "…", (char *) NULL);
-    }
-    last++;
-    tail = g_utf8_strlen (last, -1);
-    if (tail <= TAIL)
-        return g_strconcat (host, "/…/", last, (char *) NULL);
-    {
-        g_autofree char *start = g_utf8_substring (last, 0, TAIL);
-
-        return g_strconcat (host, "/…/", start, "…", (char *) NULL);
-    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -338,7 +265,7 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
     if (!g_regex_match (f->markdown_inline, line, 0, &match)
         && base == FEED_PLAIN && text->len == 0)
     {
-        g_autofree char *shown = feed_emoji (g_strdup (line));
+        g_autofree char *shown = message_emoji (g_strdup (line));
 
         feed_wrap (f, shown, width, post, text_row);
         return;
@@ -371,7 +298,7 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
                 const feed_style_t style = clickable ? FEED_LINK : base;
                 feed_link_t link = { text->len, 0, NULL, NULL };
 
-                g_autofree char *shown = clickable ? feed_short_url (url, group == LINK_LABEL)
+                g_autofree char *shown = clickable ? message_short_url (url, group == LINK_LABEL)
                                                    : g_strdup (url);
 
                 if (group == LINK_LABEL)
@@ -452,6 +379,203 @@ feed_post_files (WFeed *f, const post_t *post, int width, int *text_row)
 
 /* --------------------------------------------------------------------------------------------- */
 
+#ifdef HAVE_LUA_MARKDOWN
+/* What the feed shows of a character the engine drew: the styles of the skin stand for its
+   attributes, so that the messages take the colors of the skin as the rest does. */
+static guint8
+feed_style_of (const tt_attr_t *attr)
+{
+    if (attr->bg != TT_COLOR_NONE || (attr->flags & TT_UNDERLINE) != 0)
+        return FEED_CODE;
+    if ((attr->flags & TT_BOLD) != 0)
+        return FEED_BOLD;
+    if ((attr->flags & TT_ITALIC) != 0)
+        return FEED_ITALIC;
+    // A heading has a color of its own, the rest of the colors are for what is said aside.
+    if (attr->fg == 10 || attr->fg == 14)
+        return FEED_BOLD;
+    if (attr->fg != TT_COLOR_NONE)
+        return FEED_QUOTE;
+    return FEED_PLAIN;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Whether a character is of the frames the engine draws: of tables, code and quotes. The
+   characters of drawing are; one of plain text, as a skin of | - + has, would be taken for one. */
+static gboolean
+feed_frame_char (const char *p)
+{
+    const gunichar c = g_utf8_get_char (p);
+
+    return c >= 0x2500 && c <= 0x257f;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* What a copy takes of each link the engine drew: the whole address of one shown short, the
+   label and the address of another. A link wrapped over rows has one, in each of them; a list for
+   all the links of @lines in their order. */
+static GPtrArray *
+feed_link_copies (const GPtrArray *lines)
+{
+    GPtrArray *copies = g_ptr_array_new_with_free_func ((GDestroyNotify) g_ref_string_release);
+    g_autoptr (GString) shown = g_string_new (NULL);
+    const char *target = NULL;
+    guint group = 0;  // where the copies of the link being read start
+    int last_line = -2;
+    gboolean at_end = FALSE;
+
+    for (guint i = 0; i <= lines->len; i++)
+    {
+        const tt_line_t *line = i < lines->len ? g_ptr_array_index ((GPtrArray *) lines, i) : NULL;
+
+        for (guint j = 0; j <= (line != NULL ? line->links->len : 0); j++)
+        {
+            const tt_link_t *link = line != NULL && j < line->links->len
+                ? &g_array_index (line->links, tt_link_t, j) : NULL;
+            const gboolean goes_on = link != NULL && target != NULL && at_end && j == 0
+                && (int) i == last_line + 1 && strcmp (link->target, target) == 0
+                && line->text[strspn (line->text, " ")] != '\0'
+                && link->first == strspn (line->text, " ");
+
+            // A link that ends gives its copy to each of its pieces.
+            // The end of a row is no end of it: it may go on in the next one.
+            if (!goes_on && target != NULL && copies->len > group && (link != NULL || line == NULL))
+            {
+                g_autofree char *short_form = message_short_url (target, FALSE);
+                g_autofree char *whole = strcmp (shown->str, short_form) == 0 || strcmp (shown->str, target) == 0
+                    ? g_strdup (target) : g_strdup_printf ("%s (%s)", shown->str, target);
+                char *copy = g_ref_string_new (whole);
+
+                for (guint k = group; k < copies->len; k++)
+                    copies->pdata[k] = g_ref_string_acquire (copy);
+                g_ref_string_release (copy);
+                // Given once: the next link starts a group of its own.
+                group = copies->len;
+            }
+            if (link == NULL)
+                continue;
+            if (!goes_on)
+            {
+                group = copies->len;
+                g_string_truncate (shown, 0);
+                target = link->target;
+            }
+            g_string_append_len (shown, line->text + link->first, (gssize) (link->end - link->first));
+            g_ptr_array_add (copies, NULL);
+            last_line = (int) i;
+            at_end = line->text[link->end + strspn (line->text + link->end, " ")] == '\0';
+        }
+    }
+    return copies;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A row of the bytes @first to @end of a line drawn, its styles and its links in it */
+static void
+feed_rich_row (WFeed *f, const char *text, const guint8 *styles, const GArray *links, gsize first,
+               gsize end, int join, const post_t *post, int *text_row)
+{
+    row_t *row = feed_row (f, ROW_TEXT, g_strndup (text + first, end - first), NULL);
+
+    if (end > first)
+    {
+        row->styles = g_malloc (end - first + 1);
+        memcpy (row->styles, styles + first, end - first);
+        row->styles[end - first] = FEED_PLAIN;
+    }
+    for (guint i = 0; links != NULL && i < links->len; i++)
+    {
+        const feed_link_t *link = &g_array_index (links, feed_link_t, i);
+        const gsize from = MAX (first, link->first);
+        const gsize to = MIN (end, link->end);
+
+        if (from < to)
+        {
+            feed_link_t piece = { from - first, to - first, g_ref_string_acquire (link->target),
+                                  link->copy != NULL ? g_ref_string_acquire (link->copy) : NULL };
+
+            if (row->links == NULL)
+                row->links = feed_links_new ();
+            g_array_append_val (row->links, piece);
+        }
+    }
+    row->post = post;
+    row->text_row = (*text_row)++;
+    row->join = join;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The text drawn by lua-markdown, a row for each of its lines; one wider than the feed, as a long
+   heading or a table that cannot be squeezed, goes on in the next rows. FALSE when it is not drawn
+   so. */
+static gboolean
+feed_rich_text (WFeed *f, const char *key, const char *text, int width, const post_t *post,
+                int *text_row)
+{
+    GPtrArray *lines = md_message_lines (key, text, width);
+    g_autoptr (GPtrArray) copies = NULL;
+    guint next_copy = 0;
+
+    if (lines == NULL)
+        return FALSE;
+    copies = feed_link_copies (lines);
+    for (guint i = 0; i < lines->len; i++)
+    {
+        const tt_line_t *line = g_ptr_array_index (lines, i);
+        const gsize len = strlen (line->text);
+        g_autofree guint8 *styles = g_malloc (len + 1);
+        g_autoptr (GArray) links = feed_links_new ();
+        gsize first = 0;
+        int cells = 0;
+
+        for (gsize j = 0; j < len; j++)
+            styles[j] = feed_style_of (&line->attrs[j]);
+        styles[len] = FEED_PLAIN;
+        // The frames are grey, as the bar of a quote is: they hold the text, they are not it.
+        for (const char *c = line->text; *c != '\0'; c = g_utf8_next_char (c))
+            if (feed_frame_char (c) && styles[c - line->text] == FEED_PLAIN)
+                memset (styles + (c - line->text), FEED_QUOTE, (gsize) (g_utf8_next_char (c) - c));
+        for (guint j = 0; j < line->links->len; j++)
+        {
+            const tt_link_t *link = &g_array_index (line->links, tt_link_t, j);
+            char *copy = g_ptr_array_index (copies, next_copy++);
+            feed_link_t clickable = { link->first, link->end, NULL, NULL };
+
+            // Only the web: a link of another kind stays text.
+            if (!feed_http_url (link->target))
+                continue;
+            memset (styles + link->first, FEED_LINK, link->end - link->first);
+            clickable.target = g_ref_string_new (link->target);
+            clickable.copy = copy != NULL ? g_ref_string_acquire (copy) : NULL;
+            g_array_append_val (links, clickable);
+        }
+        // The rows of the line, each no wider than the feed
+        for (const char *c = line->text; *c != '\0'; c = g_utf8_next_char (c))
+        {
+            const int w = str_term_char_width (c);
+
+            if (cells + w > width && cells != 0)
+            {
+                feed_rich_row (f, line->text, styles, links, first, (gsize) (c - line->text),
+                               first == 0 ? FEED_JOIN_LINE : FEED_JOIN_WORD, post, text_row);
+                first = (gsize) (c - line->text);
+                cells = 0;
+            }
+            cells += w;
+        }
+        feed_rich_row (f, line->text, styles, links, first, len,
+                       first == 0 ? FEED_JOIN_LINE : FEED_JOIN_WORD, post, text_row);
+    }
+    return TRUE;
+}
+#endif
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 feed_post_text (WFeed *f, const post_t *post, int width, int *text_row)
 {
@@ -460,6 +584,12 @@ feed_post_text (WFeed *f, const post_t *post, int width, int *text_row)
     char fence = '\0';
     gsize fence_size = 0;
 
+#ifdef HAVE_LUA_MARKDOWN
+    if ((f->preview != NULL || post->id != NULL || post->pending_id != NULL)
+        && feed_rich_text (f, post->id != NULL ? post->id : post->pending_id, text, width, post,
+                           text_row))
+        return;
+#endif
     for (char **line = lines; *line != NULL; line++)
         if (f->preview != NULL || post->id != NULL || post->pending_id != NULL)
             feed_markdown_line (f, *line, width, post, text_row, &fence, &fence_size);
@@ -526,6 +656,7 @@ feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row)
     g_auto (GStrv) lines = g_strsplit (text, "\n", -1);
     char fence = '\0';
     gsize fence_size = 0;
+    gboolean drawn = FALSE;
 
     // The author and the time, as over a message
     g_byte_array_set_size (styles, (guint) head->len);
@@ -539,7 +670,14 @@ feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row)
         memset (styles->data + start, FEED_QUOTE, head->len - start);
     }
     feed_wrap_styled (f, head->str, styles->data, NULL, FALSE, inner, post, text_row);
-    for (char **line = lines; *line != NULL; line++)
+#ifdef HAVE_LUA_MARKDOWN
+    {
+        g_autofree char *key = g_strconcat ("quote ", post->id != NULL ? post->id : "", (char *) NULL);
+
+        drawn = feed_rich_text (f, key, text, inner, post, text_row);
+    }
+#endif
+    for (char **line = lines; !drawn && *line != NULL; line++)
         feed_markdown_line (f, *line, inner, post, text_row, &fence, &fence_size);
     if (quoted->channel != NULL)
     {

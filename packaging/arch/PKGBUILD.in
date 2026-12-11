@@ -8,7 +8,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/blue-panels/turbomost'
 license=('GPL-3.0-or-later' 'LGPL-2.1-or-later' 'LGPL-3.0-or-later')
 # curl is loaded at run time
-depends=('glib2' 'json-glib' 'slang' 'gpm' 'curl' 'zlib' 'hicolor-icon-theme')
+depends=('glib2' 'json-glib' 'lua' 'slang' 'gpm' 'curl' 'zlib' 'hicolor-icon-theme')
 makedepends=('meson' 'pkgconf' 'gettext' 'libx11')
 optdepends=('xdg-utils: open links and files'
             'kitty: turbomost-kitty, and pictures in the terminal'

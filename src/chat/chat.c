@@ -9,6 +9,9 @@
 #include <unistd.h>
 
 #include "src/chat/private.h"
+#ifdef HAVE_LUA_MARKDOWN
+#include "src/markdown/message.h"
+#endif
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -872,6 +875,9 @@ chat_run (void)
     g_free (chat.edit_draft);
     g_free (chat.saving_id);
     files_table_done ();
+#ifdef HAVE_LUA_MARKDOWN
+    md_message_done ();
+#endif
     members_table_done ();
     g_free (chat.goto_id);
     g_free (chat.show_path);

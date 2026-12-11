@@ -86,8 +86,10 @@ ninja.
 Required: a C compiler, meson, ninja, pkg-config, GLib and GIO 2.58 or newer,
 json-glib, S-Lang or ncurses, and libcurl 7.68 or newer, which is loaded at
 run time. Optional: gettext, gpm, the X11 headers (to raise the window when a
-notification is clicked), and Python 3 with pyte for the tests that run the
-program in a terminal.
+notification is clicked), Lua 5.4 (to draw Markdown with lua-markdown of
+mcommander: tables, code in frames; without it a simpler drawing of its own
+is used), and Python 3 with pyte for the tests that run the program in a
+terminal.
 
 At run time turbomost uses these programs if they are installed: `xdg-open`
 for links and files, `xclip` or `wl-paste` for images in the clipboard,
@@ -98,21 +100,21 @@ Debian and Ubuntu:
 ```sh
 sudo apt install build-essential meson ninja-build pkg-config gettext \
     libglib2.0-dev libjson-glib-dev libslang2-dev libgpm-dev libx11-dev \
-    libcurl4 python3-pyte
+    liblua5.4-dev libcurl4 python3-pyte
 ```
 
 Fedora:
 
 ```sh
 sudo dnf install gcc meson pkgconf-pkg-config gettext-devel glib2-devel \
-    json-glib-devel slang-devel gpm-devel libX11-devel libcurl
+    json-glib-devel slang-devel gpm-devel libX11-devel lua-devel libcurl
 ```
 
 Arch Linux:
 
 ```sh
 sudo pacman -S base-devel meson pkgconf gettext glib2 json-glib slang gpm \
-    libx11 curl
+    libx11 lua curl
 ```
 
 Then:

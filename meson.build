@@ -186,6 +186,11 @@ conf.set('ENABLE_NLS', have_nls ? 1 : false)
 zlib = dependency('zlib', required: false)
 conf.set('HAVE_ZLIB', zlib.found() ? 1 : false)
 
+# The name of Lua 5.4 for pkg-config differs from one system to another.
+lua = dependency('lua5.4', 'lua-5.4', 'lua54', 'lua', version: ['>= 5.4', '< 5.5'],
+                 required: get_option('lua_markdown'))
+conf.set('HAVE_LUA_MARKDOWN', lua.found() ? 1 : false)
+
 conf.set_quoted('PACKAGE', package)
 conf.set_quoted('PACKAGE_NAME', package)
 conf.set_quoted('PACKAGE_VERSION', meson.project_version())

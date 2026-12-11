@@ -8,6 +8,7 @@
   gettext,
   glib,
   json-glib,
+  lua5_4,
   slang,
   gpm,
   zlib,
@@ -46,6 +47,7 @@ stdenv.mkDerivation (finalAttrs: {
   buildInputs = [
     glib
     json-glib
+    lua5_4
     slang
     zlib
   ]

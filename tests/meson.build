@@ -1,48 +1,68 @@
 python = import('python').find_installation(modules: ['pyte'], required: false)
 if python.found()
+  # The window is tested with the Markdown of C, which a build with no Lua has too.
+  pty_env = {'TURBOMOST_MARKDOWN': 'c'}
   foreach size : [['80', '24'], ['120', '40']]
     test('chat-pty-' + 'x'.join(size), python,
       args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc'] + size,
       timeout: 30,
       suite: 'pty',
+      env: pty_env,
     )
   endforeach
   test('chat-pty-private-token', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-custom', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--custom'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-menu', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--menu'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-files', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-picture', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--picture'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-servers', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--servers'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-notify', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--notify'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login'],
     suite: 'pty',
+    env: pty_env,
   )
   test('chat-pty-password-login', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--login-password'],
     suite: 'pty',
+    env: pty_env,
   )
+  if lua.found()
+    test('chat-pty-markdown', python,
+      args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--markdown'],
+      suite: 'pty',
+      # The engine of the sources, not one installed before
+      env: {'TURBOMOST_LUA_MARKDOWN': meson.project_source_root() / 'src/markdown/lua-markdown/lib'},
+    )
+  endif
 else
   warning('Python 3 with pyte is required for the chat PTY tests')
 endif
@@ -54,6 +74,15 @@ mm_request_test = executable('mm-request-test', 'mm-request.c', '../src/mm/api.c
 test('mm-request', mm_request_test)
 
 test('fuzzy', executable('fuzzy-test', 'fuzzy.c', '../src/fuzzy.c', dependencies: libmc_dep))
+
+if lua.found()
+  test('markdown', executable('markdown-test', 'markdown.c', '../src/markdown/message.c',
+      '../src/markdown/renderer.c', '../src/markdown/terminal-text.c', '../src/message-text.c',
+      '../src/emoji-names.c',
+      c_args: ['-DDATADIR="/nonexistent/"',
+               '-DMARKDOWN_SOURCE_DIR="@0@"'.format(meson.project_source_root() / 'src/markdown/lua-markdown/lib')],
+      dependencies: [libmc_dep, lua]))
+endif
 
 mm_session_test = executable('mm-session-test', 'mm-session.c',
   '../src/mm/api.c', '../src/mm/json.c', '../src/mm/session.c', '../src/mm/result.c',

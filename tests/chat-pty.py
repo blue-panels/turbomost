@@ -83,6 +83,9 @@ class Chat:
                 "TURBOMOST_KITTY_KEYBOARD": "1" if self.reply_to_probe else "0",
                 "TURBOMOST_WIN32_INPUT": "0",
                 "TURBOMOST_GRAPHICS": "auto" if self.graphics else "none",
+                # The tests of the window take the Markdown of the feed of C; --markdown the other.
+                **{name: os.environ[name] for name in ("TURBOMOST_MARKDOWN", "TURBOMOST_LUA_MARKDOWN")
+                   if name in os.environ},
                 "ASAN_OPTIONS": os.environ.get("ASAN_OPTIONS", "detect_leaks=1"),
                 "UBSAN_OPTIONS": os.environ.get("UBSAN_OPTIONS", "halt_on_error=1"),
             },
@@ -1615,6 +1618,91 @@ def exercise_password_login(executable, skins):
             chat.close()
 
 
+def exercise_markdown(executable, skins):
+    """Messages drawn by lua-markdown: a table, links shown short, code, emoji, new lines."""
+    os.environ.pop("TURBOMOST_MARKDOWN", None)
+    with tempfile.TemporaryDirectory() as home:
+        opened = Path(home) / "opened"
+        launcher = Path(home) / "bin" / "xdg-open"
+        launcher.parent.mkdir()
+        launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/opened"\n', encoding="utf-8")
+        launcher.chmod(0o700)
+        chat = Chat(executable, skins, 120, 40, home)
+        screen = lambda: "\n".join(chat.screen.display)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in screen()) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        try:
+            chat.header("# general")
+            # A new line of a message is a new line, as in Mattermost, not a space.
+            shown("ninja: build stopped")
+            row = next(y for y, line in enumerate(chat.screen.display) if "make -j8" in line)
+            assert "ninja" not in chat.screen.display[row]
+            assert "ninja: build stopped" in chat.screen.display[row + 1]
+
+            url = "https://kaiten.example.org/space/9824/boards/card/75986064"
+            table = ("|Who|Card|Size|\n|---|---|--:|\n"
+                     f"|Руслан|75986064 sync of attributes ({url}) — review|3|\n"
+                     "|Женя|75986065 no push and SMS|2|")
+            text = "Some **bold**, `code :100:` and [a label](https://a.io), :smile:"
+            chat.send(f"\x1b[200~{table}\n\n{text}\n\n```c\nint x;\n```\x1b[201~")
+            chat.until(lambda: "int x;" in screen(), "The message was not pasted")
+            chat.send("\r")
+            # A table in columns, the long address short in it
+            shown("kaiten.example.org/…/75986064")
+            head = next(y for y, line in enumerate(chat.screen.display) if "Who" in line and "Card" in line)
+            columns = [chat.screen.display[head].index("\u2502")]
+            for y in range(head + 1, head + 4):
+                line = chat.screen.display[y]
+                if "\u2502" in line:
+                    columns.append(line.index("\u2502"))
+            assert len(set(columns)) == 1, columns
+            assert bold(chat.screen.buffer[head][chat.screen.display[head].index("Who")])
+            # The text of a label, no address after it; code as it is written, and an emoji
+            shown("Some bold, code :100: and a label, \U0001f604")
+            shown("\u250c\u2574 c")
+            # A click on a short link opens the whole address.
+            y = next(y for y, line in enumerate(chat.screen.display) if "/…/75986064" in line)
+            chat.click(chat.screen.display[y].index("kaiten") + 2, y + 1)
+            chat.until(lambda: opened.exists() and url in opened.read_text(encoding="utf-8"),
+                       "A short link did not open its whole address")
+            # A copy of a link with a label has its address too.
+            clip = Path(home) / "turbomost" / "clipboard"
+            y = next(y for y, line in enumerate(chat.screen.display) if "a label" in line)
+            x = chat.screen.display[y].index("a label")
+            chat.send(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<32;{x + 7};{y + 1}M\x1b[<0;{x + 7};{y + 1}m")
+            chat.until(lambda: clip.exists() and clip.read_text(encoding="utf-8") == "a label (https://a.io)",
+                       "A copy of a link with a label did not have its address")
+            # A heading wider than the feed goes on in the next row, not cut off.
+            chat.click(60, 36)
+            chat.send("# " + "word " * 25 + "END\r")
+            chat.until(lambda: any("END" in line for line in chat.screen.display[
+                :next(y for y, line in enumerate(chat.screen.display) if "Compose" in line)]),
+                       "A long heading was cut off at the edge of the feed")
+            # A short link wrapped over two rows is copied whole, from both of them.
+            chat.size(64, 24)
+            # So narrow, the window has no key bar: its frame ends the screen.
+            chat.until(lambda: chat.screen.display[-1].startswith("\u2570")
+                       and any("Compose" in line for line in chat.screen.display), "The window did not narrow")
+            long_url = "https://a-rather-long-host-name.example.org/space/9824/boards/card/75986064"
+            compose = next(y for y, line in enumerate(chat.screen.display) if "Compose" in line)
+            chat.click(40, compose + 2)
+            chat.send(f"see {long_url} now\r")
+            chat.until(lambda: any(line.strip("│ ").startswith("…/75986064 now") for line in chat.screen.display),
+                       "The short link was not wrapped")
+            y = next(y for y, line in enumerate(chat.screen.display) if "a-rather" in line)
+            x0 = chat.screen.display[y].index("a-rather")
+            x1 = chat.screen.display[y + 1].index("75986064") + 7
+            chat.send(f"\x1b[<0;{x0 + 1};{y + 1}M\x1b[<32;{x1 + 1};{y + 2}M\x1b[<0;{x1 + 1};{y + 2}m")
+            chat.until(lambda: clip.read_text(encoding="utf-8") == long_url,
+                       "A short link wrapped over two rows was not copied whole")
+            chat.finish()
+        finally:
+            chat.close()
+
+
 if __name__ == "__main__":
     program = os.path.abspath(sys.argv[1])
     if len(sys.argv) == 3:
@@ -1635,5 +1723,7 @@ if __name__ == "__main__":
         exercise_login(program, sys.argv[2])
     elif sys.argv[3] == "--login-password":
         exercise_password_login(program, sys.argv[2])
+    elif sys.argv[3] == "--markdown":
+        exercise_markdown(program, sys.argv[2])
     else:
         exercise(program, sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))

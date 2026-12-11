@@ -183,6 +183,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
 
             channel->unread = 0;
             channel->mentions = 0;
+            // Seen on another device
+            mm_channel_seen (channel);
             if (view != NULL)
             {
                 view->unread = 0;

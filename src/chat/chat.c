@@ -59,6 +59,12 @@ chat_seen_channel (void)
 static void
 chat_focus_changed (void)
 {
+    // Back, what came meanwhile is new: its line is taken before the channel is seen.
+    if (tty_window_focused () && chat.channel != NULL && chat.channel->unread > 0)
+    {
+        feed_set_new_since (chat.feed, chat.channel->viewed_ms);
+        feed_changed (chat.feed);
+    }
     if (chat.session != NULL)
         mm_session_select (chat.session, chat_seen_channel ());
 }
@@ -96,6 +102,8 @@ chat_select_channel (channel_t *channel)
         chat_layout ();
     }
     chat.channel = channel;
+    // The line of the new messages, taken before the channel is seen
+    feed_set_new_since (chat.feed, channel != NULL && channel->unread > 0 ? channel->viewed_ms : 0);
     if (channel != NULL && chat.servers->len != 0)
     {
         mm_session_t *session = chat_session_of_channel (channel);
@@ -535,6 +543,11 @@ chat_execute (long command)
     case CK_ChatBack:
     case CK_ChatForward:
         chat_history_step (command == CK_ChatBack ? -1 : 1);
+        return MSG_HANDLED;
+
+    case CK_ChatNewMessages:
+        if (!feed_show_new (chat.feed))
+            message (0, _ ("New messages"), "%s", _ ("There are no new messages here."));
         return MSG_HANDLED;
 
     case CK_ChatMembers:

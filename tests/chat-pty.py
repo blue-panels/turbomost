@@ -213,6 +213,13 @@ def exercise(executable, skins, cols, rows):
             if cols == 120:
                 # Where the terminal speaks the keys of kitty, it is asked to tell of the focus.
                 assert b"\x1b[?1004h" in chat.output
+            # Alt-U goes to the first message not read; # general has none.
+            chat.send("\x1bu")
+            chat.until(lambda: any("There are no new messages here." in r for r in chat.screen.display),
+                       "Alt-U did not tell there was nothing new")
+            chat.send("\r")
+            chat.until(lambda: not any("There are no new messages" in r for r in chat.screen.display),
+                       "The message of Alt-U did not close")
             chat.header("# general")
             chat.until(lambda: lefttop + " # general \u2500" in chat.screen.display[1],
                        "The channel title needs spaces on both sides")
@@ -1334,6 +1341,13 @@ def exercise_files(executable, skins):
             chat.click(4, 5)
             chat.header("# dev")
             shown("From", False)
+            # The messages not read start under a yellow line, before the answer of anna.
+            shown("New messages")
+            line_y = next(y for y, line in enumerate(chat.screen.display) if "New messages" in line)
+            assert "anna" in chat.screen.display[line_y + 1]
+            line_x = chat.screen.display[line_y].index("New messages")
+            # Bright yellow is "brown" and bold for an old pyte, "brightbrown" for a new one.
+            assert chat.screen.buffer[line_y][line_x].fg in ("brown", "yellow", "brightbrown")
             # The reactions under a message, and a message quoted by its link
             shown("😕 2  👍 1")
             shown("│ boris")

@@ -53,6 +53,7 @@ static const item_t view_items[] = {
     { N_ ("&Members of the channel"), CK_ChatMembers },
     { N_ ("&Back"), CK_ChatBack },
     { N_ ("Forwa&rd"), CK_ChatForward },
+    { N_ ("Ne&w messages"), CK_ChatNewMessages },
     { N_ ("&Skin..."), CK_ChatSkin },
     { N_ ("&Connection log"), CK_ChatLog },
     { N_ ("&Notifications..."), CK_ChatNotifyRules },

@@ -30,6 +30,11 @@ const post_t *feed_selected_post (const WFeed *f);
 char *feed_selected_text (const WFeed *f);
 /* Take the text selected away; FALSE if there was none */
 gboolean feed_clear_selection (WFeed *f);
+/* The messages after @since_ms are not read: a line over the first of them, which the feed
+   shows as they come; 0 for no line */
+void feed_set_new_since (WFeed *f, gint64 since_ms);
+/* Show the line over the first message not read; FALSE if there is none */
+gboolean feed_show_new (WFeed *f);
 void feed_select_at (WFeed *f, int y);
 gboolean feed_select_last_visible (WFeed *f);
 /* Select a post and scroll to it. FALSE if it is not in the feed. */

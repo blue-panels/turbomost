@@ -57,6 +57,8 @@ chat_demo (void)
     c = channel_add ("# dev");
     // Messages not read, none of them to the user: a channel of many
     c->unread = 7;
+    // Seen after the question and before the answer
+    c->viewed_ms = now - 2950000;
     {
         post_t *question = post_new (now - 3000000, "boris", "Кто сломал сборку?");
         post_t *answer = post_new (now - 2900000, "anna", "Вот, в общем канале:");

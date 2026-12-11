@@ -15,6 +15,9 @@ feed_row_line (const WFeed *f, const row_t *row, int *x)
     *x = 1;
     switch (row->kind)
     {
+    case ROW_NEW:
+        *x = MAX (1, (cols - str_term_width1 (row->text) - 2) / 2) + 1;
+        return g_strdup (row->text);
     case ROW_DAY:
         *x = MAX (1, (cols - 12) / 2);
         return g_strdup (row->text);

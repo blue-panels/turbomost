@@ -72,6 +72,7 @@ typedef struct
 {
     gsize first, end;
     char *target;
+    char *copy;  // a GRefString: what a copy takes in place of the text shown, NULL for that text
 } feed_link_t;
 
 typedef struct

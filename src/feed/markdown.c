@@ -97,6 +97,8 @@ feed_link_free (gpointer data)
     feed_link_t *link = data;
 
     g_ref_string_release (link->target);
+    if (link->copy != NULL)
+        g_ref_string_release (link->copy);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -153,7 +155,8 @@ feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const GArray
             if (first < end)
             {
                 feed_link_t clipped = { first - row_start, end - row_start,
-                                        g_ref_string_acquire (link->target) };
+                                        g_ref_string_acquire (link->target),
+                                        link->copy != NULL ? g_ref_string_acquire (link->copy) : NULL };
 
                 if (row->links == NULL)
                     row->links = feed_links_new ();
@@ -220,6 +223,47 @@ feed_http_url (const char *target)
     return uri != NULL && g_uri_get_host (uri) != NULL && *g_uri_get_host (uri) != '\0'
         && (g_ascii_strcasecmp (g_uri_get_scheme (uri), "https") == 0
             || g_ascii_strcasecmp (g_uri_get_scheme (uri), "http") == 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* What a link shows of its address: the site alone under a label, else the address with no
+   scheme and, when it is long, with no middle of the path. The link keeps the address whole. */
+static char *
+feed_short_url (const char *url, gboolean labelled)
+{
+    enum { SHORT = 40, TAIL = 12 };
+    g_autoptr (GUri) uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
+    const char *host = uri != NULL ? g_uri_get_host (uri) : NULL;
+    const char *rest;
+    const char *last;
+    glong tail;
+
+    if (host == NULL || *host == '\0')
+        return g_strdup (url);
+    if (labelled)
+        return g_strdup (host);
+    rest = strstr (url, "://") != NULL ? strstr (url, "://") + 3 : url;
+    if (g_utf8_strlen (rest, -1) <= SHORT)
+        return g_strdup (rest);
+    // The last part of the path tells one link from another: an ID, a name of a file.
+    last = strrchr (g_uri_get_path (uri), '/');
+    // With no part of a path to tell it, it is cut at the end.
+    if (last == NULL || last[1] == '\0')
+    {
+        g_autofree char *start = g_utf8_substring (rest, 0, SHORT);
+
+        return g_strconcat (start, "…", (char *) NULL);
+    }
+    last++;
+    tail = g_utf8_strlen (last, -1);
+    if (tail <= TAIL)
+        return g_strconcat (host, "/…/", last, (char *) NULL);
+    {
+        g_autofree char *start = g_utf8_substring (last, 0, TAIL);
+
+        return g_strconcat (host, "/…/", start, "…", (char *) NULL);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -325,20 +369,31 @@ feed_markdown_line (WFeed *f, const char *line, int width, const post_t *post, i
                 g_autofree char *url = g_strndup (line + url_start, (gsize) (url_end - url_start));
                 const gboolean clickable = feed_http_url (url);
                 const feed_style_t style = clickable ? FEED_LINK : base;
-                feed_link_t link = { text->len, 0, NULL };
+                feed_link_t link = { text->len, 0, NULL, NULL };
+
+                g_autofree char *shown = clickable ? feed_short_url (url, group == LINK_LABEL)
+                                                   : g_strdup (url);
 
                 if (group == LINK_LABEL)
                 {
                     feed_markdown_text (text, styles, line + first, (gsize) (last - first), style);
                     feed_markdown_append (text, styles, " (", 2, base);
                 }
-                feed_markdown_append (text, styles, url, strlen (url), style);
+                feed_markdown_append (text, styles, shown, strlen (shown), style);
                 link.end = text->len;
                 if (clickable)
                 {
                     if (links == NULL)
                         links = feed_links_new ();
                     link.target = g_ref_string_new (url);
+                    // A copy has the whole address that the row shortens.
+                    if (strcmp (shown, url) != 0)
+                    {
+                        g_autofree char *whole = group == LINK_LABEL
+                            ? g_strdup_printf ("%.*s (%s", last - first, line + first, url) : g_strdup (url);
+
+                        link.copy = g_ref_string_new (whole);
+                    }
                     g_array_append_val (links, link);
                 }
                 if (group == LINK_LABEL)
@@ -387,7 +442,7 @@ feed_post_files (WFeed *f, const post_t *post, int width, int *text_row)
         if (file->id != NULL)
         {
             g_autofree char *target = g_strconcat (FEED_FILE_PREFIX, file->id, (char *) NULL);
-            feed_link_t link = { 0, len, g_ref_string_new (target) };
+            feed_link_t link = { 0, len, g_ref_string_new (target), NULL };
 
             g_array_append_val (links, link);
         }

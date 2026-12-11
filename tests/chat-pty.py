@@ -472,11 +472,12 @@ def exercise(executable, skins, cols, rows):
             markdown = ("## Heading\n**bold** *italic* `a_b`\n[site](https://a.io)\n"
                         "- item\n> quote\n```c\n    **literal**\n```")
             chat.send(f"\x1b[200~{markdown}\x1b[201~\r")
-            chat.expect("feed", "Heading", "bold italic a_b", "site (https://a.io)",
+            # A label shows the site of its link alone.
+            chat.expect("feed", "Heading", "bold italic a_b", "site (a.io)",
                         "\u2022 item", "\u2502 quote", "    **literal**")
             formatted = next(y for y, line in enumerate(chat.screen.display) if "bold italic" in line)
             bold_x = chat.screen.display[formatted].index("bold italic")
-            link_y = next(y for y, line in enumerate(chat.screen.display) if "site (https:" in line)
+            link_y = next(y for y, line in enumerate(chat.screen.display) if "site (a.io" in line)
             link_x = chat.cell_column(link_y, "site")
             assert bold(chat.screen.buffer[formatted][bold_x])
             assert chat.screen.buffer[link_y][link_x].underscore
@@ -487,8 +488,9 @@ def exercise(executable, skins, cols, rows):
             bare = "http://b.io/x?a=1;z"
             unsafe = "[local](file:///etc/passwd)"
             chat.send(f"\x1b[200~{unsafe}\n{bare}.\x1b[201~\r")
-            chat.expect("feed", "local", bare + ".")
-            for label in ("local", bare):
+            # A short address shows whole, with no scheme.
+            chat.expect("feed", "local", "b.io/x?a=1;z.")
+            for label in ("local", "b.io/x?a=1;z"):
                 row = next(y for y, line in enumerate(chat.screen.display) if label in line)
                 col = chat.cell_column(row, label)
                 chat.click(col + 1, row + 1)
@@ -497,13 +499,27 @@ def exercise(executable, skins, cols, rows):
 
             chat.click(cols - 12, rows - 3)
             target = "https://example.org/" + "z" * 40 + "/link-tail"
-            chat.send(f"[wide]({target})\r")
-            chat.expect("feed", "link-tail")
-            tail_y = next(y for y, line in enumerate(chat.screen.display) if "link-tail" in line)
-            tail_x = chat.cell_column(tail_y, "link-tail")
+            chat.send(f"[{'wide ' * 12}end]({target})\r")
+            chat.expect("feed", "end (example.org)")
+            tail_y = next(y for y, line in enumerate(chat.screen.display) if "end (example" in line)
+            tail_x = chat.cell_column(tail_y, "end (example")
             chat.click(tail_x + 1, tail_y + 1)
             chat.until(lambda: opened.read_text().splitlines() == ["https://a.io", bare, target],
                        "A wrapped link did not keep its original URL")
+            # A long address shows the site and the end of the path, and opens whole.
+            chat.send(f"{target}\r")
+            chat.expect("feed", "example.org/…/link-t")
+            tail_y = next(y for y, line in enumerate(chat.screen.display) if "example.org/…/" in line)
+            tail_x = chat.cell_column(tail_y, "example.org/…/")
+            chat.click(tail_x + 1, tail_y + 1)
+            chat.until(lambda: opened.read_text().splitlines() == ["https://a.io", bare, target, target],
+                       "A shortened link did not open its whole URL")
+            # A copy of it with the mouse has the whole address too.
+            end_y = tail_y + 1 if "ail" in chat.screen.display[tail_y + 1] else tail_y
+            chat.send(f"\x1b[<0;{tail_x + 1};{tail_y + 1}M\x1b[<32;{tail_x + 25};{end_y + 1}M"
+                      f"\x1b[<0;{tail_x + 25};{end_y + 1}m")
+            chat.until(lambda: clip.exists() and clip.read_text(encoding="utf-8") == target,
+                       "A copy of a shortened link did not take its whole URL")
             assert "```" not in chat.text("feed")
             styled_width = max(24, (cols - 26) // 3) - 4
             chat.send("**" + "a" * (styled_width - 1) + "\u65e5tail**\r")

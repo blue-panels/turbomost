@@ -120,6 +120,12 @@ class Chat:
             self.pending = data[start:] if start >= 0 else b""
             self.stream.feed(data[:start] if start >= 0 else data)
 
+    def settle(self, seconds=0.6):
+        """Read what is drawn for a while: long enough for the next click to be no second one."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.read(0.05)
+
     def until(self, condition, description):
         deadline = time.monotonic() + 3
         while not condition():
@@ -1144,6 +1150,42 @@ def exercise_react(executable, skins):
             chat.send("\x1b")
             shown(offers)
             assert "👍 1" not in "\n".join(chat.screen.display)
+            # Beside a thread the first click on a message brings the composer of the channel: the
+            # second one opens the thread of that message, whatever is under the mouse then.
+            time.sleep(1.2)  # the Esc before is alone
+            thread = lambda: "\n".join(line[86:] for line in chat.screen.display)
+            for first, other in (("ninja: build", "сообщение 8"), ("сообщение 8", "Всем привет"),
+                                 ("Всем привет", "ninja: build"), ("ninja: build", "Всем привет")):
+                if "Thread | Esc" not in thread():
+                    x, y = place(first)
+                    chat.click(x, y)
+                    chat.click(x, y)
+                chat.until(lambda: first in thread(), f"No thread of {first}")
+                chat.settle()
+                x, y = place(other)
+                chat.click(x, y)
+                chat.click(x, y)
+                chat.until(lambda: other in thread() and first not in thread(), f"No thread of {other}")
+                chat.settle()
+                chat.send("\x1b")
+                shown("Thread | Esc", False)
+                chat.settle()
+            # One click: the message stays under the mouse.
+            x, y = place("ninja: build")
+            chat.click(x, y)
+            chat.click(x, y)
+            shown("Thread | Esc")
+            chat.settle()
+            x, y = place("сообщение 8")
+            chat.click(x, y)
+            shown("Compose")
+            chat.settle()
+            assert place("сообщение 8") == (x, y), (place("сообщение 8"), x, y)
+            # With the thread closed the feed is at its end again.
+            chat.send("\x1b")
+            shown("Thread | Esc", False)
+            shown("日本語 тоже")
+            chat.settle()
             # With no place at the right of any line they have a line of their own.
             chat.click(60, 37)
             chat.send("short\r")
@@ -1488,11 +1530,12 @@ def exercise_menu(executable, skins):
             shown("Thread |")
             chat.send("answer\r")
             chat.until(lambda: "answer" in screen(), "The reply was not sent")
-            # The first click moves the composer to the channel, the next one selects.
-            chat.click(27, row + 1)
-            shown("Compose")
-            time.sleep(0.6)
-            chat.click(27, row + 1)
+            # The first click moves the composer to the channel, the next one goes to the feed.
+            for _ in range(2):
+                chat.settle()
+                row = next(y for y, line in enumerate(chat.screen.display) if "doomed" in line[24:52])
+                chat.click(27, row + 1)
+                shown("Compose")
             chat.send("\x1b[3~")
             shown("Its replies will be deleted too.")
             chat.send("\r")

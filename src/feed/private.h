@@ -121,6 +121,7 @@ struct WFeed
     GPtrArray *rows;  // row_t, made for the width
     GHashTable *opened;  // the IDs of the posts whose long attachments are shown whole
     int top;
+    gboolean held;  // above its end for a moment, for a message to stay under the mouse
     WScrollBar *bar;
     int hover_x, hover_y;
     int click_x, click_y;  // of the click before

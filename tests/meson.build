@@ -37,6 +37,7 @@ if python.found()
   )
   test('chat-pty-react', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--react'],
+    timeout: 60,
     suite: 'pty',
     env: pty_env,
   )

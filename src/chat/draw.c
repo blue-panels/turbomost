@@ -466,6 +466,19 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
         return;
     }
 
+    // The second click of a double one is for the message of the first, which has brought the
+    // composer: another message, or the composer, may be under the mouse now.
+    if (msg == MSG_MOUSE_DOWN && chat.click_post != NULL)
+    {
+        g_autofree char *id = g_steal_pointer (&chat.click_post);
+
+        if ((event->buttons & GPM_B_LEFT) != 0 && y == chat.click_y && ABS (x - chat.click_x) <= 1
+            && g_get_monotonic_time () - chat.click_time <= (gint64) double_click_speed * 1000)
+        {
+            chat_open_thread (chat_find_post (id));
+            return;
+        }
+    }
     if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0 && !chat_over_control (x, y))
     {
         if (chat.split_thread)
@@ -479,9 +492,21 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
                 && !(chat.thread_active && feed_reply_hit (chat.feed, x - other->x, y - other->y))
                 && feed_link_at (inactive, x - other->x, y - other->y) == NULL)
             {
-                feed_select_at (inactive, x - other->x, y - other->y);
+                const post_t *post;
+                int top;
+
+                post = feed_select_at (inactive, x - other->x, y - other->y);
+                g_free (chat.click_post);
+                chat.click_post = inactive == chat.feed && post != NULL ? g_strdup (post->id) : NULL;
+                chat.click_time = g_get_monotonic_time ();
+                chat.click_x = x;
+                chat.click_y = y;
+                // The composer comes under the feed: the message clicked stays under the mouse.
+                top = feed_top (inactive);
                 chat_save_draft ();
                 chat_focus_composer (!chat.thread_active);
+                if (y < other->y + other->lines)
+                    feed_set_top (inactive, top);
                 return;
             }
         }

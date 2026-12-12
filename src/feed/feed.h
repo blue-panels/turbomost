@@ -44,7 +44,11 @@ gboolean feed_clear_selection (WFeed *f);
 void feed_set_new_since (WFeed *f, gint64 since_ms);
 /* Show the line over the first message not read; FALSE if there is none */
 gboolean feed_show_new (WFeed *f);
-void feed_select_at (WFeed *f, int x, int y);
+/* The first row shown, to be shown again when the height of the feed has changed */
+int feed_top (const WFeed *f);
+void feed_set_top (WFeed *f, int top);
+/* Select the message at a place; NULL if there is none */
+const post_t *feed_select_at (WFeed *f, int x, int y);
 gboolean feed_select_last_visible (WFeed *f);
 /* Select a post and scroll to it. FALSE if it is not in the feed. */
 gboolean feed_show_post (WFeed *f, const char *id);

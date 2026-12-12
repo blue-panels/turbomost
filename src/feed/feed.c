@@ -217,6 +217,15 @@ feed_row_text (const WFeed *f, int index)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Whether the feed follows its last message */
+static gboolean
+feed_at_end (const WFeed *f)
+{
+    return f->held || f->top >= feed_max_top (f);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The rows for the width; the text selected stays where it is while the width does */
 void
 feed_layout (WFeed *f)
@@ -422,6 +431,7 @@ feed_draw (WFeed *f)
 static void
 feed_scroll (WFeed *f, int to)
 {
+    f->held = FALSE;
     f->top = CLAMP (to, 0, feed_max_top (f));
     widget_draw (WIDGET (f));
     if (WIDGET (f)->owner != NULL)
@@ -488,6 +498,7 @@ feed_step_post (WFeed *f, int direction)
 
         if (row->post != NULL && row->post->id != NULL && !feed_row_selected (f, row))
         {
+            f->held = FALSE;
             const int lines = WIDGET (f)->rect.lines;
 
             if (i < f->top)
@@ -568,10 +579,15 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
 
     case MSG_RESIZE:
     {
-        const gboolean bottom = f->top >= feed_max_top (f);
+        const gboolean bottom = feed_at_end (f);
         const gboolean same_width = w->rect.cols == ((const WRect *) data)->cols;
+        const gboolean same_lines = w->rect.lines == ((const WRect *) data)->lines;
 
         w->rect = *(WRect *) data;
+        // Laid out at the same size, it stays as it is.
+        if (same_width && same_lines && f->held)
+            return MSG_HANDLED;
+        f->held = FALSE;
         // The rows are made for the width alone: the window is laid out at each drawing of it,
         // and making them again for the same width cost a feed of thousands of rows each time.
         if (!same_width || f->rows->len == 0)
@@ -987,6 +1003,7 @@ feed_show_post (WFeed *f, const char *id)
                && ((const row_t *) g_ptr_array_index (f->rows, last + 1))->post == post)
             last++;
     }
+    f->held = FALSE;
     if (first < f->top || last >= f->top + lines)
         f->top = CLAMP (first - lines / 3, 0, feed_max_top (f));
     widget_draw (WIDGET (f));
@@ -995,7 +1012,28 @@ feed_show_post (WFeed *f, const char *id)
 
 /* --------------------------------------------------------------------------------------------- */
 
+int
+feed_top (const WFeed *f)
+{
+    return f->top;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
+feed_set_top (WFeed *f, int top)
+{
+    const gboolean end = feed_at_end (f);
+
+    f->top = CLAMP (top, 0, feed_max_top (f));
+    // It goes to its end again with the next change.
+    f->held = end && f->top < feed_max_top (f);
+    widget_draw (WIDGET (f));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const post_t *
 feed_select_at (WFeed *f, int x, int y)
 {
     // The next click here may be the second one of a double.
@@ -1008,8 +1046,12 @@ feed_select_at (WFeed *f, int x, int y)
 
         if (row->post != NULL && row->post->id != NULL)
             f->click_on = CLICK_TEXT;
-        feed_select_post (f, row->post);
+        const post_t *post = row->post;
+
+        feed_select_post (f, post);
+        return post != NULL && post->id != NULL ? post : NULL;
     }
+    return NULL;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1060,6 +1102,7 @@ feed_jump_new (WFeed *f)
         if (((const row_t *) g_ptr_array_index (f->rows, i))->kind == ROW_NEW)
         {
             f->top = MIN ((int) i, feed_max_top (f));
+            f->held = FALSE;
             f->new_jump = FALSE;
             return TRUE;
         }
@@ -1100,6 +1143,7 @@ feed_set_posts (WFeed *f, const GPtrArray *posts)
         feed_search_stop (f, FALSE);
         g_clear_pointer (&f->selected_id, g_free);
     }
+    f->held = FALSE;
     f->posts = posts;
     feed_layout (f);
     f->top = feed_max_top (f);
@@ -1115,10 +1159,11 @@ feed_set_posts (WFeed *f, const GPtrArray *posts)
 void
 feed_changed (WFeed *f)
 {
-    const gboolean bottom = f->top >= feed_max_top (f);
+    const gboolean bottom = feed_at_end (f);
     const feed_anchor_t anchor = feed_anchor (f);
 
     feed_layout (f);
+    f->held = FALSE;
     if (bottom)
         f->top = feed_max_top (f);
     else

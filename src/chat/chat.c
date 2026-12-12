@@ -222,7 +222,11 @@ chat_copy (void)
         message (0, _ ("Copy"), "%s", _ ("Select a message first."));
         return;
     }
-    mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_text_to_file", post->text);
+    {
+        g_autofree char *whole = post_whole_text (post);
+
+        mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_text_to_file", whole);
+    }
     mc_event_raise (MCEVENT_GROUP_CORE, "clipboard_file_to_ext_clip", NULL);
 }
 
@@ -292,7 +296,7 @@ chat_delete (void)
     }
 
     id = g_strdup (post->id);
-    line = g_strdelimit (g_strdup (post->text), "\n\t", ' ');
+    line = g_strdelimit (post_whole_text (post), "\n\t", ' ');
     label = model_label (line);
     question = g_strdup_printf ("%s\n\n%s%s", _ ("Delete this message for everyone?"),
                                 str_trunc (label, MAX (10, COLS - 20)),

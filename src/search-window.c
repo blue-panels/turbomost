@@ -62,7 +62,7 @@ search_label (const mm_found_t *found)
     const post_t *post = found->post;
     g_autoptr (GDateTime) time = g_date_time_new_from_unix_local (post->time_ms / 1000);
     g_autofree char *date = time != NULL ? g_date_time_format (time, "%d.%m.%y %H:%M") : g_strdup ("");
-    g_autofree char *line = g_strdelimit (g_strdup (post->text), "\n\t", ' ');
+    g_autofree char *line = g_strdelimit (post_whole_text (post), "\n\t", ' ');
     g_autofree char *text = model_label (line);
     g_autofree char *author = model_label (post->author);
     g_autofree char *head = g_strdup_printf ("%s  %s  %s: ", date, found->channel->name, author);

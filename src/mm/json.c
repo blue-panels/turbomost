@@ -143,6 +143,134 @@ mm_json_object (JsonObject *object, const char *member)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* A property that is true: the server has some of them as words */
+static gboolean
+mm_json_true (JsonObject *object, const char *member)
+{
+    JsonNode *node = object != NULL ? json_object_get_member (object, member) : NULL;
+
+    return node != NULL
+        && ((json_node_get_value_type (node) == G_TYPE_BOOLEAN && json_node_get_boolean (node))
+            || (json_node_get_value_type (node) == G_TYPE_STRING
+                && g_strcmp0 (json_node_get_string (node), "true") == 0));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A copy of a string, or of a number; NULL for one with nothing in it. The spaces before it stay:
+   Markdown has code so. */
+static char *
+mm_json_text (JsonObject *object, const char *member)
+{
+    JsonNode *node = json_object_get_member (object, member);
+    const GType type = node != NULL ? json_node_get_value_type (node) : G_TYPE_INVALID;
+    char *text = NULL;
+
+    if (type == G_TYPE_STRING)
+        text = g_strdup (json_node_get_string (node));
+    else if (type == G_TYPE_INT64)
+        text = g_strdup_printf ("%" G_GINT64_FORMAT, json_node_get_int (node));
+    else if (type == G_TYPE_DOUBLE)
+        text = g_strdup_printf ("%g", json_node_get_double (node));
+    else if (type == G_TYPE_BOOLEAN)
+        text = g_strdup (json_node_get_boolean (node) ? "true" : "false");
+    if (text != NULL && *g_strchomp (text) == '\0')
+        g_clear_pointer (&text, g_free);
+    return text;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The name a message of a webhook has in place of that of the user the webhook belongs to */
+static char *
+mm_json_webhook_name (JsonObject *props)
+{
+    g_autofree char *name = NULL;
+
+    if (!mm_json_true (props, "from_webhook"))
+        return NULL;
+    name = mm_json_text (props, "override_username");
+    if (name == NULL)
+        name = mm_json_text (props, "webhook_display_name");
+    return name != NULL ? model_label (name) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static GPtrArray *
+mm_json_post_attachments (JsonObject *props)
+{
+    JsonArray *array = props != NULL ? mm_json_array (props, "attachments") : NULL;
+    GPtrArray *attachments = NULL;
+
+    for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *object = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        JsonArray *fields = object != NULL ? mm_json_array (object, "fields") : NULL;
+        g_autoptr (GString) text = g_string_new (NULL);
+        g_autofree char *author = NULL;
+        g_autofree char *body = NULL;
+        gboolean first_field = TRUE;
+        post_attachment_t *a;
+
+        if (object == NULL)
+            continue;
+        a = g_new0 (post_attachment_t, 1);
+        a->color = mm_json_text (object, "color");
+        a->pretext = mm_json_text (object, "pretext");
+        a->title = mm_json_text (object, "title");
+        a->link = mm_json_text (object, "title_link");
+        a->footer = mm_json_text (object, "footer");
+        author = mm_json_text (object, "author_name");
+        body = mm_json_text (object, "text");
+
+        if (author != NULL)
+            g_string_append (text, author);
+        if (body != NULL)
+            g_string_append_printf (text, "%s%s", text->len != 0 ? "\n" : "", body);
+        for (guint j = 0; fields != NULL && j < json_array_get_length (fields); j++)
+        {
+            JsonNode *each = json_array_get_element (fields, j);
+            JsonObject *field = JSON_NODE_HOLDS_OBJECT (each) ? json_node_get_object (each) : NULL;
+            g_autofree char *name = field != NULL ? mm_json_text (field, "title") : NULL;
+            g_autofree char *value = field != NULL ? mm_json_text (field, "value") : NULL;
+
+            if (name == NULL && value == NULL)
+                continue;
+            // A line each, after a gap
+            if (text->len != 0)
+                g_string_append (text, first_field ? "\n\n" : "\n");
+            first_field = FALSE;
+            if (name != NULL)
+                g_string_append_printf (text, "**%s:**%s", name, value != NULL ? " " : "");
+            if (value != NULL)
+                g_string_append (text, value);
+        }
+        // The fallback is for those who show nothing else of it.
+        if (text->len == 0 && a->title == NULL && a->pretext == NULL)
+        {
+            g_autofree char *fallback = mm_json_text (object, "fallback");
+
+            if (fallback != NULL)
+                g_string_append (text, fallback);
+        }
+        if (text->len != 0)
+            a->text = g_strdup (text->str);
+        if (a->text == NULL && a->title == NULL && a->pretext == NULL && a->footer == NULL)
+        {
+            post_attachment_free (a);
+            continue;
+        }
+        if (attachments == NULL)
+            attachments = g_ptr_array_new_with_free_func (post_attachment_free);
+        g_ptr_array_add (attachments, a);
+    }
+    return attachments;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The message a link in this one shows, as Mattermost embeds it */
 static post_quote_t *
 mm_json_post_quote (JsonObject *metadata)
@@ -165,9 +293,18 @@ mm_json_post_quote (JsonObject *metadata)
             continue;
         quote = g_new0 (post_quote_t, 1);
         quote->user_id = g_strdup (user_id);
-        quote->author = g_strdup (user_id);
+        quote->author = mm_json_webhook_name (mm_json_object (post, "props"));
+        quote->named = quote->author != NULL;
+        if (!quote->named)
+            quote->author = g_strdup (user_id);
         quote->time_ms = mm_json_integer (post, "create_at");
-        quote->text = g_strdup (message);
+        {
+            post_t *shown = post_new (0, NULL, message);
+
+            shown->attachments = mm_json_post_attachments (mm_json_object (post, "props"));
+            quote->text = post_whole_text (shown);
+            post_free (shown);
+        }
         quote->channel = channel != NULL && *channel != '\0' ? model_label (channel) : NULL;
         return quote;
     }
@@ -208,13 +345,20 @@ mm_json_post (JsonObject *object)
     const char *message = mm_json_string (object, "message");
     const char *root_id = mm_json_string (object, "root_id");
     const gint64 created = mm_json_integer (object, "create_at");
+    JsonObject *props = mm_json_object (object, "props");
+    g_autofree char *webhook_name = NULL;
     post_t *post;
 
     if (id == NULL || *id == '\0' || user_id == NULL || *user_id == '\0'
         || message == NULL || created <= 0 || created >= G_GINT64_CONSTANT (253402300800000))
         return NULL;
 
-    post = post_new (created, user_id, message);
+    webhook_name = mm_json_webhook_name (props);
+    post = post_new (created, webhook_name != NULL ? webhook_name : user_id, message);
+    post->named = webhook_name != NULL;
+    post->webhook = mm_json_true (props, "from_webhook");
+    post->bot = post->webhook || mm_json_true (props, "from_bot");
+    post->attachments = mm_json_post_attachments (props);
     post->id = g_strdup (id);
     post->user_id = g_strdup (user_id);
     post->channel_id = g_strdup (mm_json_string (object, "channel_id"));

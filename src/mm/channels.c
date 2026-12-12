@@ -174,13 +174,8 @@ mm_refresh_names (mm_session_t *session)
             post_t *post = g_ptr_array_index (channel->posts, j);
 
             name = post->user_id != NULL ? g_hash_table_lookup (session->users, post->user_id) : NULL;
-            if (name != NULL && g_strcmp0 (name, post->author) != 0)
-            {
-                g_free (post->author);
-                post->author = g_strdup (name);
-                changed = TRUE;
-            }
-            name = post->quote != NULL ? g_hash_table_lookup (session->users, post->quote->user_id) : NULL;
+            changed |= post_set_author (post, name);
+            name = post->quote != NULL && !post->quote->named ? g_hash_table_lookup (session->users, post->quote->user_id) : NULL;
             if (name != NULL && g_strcmp0 (name, post->quote->author) != 0)
             {
                 g_free (post->quote->author);
@@ -196,11 +191,7 @@ mm_refresh_names (mm_session_t *session)
         post_t *post = ((mm_found_t *) g_ptr_array_index (session->found, i))->post;
         const char *name = g_hash_table_lookup (session->users, post->user_id);
 
-        if (name != NULL && g_strcmp0 (name, post->author) != 0)
-        {
-            g_free (post->author);
-            post->author = g_strdup (name);
-        }
+        (void) post_set_author (post, name);
     }
     if (session->found->len != 0)
         session->notify (MM_FOUND, NULL, session->notify_data);

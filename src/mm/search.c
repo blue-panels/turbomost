@@ -44,10 +44,7 @@ mm_add_found (mm_session_t *session, GPtrArray *posts)
             continue;
         }
         if (author != NULL)
-        {
-            g_free (post->author);
-            post->author = g_strdup (author);
-        }
+            (void) post_set_author (post, author);
         else
             g_hash_table_add (ids, post->user_id);
         found = g_new (mm_found_t, 1);
@@ -104,11 +101,15 @@ mm_search_loaded (mm_session_t *session, const char *terms)
         for (guint j = 0; j < channel->posts->len; j++)
         {
             const post_t *post = g_ptr_array_index (channel->posts, j);
+            g_autofree char *text = post_whole_text (post);
             post_t *copy;
 
-            if (post->id == NULL || post->deleted || fuzzy_match (fuzzy, post->text) == FUZZY_NONE)
+            if (post->id == NULL || post->deleted || fuzzy_match (fuzzy, text) == FUZZY_NONE)
                 continue;
-            copy = post_new (post->time_ms, post->author, post->text);
+            copy = post_new (post->time_ms, post->author, text);
+            copy->webhook = post->webhook;
+            copy->named = post->named;
+            copy->bot = post->bot;
             copy->id = g_strdup (post->id);
             copy->user_id = g_strdup (post->user_id);
             copy->root_id = g_strdup (post->root_id);

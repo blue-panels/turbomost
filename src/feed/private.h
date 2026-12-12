@@ -25,6 +25,8 @@
 
 /* No link of a message begins so: those have http and https only. */
 #define FEED_FILE_PREFIX "file-id:"
+/* The row that opens and closes the long attachments of a post */
+#define FEED_MORE_PREFIX "more:"
 
 typedef enum
 {
@@ -87,6 +89,7 @@ typedef struct
     const post_t *post;
     int text_row;
     int join;  // how it goes on from the row before: one of feed_join_t
+    int bar_color;  // of the frame before the text, -1 for that of its style
     int lead;  // bytes of a frame before the text, which a wrapped row does not copy
 } row_t;
 
@@ -110,6 +113,7 @@ struct WFeed
     int found_color;
     int search_color;
     GPtrArray *rows;  // row_t, made for the width
+    GHashTable *opened;  // the IDs of the posts whose long attachments are shown whole
     int top;
     WScrollBar *bar;
     int hover_x, hover_y;
@@ -133,16 +137,31 @@ struct WFeed
 /* feed.c */
 int feed_max_top (const WFeed *f);
 int feed_row_x (const row_t *row, int cols);
+void feed_layout (WFeed *f);
 
 /* markdown.c */
 void row_free (gpointer data);
 row_t *feed_row (WFeed *f, row_kind_t kind, char *text, char *time);
 void feed_wrap_styled (WFeed *f, const char *line, const guint8 *styles, const GArray *links, gboolean code, int width, const post_t *post, int *text_row);
+GArray *feed_links_new (void);
+/* Text of a message with no control characters in it */
+char *feed_clean (const char *text);
+/* Whether an address may be opened: the web only */
+gboolean feed_http_url (const char *target);
+/* Markdown; @key names the text for the cache of those drawn */
+void feed_markdown (WFeed *f, const char *key, const char *markdown, int width, const post_t *post, int *text_row);
+/* A bar before each of the rows made from @first on; -1 for the color of a quote */
+void feed_bar_rows (WFeed *f, guint first, const char *bar_char, int color);
 void feed_wrap (WFeed *f, const char *line, int width, const post_t *post, int *text_row);
 void feed_post_files (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_text (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_reactions (WFeed *f, const post_t *post, int width, int *text_row);
+
+/* attachment.c */
+void feed_post_attachments (WFeed *f, const post_t *post, int width, int *text_row);
+/* Show the long attachments of a post whole, or the beginning of them again */
+void feed_toggle_post (WFeed *f, const post_t *post);
 
 /* select.c */
 feed_point_t feed_point_at (const WFeed *f, int x, int y);

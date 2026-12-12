@@ -29,6 +29,7 @@ feed_row (WFeed *f, row_kind_t kind, char *text, char *time)
     row_t *r = g_new0 (row_t, 1);
 
     r->kind = kind;
+    r->bar_color = -1;
     r->text = text;
     r->time = time;
     g_ptr_array_add (f->rows, r);
@@ -37,7 +38,7 @@ feed_row (WFeed *f, row_kind_t kind, char *text, char *time)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static char *
+char *
 feed_clean (const char *text)
 {
     char *valid = g_utf8_make_valid (text, -1);
@@ -71,7 +72,7 @@ feed_link_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static GArray *
+GArray *
 feed_links_new (void)
 {
     GArray *links = g_array_new (FALSE, FALSE, sizeof (feed_link_t));
@@ -183,7 +184,7 @@ feed_markdown_text (GString *text, GByteArray *styles, const char *part, gsize l
 
 /* --------------------------------------------------------------------------------------------- */
 
-static gboolean
+gboolean
 feed_http_url (const char *target)
 {
     g_autoptr (GUri) uri = g_uri_parse (target, G_URI_FLAGS_NONE, NULL);
@@ -599,11 +600,31 @@ feed_post_text (WFeed *f, const post_t *post, int width, int *text_row)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The bar of a quote before each of the rows made from @first on */
-static void
-feed_quote_rows (WFeed *f, guint first)
+void
+feed_markdown (WFeed *f, const char *key, const char *markdown, int width, const post_t *post,
+               int *text_row)
 {
-    g_autofree char *bar = g_strconcat (f->quote_char, " ", (char *) NULL);
+    g_autofree char *text = feed_clean (markdown);
+    g_auto (GStrv) lines = g_strsplit (text, "\n", -1);
+    char fence = '\0';
+    gsize fence_size = 0;
+
+#ifdef HAVE_LUA_MARKDOWN
+    if (feed_rich_text (f, key, text, width, post, text_row))
+        return;
+#else
+    (void) key;
+#endif
+    for (char **line = lines; *line != NULL; line++)
+        feed_markdown_line (f, *line, width, post, text_row, &fence, &fence_size);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_bar_rows (WFeed *f, guint first, const char *bar_char, int color)
+{
+    g_autofree char *bar = g_strconcat (bar_char, " ", (char *) NULL);
     const gsize len = strlen (bar);
 
     for (guint i = first; i < f->rows->len; i++)
@@ -624,6 +645,7 @@ feed_quote_rows (WFeed *f, guint first)
         g_free (row->styles);
         row->styles = styles;
         row->lead = (int) len;
+        row->bar_color = color;
         for (guint j = 0; row->links != NULL && j < row->links->len; j++)
         {
             feed_link_t *link = &g_array_index (row->links, feed_link_t, j);
@@ -652,11 +674,7 @@ feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row)
                               ? "%H:%M" : "%d.%m.%Y %H:%M");
     g_autoptr (GString) head = g_string_new (author);
     g_autoptr (GByteArray) styles = g_byte_array_new ();
-    g_autofree char *text = feed_clean (quoted->text);
-    g_auto (GStrv) lines = g_strsplit (text, "\n", -1);
-    char fence = '\0';
-    gsize fence_size = 0;
-    gboolean drawn = FALSE;
+    g_autofree char *key = g_strconcat ("quote ", post->id != NULL ? post->id : "", (char *) NULL);
 
     // The author and the time, as over a message
     g_byte_array_set_size (styles, (guint) head->len);
@@ -670,15 +688,7 @@ feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row)
         memset (styles->data + start, FEED_QUOTE, head->len - start);
     }
     feed_wrap_styled (f, head->str, styles->data, NULL, FALSE, inner, post, text_row);
-#ifdef HAVE_LUA_MARKDOWN
-    {
-        g_autofree char *key = g_strconcat ("quote ", post->id != NULL ? post->id : "", (char *) NULL);
-
-        drawn = feed_rich_text (f, key, text, inner, post, text_row);
-    }
-#endif
-    for (char **line = lines; !drawn && *line != NULL; line++)
-        feed_markdown_line (f, *line, inner, post, text_row, &fence, &fence_size);
+    feed_markdown (f, key, quoted->text, inner, post, text_row);
     if (quoted->channel != NULL)
     {
         g_autofree char *where = g_strconcat ("~", quoted->channel, (char *) NULL);
@@ -687,7 +697,7 @@ feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row)
         memset (quiet, FEED_QUOTE, strlen (where));
         feed_wrap_styled (f, where, quiet, NULL, FALSE, inner, post, text_row);
     }
-    feed_quote_rows (f, first);
+    feed_bar_rows (f, first, f->quote_char, -1);
 }
 
 /* --------------------------------------------------------------------------------------------- */

@@ -30,6 +30,11 @@ if python.found()
     suite: 'pty',
     env: pty_env,
   )
+  test('chat-pty-alert', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--alert'],
+    suite: 'pty',
+    env: pty_env,
+  )
   test('chat-pty-files', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
     suite: 'pty',

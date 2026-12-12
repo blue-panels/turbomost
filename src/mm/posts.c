@@ -78,10 +78,7 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         }
 
         if (author != NULL)
-        {
-            g_free (post->author);
-            post->author = g_strdup (author);
-        }
+            (void) post_set_author (post, author);
         else
             g_hash_table_add (ids, post->user_id);
         mm_name_quote (session, post->quote, ids);
@@ -169,7 +166,7 @@ mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids)
 {
     const char *name = quote != NULL ? g_hash_table_lookup (session->users, quote->user_id) : NULL;
 
-    if (quote == NULL)
+    if (quote == NULL || quote->named)
         return;
     if (name == NULL)
     {
@@ -263,6 +260,17 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         {
             g_free (existing->text);
             existing->text = g_steal_pointer (&post->text);
+            g_clear_pointer (&existing->attachments, g_ptr_array_unref);
+            existing->attachments = g_steal_pointer (&post->attachments);
+            existing->bot = post->bot;
+            existing->webhook = post->webhook;
+            // The name of a webhook may be another one now, or none.
+            if (post->named || existing->named)
+            {
+                g_free (existing->author);
+                existing->author = g_strdup (post->named || author == NULL ? post->author : author);
+                existing->named = post->named;
+            }
             existing->edit_ms = post->edit_ms;
         }
         if (pending || post->update_ms >= existing->update_ms)
@@ -296,10 +304,7 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
         g_autoptr (GHashTable) ids = g_hash_table_new (g_str_hash, g_str_equal);
 
         if (author != NULL)
-        {
-            g_free (post->author);
-            post->author = g_strdup (author);
-        }
+            (void) post_set_author (post, author);
         else
             g_hash_table_add (ids, post->user_id);
         mm_name_quote (session, post->quote, ids);

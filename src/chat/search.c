@@ -64,6 +64,29 @@ chat_demo (void)
     // Seen after the question and before the answer
     c->viewed_ms = now - 2950000;
     {
+        // An alert of a webhook, as Grafana sends it
+        post_t *alert = post_new (now - 3200000, "Grafana", "");
+        post_attachment_t *a = g_new0 (post_attachment_t, 1);
+
+        alert->webhook = alert->named = alert->bot = TRUE;
+        a->color = g_strdup ("#d63232");
+        a->title = g_strdup ("[FIRING:1] CosmosDB Throughput");
+        a->link = g_strdup ("https://grafana.example.com/alert/1");
+        a->text = g_strdup ("**Firing**\n\nValue: B=14200, C=1\nLabels:\n - alertname = Throughput\n"
+                            " - cloud = yazure\n - grafana_folder = CVM\n - resource = cosmongo\n"
+                            " - severity = high\n - team = platform\n - zone = last-label");
+        a->footer = g_strdup ("Grafana v13.1.0");
+        alert->attachments = g_ptr_array_new_with_free_func (post_attachment_free);
+        g_ptr_array_add (alert->attachments, a);
+        // A link that is no page of the web stays text.
+        a = g_new0 (post_attachment_t, 1);
+        a->color = g_strdup ("good");
+        a->title = g_strdup ("Runbook");
+        a->link = g_strdup ("more:runbook");
+        g_ptr_array_add (alert->attachments, a);
+        g_ptr_array_add (c->posts, alert);
+    }
+    {
         post_t *question = post_new (now - 3000000, "boris", "Кто сломал сборку?");
         post_t *answer = post_new (now - 2900000, "anna", "Вот, в общем канале:");
 
@@ -114,7 +137,9 @@ chat_demo_search (const char *terms)
         {
             post_t *post = g_ptr_array_index (channel->posts, j);
 
-            if (fuzzy_match (fuzzy, post->text) != FUZZY_NONE)
+            g_autofree char *text = post_whole_text (post);
+
+            if (fuzzy_match (fuzzy, text) != FUZZY_NONE)
             {
                 mm_found_t *found = g_new (mm_found_t, 1);
 

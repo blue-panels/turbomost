@@ -70,6 +70,53 @@ post_reaction_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+void
+post_attachment_free (gpointer data)
+{
+    post_attachment_t *a = data;
+
+    g_free (a->color);
+    g_free (a->pretext);
+    g_free (a->title);
+    g_free (a->link);
+    g_free (a->text);
+    g_free (a->footer);
+    g_free (a);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+post_set_author (post_t *post, const char *name)
+{
+    if (name == NULL || post->named || g_strcmp0 (name, post->author) == 0)
+        return FALSE;
+    g_free (post->author);
+    post->author = g_strdup (name);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+post_whole_text (const post_t *post)
+{
+    GString *whole = g_string_new (post->text);
+
+    for (guint i = 0; post->attachments != NULL && i < post->attachments->len; i++)
+    {
+        const post_attachment_t *a = g_ptr_array_index (post->attachments, i);
+        const char *const parts[] = { a->pretext, a->title, a->text, a->footer };
+
+        for (guint j = 0; j < G_N_ELEMENTS (parts); j++)
+            if (parts[j] != NULL)
+                g_string_append_printf (whole, "%s%s", whole->len != 0 ? "\n" : "", parts[j]);
+    }
+    return g_string_free (whole, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_t *
 post_new (gint64 time_ms, const char *author, const char *text)
 {
@@ -96,6 +143,7 @@ post_free (gpointer data)
     g_free (p->root_id);
     g_free (p->author);
     g_free (p->text);
+    g_clear_pointer (&p->attachments, g_ptr_array_unref);
     g_clear_pointer (&p->files, g_ptr_array_unref);
     post_quote_free (p->quote);
     g_clear_pointer (&p->reactions, g_ptr_array_unref);

@@ -10,9 +10,10 @@
 char *
 mm_post_notice (const mm_session_t *session, const channel_t *channel, const post_t *post)
 {
-    const char *author = channel->type == 'D' ? NULL
+    const char *author = channel->type == 'D' ? NULL : post->named ? post->author
         : g_hash_table_lookup (session->users, post->user_id);
-    const char *text = post->text;
+    g_autofree char *whole = post_whole_text (post);
+    const char *text = whole;
 
     if (*text == '\0' && post->files != NULL && post->files->len != 0)
         text = ((const post_file_t *) g_ptr_array_index (post->files, 0))->name;

@@ -841,7 +841,7 @@ def exercise_learn(executable, skins):
             shown("and wait", False)
 
         def dialog():
-            chat.click(chat.cell_column(0, "View") + 1, 1)
+            chat.click(chat.cell_column(0, "Options") + 1, 1)
             shown("Learn keys...")
             chat.send("l")
             shown("Learn keys [xterm-256color]")
@@ -942,15 +942,15 @@ def exercise_menu(executable, skins):
             chat.until(lambda: (text in screen()) == present,
                        f"{text!r} is {'not ' if present else ''}on the screen")
 
-        def view(letter):
-            chat.click(chat.cell_column(0, "View") + 1, 1)
-            shown("Connection log")
+        def options(letter):
+            chat.click(chat.cell_column(0, "Options") + 1, 1)
+            shown("Learn keys...")
             chat.send(letter)
 
         try:
             chat.header("# general")
             assert all(name in chat.screen.display[0]
-                       for name in ("File", "Message", "Channel", "View", "Help", "demo"))
+                       for name in ("File", "Message", "Channel", "View", "Options", "Help", "demo"))
             chat.send("draft")
             chat.expect("input", "draft")
 
@@ -966,14 +966,14 @@ def exercise_menu(executable, skins):
 
             # A click outside closes the menu and does nothing else.
             chat.click(chat.cell_column(0, "View") + 1, 1)
-            shown("Connection log")
+            shown("Files of the channel")
             chat.click(4, 5)
-            shown("Connection log", False)
+            shown("Files of the channel", False)
             chat.header("# general")
 
             background = lambda: chat.screen.buffer[8][45].bg
             before = background()
-            view("s")
+            options("s")
             shown(" Skin ")
             chat.send("\x13sand")
             rounded = lambda: chat.screen.display[1][0] == "\u256d"
@@ -983,7 +983,7 @@ def exercise_menu(executable, skins):
             chat.send("\x1b")
             chat.until(lambda: background() == before and " Skin " not in screen(),
                        "Escape did not bring the skin back")
-            view("s")
+            options("s")
             shown(" Skin ")
             chat.send("\x13sand")
             chat.until(lambda: background() != before and rounded(), "The skin was not previewed again")
@@ -991,7 +991,9 @@ def exercise_menu(executable, skins):
             shown(" Skin ", False)
             assert "skin=sand256" in (data / "ini").read_text(encoding="utf-8")
 
-            view("n")
+            chat.click(chat.cell_column(0, "Channel") + 1, 1)
+            shown("Notifications...")
+            chat.send("o")
             shown("ALL THE OTHERS")
             chat.send("\x1b")
             shown("ALL THE OTHERS", False)
@@ -1554,7 +1556,7 @@ def exercise_servers(executable, skins):
             shown("Connection | 127.0.0.1:1")
 
             # The log of the other server
-            chat.click(chat.cell_column(0, "View") + 1, 1)
+            chat.click(chat.cell_column(0, "Help") + 1, 1)
             shown("Connection log")
             chat.send("c")
             shown("127.0.0.2:1: ")

@@ -139,6 +139,26 @@ chat_open_link (const char *url)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Where a command leads: a message of the server, or a page of the web */
+void
+chat_go_to_address (const chat_server_t *server, const char *address)
+{
+    g_autofree char *url = NULL;
+    g_autoptr (GUri) uri = NULL;
+
+    if (*address == '/' && address[1] != '/')
+        url = g_strconcat (server->host, g_str_has_suffix (server->host, "/") ? address + 1 : address, (char *) NULL);
+    else
+        url = g_strdup (address);
+    uri = g_uri_parse (url, G_URI_FLAGS_NONE, NULL);
+    if (uri != NULL && g_uri_get_host (uri) != NULL
+        && (g_ascii_strcasecmp (g_uri_get_scheme (uri), "https") == 0
+            || g_ascii_strcasecmp (g_uri_get_scheme (uri), "http") == 0))
+        chat_open_link (url);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 chat_link_located (const chat_server_t *server)
 {

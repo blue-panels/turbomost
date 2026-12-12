@@ -76,6 +76,10 @@ F1 lists the keys and F2 opens the menu with every command. The main keys:
 | Ctrl-V | paste an image, files or text |
 | F10 | quit |
 
+A message that begins with `/` is a command of the server, as `/away` or one of
+a plugin; the list of them opens as you type. Put a space before the slash to
+send such a text as a message.
+
 Settings are stored in `~/.config/turbomost/ini` and key bindings in
 `~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >
 Notifications. If a key does nothing, Options > Learn keys teaches turbomost

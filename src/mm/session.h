@@ -24,6 +24,9 @@ typedef enum
     MM_OPENED,         // a channel joined, made or asked for
     MM_CHANNEL_FAILED, // one that could not be joined, made or left
     MM_PEOPLE,         // the members of a channel came, or did not
+    MM_COMMANDS_CAME,   // the slash commands asked for
+    MM_COMMAND_FAILED,  // one that was not run
+    MM_GOTO,            // a command leads somewhere
     MM_THREADS_CHANGED, // the threads followed, or what is not read in them
     MM_LOCATED,        // where a message asked for is, or that it is not to be found
     MM_POST,
@@ -42,6 +45,14 @@ typedef struct
     const char *post_id;
     const char *root_id;
 } mm_notice_t;
+
+/* A command that was not run */
+typedef struct
+{
+    const char *text;
+    const char *root_id;  // of the thread it was written in, NULL for none
+    gboolean unknown;     // the server has no such one
+} mm_refused_t;
 
 /* A public channel or a user found */
 typedef struct
@@ -86,6 +97,16 @@ void mm_session_leave (mm_session_t *session, channel_t *channel);
 void mm_session_members (mm_session_t *session, channel_t *channel);
 /* Whether the members of the channel are asked for */
 gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *channel);
+/* The slash commands of a channel, command_t by name. NULL until they come, MM_COMMANDS_CAME tells
+   of that */
+const GPtrArray *mm_session_commands (mm_session_t *session, const channel_t *channel);
+/* Run a command, with the slash and its arguments. FALSE if it cannot be asked now;
+   MM_COMMAND_FAILED tells that it was not run. */
+gboolean mm_session_command (mm_session_t *session, channel_t *channel, const char *text, const char *root_id);
+/* What MM_COMMAND_FAILED tells of */
+const mm_refused_t *mm_session_refused (const mm_session_t *session);
+/* The address MM_GOTO tells of: a whole one, or one of the server that begins with a slash */
+const char *mm_session_goto (const mm_session_t *session);
 /* Ask for the threads the user follows, the newest ones. MM_THREADS_CHANGED tells of them. */
 void mm_session_load_threads (mm_session_t *session);
 /* thread_t, the newest first; NULL where the server has none */
@@ -115,6 +136,8 @@ void mm_session_set_notify_rule (mm_session_t *session, notify_t rule);
 gboolean mm_session_notifies (const mm_session_t *session, const channel_t *channel,
                               const char *text, gboolean mentioned);
 void mm_session_resume (mm_session_t *session);
+/* The user is at a channel: the commands in a conversation with people are those of its team. */
+void mm_session_visit (mm_session_t *session, const channel_t *channel);
 void mm_session_select (mm_session_t *session, channel_t *channel);
 void mm_session_older (mm_session_t *session, channel_t *channel);
 void mm_session_thread (mm_session_t *session, channel_t *channel, const char *root_id);

@@ -66,6 +66,7 @@ typedef struct
     gboolean webhook;  // sent by a webhook of the user
     gboolean named;    // the author is the name the webhook took, not the one of the user
     gboolean bot;
+    gboolean ephemeral;  // for the user alone, the server does not keep it
     char *text;
     GPtrArray *attachments;  // post_attachment_t, NULL for none
     GPtrArray *files;  // post_file_t, NULL for none
@@ -94,6 +95,16 @@ char *post_whole_text (const post_t *post);
 
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);
+
+/* A slash command of a server */
+typedef struct
+{
+    char *trigger;  // without the slash
+    char *about;
+    char *hint;     // of its arguments
+} command_t;
+
+void command_free (gpointer command);
 
 /* A thread the user follows */
 typedef struct

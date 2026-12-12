@@ -1,4 +1,4 @@
-/* turbomost: what the composer may be completed with: @people, ~channels and :emoji:. GPL-3.0-or-later, see COPYING. */
+/* turbomost: what the composer may be completed with: @people, ~channels, :emoji: and /commands. GPL-3.0-or-later, see COPYING. */
 
 #include <config.h>
 
@@ -241,6 +241,57 @@ chat_hints_emoji (const char *word)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The commands of the demo */
+static const GPtrArray *
+chat_demo_commands (void)
+{
+    static const command_t demo[] = {
+        { (char *) "away", (char *) "Set your status away", (char *) "" },
+        { (char *) "me", (char *) "Do an action", (char *) "[message]" },
+        { (char *) "msg", (char *) "Send a direct message", (char *) "@[username] 'message'" },
+    };
+
+    if (chat.demo_commands == NULL)
+    {
+        chat.demo_commands = g_ptr_array_new ();
+        for (gsize i = 0; i < G_N_ELEMENTS (demo); i++)
+            g_ptr_array_add (chat.demo_commands, (gpointer) &demo[i]);
+    }
+    return chat.demo_commands;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_hints_commands (const char *word)
+{
+    const GPtrArray *commands = chat.channel == NULL ? NULL
+        : chat.session != NULL ? mm_session_commands (chat.session, chat.channel) : chat_demo_commands ();
+    int width = 0;
+
+    for (guint i = 0; commands != NULL && i < commands->len; i++)
+    {
+        const command_t *command = g_ptr_array_index ((GPtrArray *) commands, i);
+
+        if (chat_hint_match (command->trigger, word) == 2)
+            width = MAX (width, str_term_width1 (command->trigger));
+    }
+    width = MIN (width, 20);
+    for (guint i = 0; commands != NULL && i < commands->len; i++)
+    {
+        const command_t *command = g_ptr_array_index ((GPtrArray *) commands, i);
+        g_autofree char *insert = g_strconcat ("/", command->trigger, (char *) NULL);
+        g_autofree char *label = g_strdup_printf ("/%s%*s  %s%s%s", command->trigger,
+                                                  MAX (0, width - str_term_width1 (command->trigger)), "",
+                                                  command->about, *command->about != '\0' ? "  " : "", command->hint);
+
+        // By the beginning of the name alone, as it is typed
+        chat_hint_add (insert, label, chat_hint_match (command->trigger, word) == 2 ? 2 : 0);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static gint
 chat_hint_order (gconstpointer a, gconstpointer b)
 {
@@ -268,7 +319,8 @@ chat_hints_show (void)
         cols = MAX (cols, str_term_width1 (hint->label) + 2);
         listbox_add_item (chat.hints, LISTBOX_APPEND_AT_END, 0, hint->label, NULL, FALSE);
     }
-    cols = MIN (cols, area->cols);
+    // The bar of a longer list is the column after it: in the frame, over the bar of the feed
+    cols = MIN (cols, area->cols - ((int) hints->len > rows ? 1 : 0));
     // Over the frame of the feed, which ends above the one of the composer
     widget_set_size (WIDGET (chat.hints), MAX (1, area->y - 2 - rows), area->x, rows, cols);
     listbox_set_current (chat.hints, 0);
@@ -312,7 +364,8 @@ chat_hints_update (void)
         start = prev;
     }
     mark = start > before ? start[-1] : '\0';
-    if ((mark != '@' && mark != '~' && mark != ':')
+    // A command is at the beginning of the message.
+    if ((mark != '@' && mark != '~' && mark != ':' && (mark != '/' || start - 1 != before))
         || (start - 1 > before && !g_ascii_isspace (start[-2]) && start[-2] != '('))
     {
         chat_hints_hide ();
@@ -330,6 +383,8 @@ chat_hints_update (void)
         chat_hints_people (word);
     else if (mark == '~')
         chat_hints_channels (word);
+    else if (mark == '/')
+        chat_hints_commands (word);
     else
         chat_hints_emoji (word);
     if (hints->len == 0)
@@ -342,6 +397,15 @@ chat_hints_update (void)
     g_free (hint_before);
     hint_before = g_strdup (before);
     chat_hints_show ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_hints_again (void)
+{
+    g_clear_pointer (&hint_before, g_free);
+    chat_hints_update ();
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -359,6 +423,15 @@ chat_hints_key (int key)
         listbox_set_current (chat.hints, (chat.hints->current + (key == KEY_UP ? count - 1 : 1)) % count);
         widget_draw (WIDGET (chat.hints));
         return TRUE;
+    }
+    // A command typed whole is run and not completed.
+    if (key != '\t' && (key == '\n' || key == '\r' || key == KEY_ENTER) && hint_before != NULL
+        && *hint_before == '/' && count != 0
+        && strcmp (((const hint_t *) g_ptr_array_index (hints, CLAMP (chat.hints->current, 0, count - 1)))->insert,
+                   hint_before) == 0)
+    {
+        chat_hints_hide ();
+        return FALSE;
     }
     if (key == '\t' || key == '\n' || key == '\r' || key == KEY_ENTER)
         return chat_hints_apply ();

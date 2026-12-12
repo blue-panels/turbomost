@@ -63,7 +63,7 @@ chat_finish_edit (void)
 gboolean
 chat_own_post (const post_t *post)
 {
-    return post->id != NULL && !post->deleted && post->delivery == POST_DELIVERED
+    return post->id != NULL && !post->deleted && !post->ephemeral && post->delivery == POST_DELIVERED
         && (chat.session != NULL ? mm_session_owns_post (chat.session, post)
                                  : g_strcmp0 (post->user_id, g_get_user_name ()) == 0);
 }
@@ -164,6 +164,152 @@ chat_attached (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The text of a command not run goes back where it was written; FALSE if something else is there
+   now. */
+static gboolean
+chat_give_back (channel_t *channel, const char *root_id, const char *text)
+{
+    const gboolean here = channel == chat.channel
+        && g_strcmp0 (chat.thread_active ? chat.thread_id : NULL, root_id) == 0;
+
+    if (here && chat.edit_id != NULL)
+    {
+        // It comes to the composer once the message is edited.
+        if (chat.edit_draft != NULL && *chat.edit_draft != '\0')
+            return FALSE;
+        g_free (chat.edit_draft);
+        chat.edit_draft = g_strdup (text);
+    }
+    else if (here)
+    {
+        g_autofree char *written = textarea_get_text (chat.area);
+
+        if (*written != '\0')
+            return FALSE;
+        textarea_set_text (chat.area, text);
+        textarea_move_end (chat.area);
+        chat_layout ();
+        widget_draw (WIDGET (chat.dlg));
+    }
+    else if (root_id != NULL)
+    {
+        const char *draft = g_hash_table_lookup (chat.thread_drafts, root_id);
+
+        if (draft != NULL && *draft != '\0')
+            return FALSE;
+        g_hash_table_replace (chat.thread_drafts, g_strdup (root_id), g_strdup (text));
+    }
+    else
+    {
+        if (channel->draft != NULL && *channel->draft != '\0')
+            return FALSE;
+        g_free (channel->draft);
+        channel->draft = g_strdup (text);
+    }
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A text whole, in lines no wider than a window */
+static void
+chat_append_wrapped (GString *all, const char *text, int width)
+{
+    g_auto (GStrv) lines = g_strsplit (text, "\n", -1);
+
+    for (char **line = lines; *line != NULL; line++)
+    {
+        g_autofree char *label = model_label (*line);
+        int cells = 0;
+
+        g_string_append_c (all, '\n');
+        for (const char *p = label; *p != '\0'; p = g_utf8_next_char (p))
+        {
+            cells += str_term_char_width (p);
+            if (cells > width)
+            {
+                g_string_append_c (all, '\n');
+                cells = str_term_char_width (p);
+            }
+            g_string_append_len (all, p, g_utf8_next_char (p) - p);
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_command_failed (channel_t *channel, const char *root_id, const char *text, gboolean unknown)
+{
+    const gsize length = strcspn (text, " \t\n");
+    g_autofree char *part = g_strndup (text, length);
+    g_autofree char *name = model_label (part);
+    g_autofree char *before = chat.notice != NULL && chat.notice == chat.notice_text
+        ? g_steal_pointer (&chat.notice_text) : NULL;
+    const gboolean back = chat_give_back (channel, root_id, text);
+    g_autofree char *why = unknown
+        ? g_strdup_printf (_ ("There is no command %s.\nTo send the text as a message, put a space before it."),
+                           str_trunc (name, 40))
+        : g_strdup (_ ("The server did not run the command, or there is no connection."));
+
+    g_free (chat.notice_text);
+    // What has no place in the composer is told at least.
+    {
+        g_autoptr (GString) all = g_string_new (before);  // one not told of yet
+
+        g_string_append_printf (all, "%s%s", all->len != 0 ? "\n\n" : "", why);
+        if (!back)
+        {
+            g_string_append_c (all, '\n');
+            chat_append_wrapped (all, text, MAX (20, COLS - 12));
+        }
+        chat.notice_text = g_strdup (all->str);
+    }
+    // Not from here: a window would run inside the answer of the network.
+    chat.notice_title = _ ("Command");
+    chat.notice = chat.notice_text;
+    widget_idle (WIDGET (chat.dlg), TRUE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_run_command (const char *text)
+{
+    const char *root_id = chat.thread_active ? chat.thread_id : NULL;
+
+    // Cleared before: a command that fails at once comes back.
+    textarea_set_text (chat.area, "");
+    chat_layout ();
+    if (chat.session != NULL && !mm_session_command (chat.session, chat.channel, text, root_id))
+    {
+        textarea_set_text (chat.area, text);
+        textarea_move_end (chat.area);
+        chat_layout ();
+        message (D_ERROR, _ ("Command"), "%s", _ ("There is no connection."));
+    }
+    if (chat.session == NULL)
+    {
+        if (strcmp (text, "/away") == 0)
+        {
+            post_t *post = post_new (g_get_real_time () / 1000, "System", "You are now away");
+
+            post->id = g_uuid_string_random ();
+            post->root_id = g_strdup (root_id);
+            post->ephemeral = TRUE;
+            g_ptr_array_add (chat.channel->posts, post);
+            feed_changed (chat.feed);
+            if (chat.thread_id != NULL)
+                feed_changed (chat.thread_feed);
+        }
+        else
+            chat_command_failed (chat.channel, root_id, text, TRUE);
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 chat_send (void)
 {
@@ -175,6 +321,17 @@ chat_send (void)
         if (chat.edit_id != NULL)
         {
             chat_save_edit (text);
+            return;
+        }
+        // One with a space before it is a message.
+        if (*text == '/')
+        {
+            // Not sent as a message with them: what a command is given may be for nobody else.
+            if (files != NULL)
+                message (D_ERROR, _ ("Command"), "%s",
+                         _ ("A command takes no files. Remove them, or put a space before the text."));
+            else
+                chat_run_command (text);
             return;
         }
         if (chat.session != NULL)
@@ -315,7 +472,7 @@ void
 chat_open_thread (const post_t *post)
 {
     if (chat.channel != NULL && !chat_showing_trace ()
-        && post != NULL && post->id != NULL && !post->deleted)
+        && post != NULL && post->id != NULL && !post->deleted && !post->ephemeral)
     {
         if (g_strcmp0 (chat.thread_id, post->id) != 0)
             chat_set_thread (post->id);
@@ -388,7 +545,7 @@ chat_react (WFeed *feed, const char *name)
 
     if (post == NULL && feed_select_last_visible (feed))
         post = feed_selected_post (feed);
-    if (post == NULL || post->id == NULL || post->delivery != POST_DELIVERED)
+    if (post == NULL || post->id == NULL || post->ephemeral || post->delivery != POST_DELIVERED)
     {
         message (0, _ ("React"), "%s", _ ("Select a message first."));
         return;

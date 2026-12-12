@@ -169,6 +169,16 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat.notice = _ ("The server did not allow it, or there is no connection.");
         widget_idle (WIDGET (chat.dlg), TRUE);
     }
+    if (event == MM_COMMANDS_CAME && server->session == chat.session)
+        chat_hints_again ();
+    if (event == MM_COMMAND_FAILED)
+    {
+        const mm_refused_t *refused = mm_session_refused (server->session);
+
+        chat_command_failed (channel, refused->root_id, refused->text, refused->unknown);
+    }
+    if (event == MM_GOTO)
+        chat_go_to_address (server, mm_session_goto (server->session));
     if (event == MM_NOTICE)
         chat_notice (channel, mm_session_notice (server->session));
     if (event == MM_CHOICES)

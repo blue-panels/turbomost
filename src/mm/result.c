@@ -238,7 +238,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             channel->mentions = job->mentions;
             channel->viewed_ms = job->viewed_ms;
         }
-        if (job->operation != MM_CHANNEL || job->open)
+        if ((job->operation != MM_CHANNEL || job->open) && !mm_job_is_late (job))
             session->notify (MM_OPENED, channel, session->notify_data);
         else
             session->notify (MM_CHANNELS, NULL, session->notify_data);
@@ -282,6 +282,30 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         if (post != NULL)
             post->update_ms = MAX (post->update_ms, mm_json_integer (object, "create_at"));
         mm_react_done (session, job, TRUE);
+        return TRUE;
+    }
+    case MM_COMMANDS:
+        return array != NULL && mm_commands_list (session, job, array);
+    case MM_COMMAND:
+        return object != NULL && mm_command_done (session, job, object);
+    case MM_PERSON:
+    {
+        const char *id = object != NULL ? mm_json_string (object, "id") : NULL;
+
+        if (id == NULL || *id == '\0')
+            return FALSE;
+        if (!mm_job_is_late (job))
+            mm_queue (session, MM_DIRECT, g_strdup ("/channels/direct"),
+                      mm_json_direct_body (session->me, id), FALSE)->asked_at = job->asked_at;
+        return TRUE;
+    }
+    case MM_CHANNEL_NAME:
+    {
+        const char *id = object != NULL ? mm_json_string (object, "id") : NULL;
+
+        if (id == NULL || *id == '\0')
+            return FALSE;
+        mm_fetch_channel (session, id, !mm_job_is_late (job), FALSE, NULL);
         return TRUE;
     }
     case MM_CONFIG:

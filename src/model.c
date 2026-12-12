@@ -201,6 +201,19 @@ post_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+void
+command_free (gpointer data)
+{
+    command_t *command = data;
+
+    g_free (command->trigger);
+    g_free (command->about);
+    g_free (command->hint);
+    g_free (command);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 thread_t *
 thread_new (const char *id)
 {

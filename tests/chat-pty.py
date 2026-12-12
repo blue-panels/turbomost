@@ -1209,6 +1209,84 @@ def exercise_react(executable, skins):
             chat.close()
 
 
+def exercise_commands(executable, skins):
+    """Slash commands: their list, one that is run, one that is not known."""
+    with tempfile.TemporaryDirectory() as home:
+        chat = Chat(executable, skins, 120, 40, home)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in "\n".join(chat.screen.display)) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        composer = lambda: chat.screen.display[35][25:].rstrip("\u2502 ")
+        try:
+            chat.header("# general")
+            # All of them at the slash, fewer as the name is typed; Tab completes.
+            chat.send("/")
+            shown("/away  Set your status away")
+            shown("/me    Do an action  [message]")
+            chat.send("m")
+            shown("/away  Set", False)
+            shown("/msg  Send a direct message  @[username] 'message'")
+            chat.send("s\t")
+            shown("/msg  Send", False)
+            chat.until(lambda: composer() == "/msg", "Tab did not complete the command")
+            # Not known: the text stays to be put right.
+            chat.send("@anna hi\r")
+            shown("There is no command /msg.")
+            shown("put a space before it")
+            chat.send("\r")
+            shown("There is no command", False)
+            chat.until(lambda: composer() == "/msg @anna hi", "The text of the command is lost")
+            assert "/msg @anna hi" not in "\n".join(chat.screen.display[:32])
+            # With a space before it, it is a message.
+            chat.send("\x01\x1b[3~ /msg is a command\r")
+            chat.expect("feed", "/msg is a command")
+            # One typed whole is run with Enter; what it says is for the user alone.
+            chat.send("/away")
+            shown("/away  Set your status away")
+            chat.send("\r")
+            shown("System (only you)")
+            chat.expect("feed", "You are now away")
+            chat.until(lambda: composer() == "Message", "The composer is not empty")
+            # It cannot be reacted to or taken away, and has no thread.
+            y = next(y for y, line in enumerate(chat.screen.display) if "You are now away" in line)
+            chat.click(30, y + 1)
+            chat.settle()
+            assert "\u2705" not in "\n".join(chat.screen.display)
+            chat.send("\x1bOR")
+            chat.settle(0.3)
+            assert "Thread | Esc" not in "\n".join(chat.screen.display)
+            chat.send("\x1b[3~")
+            shown("You can only delete your own messages.")
+            chat.send("\r")
+            shown("You can only delete", False)
+            # In a thread the answer is there. A slash in the middle lists nothing.
+            y = next(y for y, line in enumerate(chat.screen.display) if "ninja: build" in line)
+            chat.click(30, y + 1)
+            chat.send("\x1bOR")
+            shown("Thread | Esc")
+            chat.send("a /")
+            chat.settle(0.3)
+            assert "Set your status" not in "\n".join(chat.screen.display)
+            chat.send("\x7f\x7f\x7f/away\r")
+            chat.until(lambda: any("You are now away" in line[86:] for line in chat.screen.display),
+                       "The answer is not in the thread")
+            assert "1 reply" not in "\n".join(chat.screen.display)
+            # A list longer and wider than its place keeps its bar in the frame.
+            edge = [line[-1] for line in chat.screen.display[1:39]]
+            chat.send(":face")
+            shown(":facepalm:")
+            chat.settle(0.3)
+            # An old pyte takes the width of this one wrong.
+            assert all(line[-1] == was for line, was in zip(chat.screen.display[1:39], edge)
+                       if "\U0001fae4" not in line)
+            assert any(line[-2] == "v" for line in chat.screen.display[1:34]), "The list has no bar"
+            chat.finish()
+        finally:
+            chat.close()
+
+
 class ThreadsChat(Chat):
     threads = True
 
@@ -2344,6 +2422,8 @@ if __name__ == "__main__":
         exercise_react(program, sys.argv[2])
     elif sys.argv[3] == "--threads":
         exercise_threads(program, sys.argv[2])
+    elif sys.argv[3] == "--commands":
+        exercise_commands(program, sys.argv[2])
     elif sys.argv[3] == "--notify":
         exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":

@@ -125,6 +125,7 @@ member_free (gpointer data)
     g_free (member->id);
     g_free (member->name);
     g_free (member->full_name);
+    g_free (member->display);
     g_free (member);
 }
 

@@ -30,6 +30,7 @@ typedef enum
 {
     ROW_BLANK,
     ROW_DAY,
+    ROW_NEW,  // the line over the first message not read
     ROW_HEAD,
     ROW_TEXT
 } row_kind_t;
@@ -100,6 +101,9 @@ struct WFeed
     gboolean dragged;                 // something is selected so
     int rows_width;                   // the width the rows are made for
     int drag_color;
+    gint64 new_since;  // the messages after this are not read, 0 for no line
+    gboolean new_jump; // the feed is to show the line as it comes
+    int new_color;
     int selection_color;
     int name_color;
     int time_color;

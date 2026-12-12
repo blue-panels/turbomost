@@ -11,6 +11,20 @@ mm_view (mm_session_t *session, channel_t *channel)
     mm_job_t *job = mm_queue (session, MM_VIEW, g_strdup ("/channels/members/me/view"),
                               mm_json_view_body (channel->id), FALSE);
     job->channel = channel;
+    mm_channel_seen (channel);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* Seen now: the messages to come are the new ones. In the time of the server, which the messages
+   have, the time of the newest of them; the clock here only for a channel with none loaded. */
+void
+mm_channel_seen (channel_t *channel)
+{
+    gint64 newest = 0;
+
+    for (guint i = 0; i < channel->posts->len; i++)
+        newest = MAX (newest, ((const post_t *) g_ptr_array_index (channel->posts, i))->time_ms);
+    channel->viewed_ms = MAX (channel->viewed_ms, newest > 0 ? newest : g_get_real_time () / 1000);
 }
 
 /* --------------------------------------------------------------------------------------------- */

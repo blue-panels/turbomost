@@ -47,6 +47,12 @@ int textarea_visual_lines (const WTextArea *area);
 void textarea_set_colors (WTextArea *area, int focused, int quiet);
 void textarea_set_placeholder (WTextArea *area, const char *text);
 
+/* The text of the line of the cursor before it */
+char *textarea_get_before_point (const WTextArea *area);
+/* Put @text in place of the @count characters before the cursor, on its line, as a completion
+   does; the cursor goes after it */
+void textarea_replace_before_point (WTextArea *area, int count, const char *text);
+
 /* The marked text, and what is done to it. */
 void textarea_mark (WTextArea *area, gboolean on);
 char *textarea_get_marked (const WTextArea *area);

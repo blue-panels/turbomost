@@ -62,6 +62,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
                     channel->unread =
                         MAX (0, channel->total_posts - MAX (0, mm_json_integer (member, "msg_count")));
                     channel->mentions = MAX (0, mm_json_integer (member, "mention_count"));
+                    channel->viewed_ms = MAX (0, mm_json_integer (member, "last_viewed_at"));
                 }
             }
             return TRUE;
@@ -213,6 +214,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             next->notice = g_strdup (job->notice);
             next->unread = MAX (0, mm_json_integer (object, "msg_count"));  // read so far
             next->mentions = MAX (0, mm_json_integer (object, "mention_count"));
+            next->viewed_ms = MAX (0, mm_json_integer (object, "last_viewed_at"));
             return TRUE;
         }
         return FALSE;
@@ -231,6 +233,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         {
             channel->unread = MAX (0, channel->total_posts - job->unread);
             channel->mentions = job->mentions;
+            channel->viewed_ms = job->viewed_ms;
         }
         if (job->operation != MM_CHANNEL || job->open)
             session->notify (MM_OPENED, channel, session->notify_data);

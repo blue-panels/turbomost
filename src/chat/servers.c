@@ -181,6 +181,8 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat_tree_build ();
     if (event == MM_CHANNELS)
         chat_show_unread ();
+    // The feed drawn again is drawn over the list of hints.
+    chat_hints_redraw ();
     // Not the chat alone: a window may be open over it.
     do_refresh ();
 }

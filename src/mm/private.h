@@ -67,6 +67,7 @@ typedef struct
     // Posts that arrived while a view request was in flight.
     gint64 unread;
     gint64 mentions;
+    gint64 viewed_ms;
 } mm_job_t;
 
 /* A message whose files are being sent */
@@ -167,6 +168,7 @@ gboolean mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *
 void mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids);
 void mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added);
 void mm_view (mm_session_t *session, channel_t *channel);
+void mm_channel_seen (channel_t *channel);
 void mm_sync_channel (mm_session_t *session, channel_t *channel);
 void mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts);
 post_t *mm_find_post (channel_t *channel, const char *id, const char *pending_id);

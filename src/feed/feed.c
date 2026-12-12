@@ -23,6 +23,8 @@ feed_build_rows (WFeed *f)
     const int width = MAX (1, WIDGET (f)->rect.cols - 4);
     char *last_day = NULL;
     const post_t *prev = NULL;
+    gboolean new_shown = FALSE;
+    gboolean seen_before = FALSE;  // a message seen before the new ones is loaded
     guint i;
     g_autoptr (GHashTable) replies = NULL;
 
@@ -70,12 +72,26 @@ feed_build_rows (WFeed *f)
         day = g_date_time_format (t, "%d.%m.%Y");
         new_day = g_strcmp0 (day, last_day) != 0;
 
+        // The messages not read start here, under a line with the heading of the first one.
+        // Messages of a channel only, not lines of the log of the connection, and where one older
+        // than them is loaded: else the line would stand over the oldest loaded, not the first new.
+        const gboolean first_new = f->new_since > 0 && !new_shown && f->root_id == NULL
+            && p->id != NULL && p->time_ms > f->new_since && seen_before;
+
+        if (p->id != NULL && p->time_ms <= f->new_since)
+            seen_before = TRUE;
+
+        if (first_new)
+        {
+            feed_row (f, ROW_NEW, g_strdup (_ ("New messages")), NULL);
+            new_shown = TRUE;
+        }
         if (new_day)
             feed_row (f, ROW_DAY, g_strdup (day), NULL);
-        if (new_day || prev == NULL || strcmp (prev->author, p->author) != 0
+        if (new_day || first_new || prev == NULL || strcmp (prev->author, p->author) != 0
             || p->time_ms - prev->time_ms > 300000)
         {
-            if (!new_day)
+            if (!new_day && !first_new)
                 feed_row (f, ROW_BLANK, NULL, NULL);
             row_t *heading = feed_row (f, ROW_HEAD, model_label (p->author), g_date_time_format (t, "%H:%M"));
 
@@ -231,6 +247,18 @@ feed_draw (WFeed *f)
         widget_gotoyx (f, y, row_x);
         switch (row->kind)
         {
+        case ROW_NEW:
+        {
+            const int new_x = MAX (1, (r->cols - str_term_width1 (row->text) - 2) / 2);
+
+            tty_setcolor (f->new_color);
+            tty_draw_hline (r->y + y, r->x + 1, mc_tty_frm[MC_TTY_FRM_HORIZ], r->cols - 3);
+            widget_gotoyx (f, y, new_x);
+            tty_print_string (" ");
+            tty_print_string (str_term_trim (row->text, r->cols - new_x - 3));
+            tty_print_string (" ");
+            break;
+        }
         case ROW_DAY:
             tty_setcolor (f->time_color);
             tty_draw_hline (r->y + y, r->x + 1, mc_tty_frm[MC_TTY_FRM_HORIZ], r->cols - 3);
@@ -607,6 +635,13 @@ feed_apply_skin (WFeed *f)
     f->search_color = skin_color ("chatcompose", CORE_INPUT_COLOR);
     f->selection_color = skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
     f->drag_color = skin_color ("chatmarked", EDITOR_MARKED_COLOR);
+    // The line of the new messages is yellow, as the counts of them in the tree are.
+    {
+        tty_color_pair_t yellow = { (char *) "yellow", (char *) tty_color_pair_background (EDITOR_NORMAL_COLOR),
+                                    NULL, 0 };
+
+        f->new_color = skin_color ("chatunread", tty_try_alloc_color_pair (&yellow, FALSE));
+    }
     g_free (f->selected_char);
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
     g_free (f->bullet_char);
@@ -784,6 +819,46 @@ feed_set_preview (WFeed *f, const char *text)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The line of the new messages to the top of the feed, once it is there to be shown */
+static gboolean
+feed_jump_new (WFeed *f)
+{
+    for (guint i = 0; f->new_jump && i < f->rows->len; i++)
+        if (((const row_t *) g_ptr_array_index (f->rows, i))->kind == ROW_NEW)
+        {
+            f->top = MIN ((int) i, feed_max_top (f));
+            f->new_jump = FALSE;
+            return TRUE;
+        }
+    return FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_set_new_since (WFeed *f, gint64 since_ms)
+{
+    f->new_since = since_ms;
+    f->new_jump = since_ms > 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+feed_show_new (WFeed *f)
+{
+    f->new_jump = TRUE;
+    if (!feed_jump_new (f))
+    {
+        f->new_jump = FALSE;
+        return FALSE;
+    }
+    widget_draw (WIDGET (f));
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 feed_set_posts (WFeed *f, const GPtrArray *posts)
 {
@@ -795,6 +870,10 @@ feed_set_posts (WFeed *f, const GPtrArray *posts)
     f->posts = posts;
     feed_layout (f);
     f->top = feed_max_top (f);
+    (void) feed_jump_new (f);
+    // Loaded with no line to go to: no jump later, from where the user reads.
+    if (posts != NULL && posts->len != 0)
+        f->new_jump = FALSE;
     widget_draw (WIDGET (f));
 }
 
@@ -807,6 +886,7 @@ feed_changed (WFeed *f)
 
     feed_layout (f);
     f->top = bottom ? feed_max_top (f) : MIN (f->top, feed_max_top (f));
+    (void) feed_jump_new (f);
     widget_draw (WIDGET (f));
 }
 

@@ -73,6 +73,7 @@ typedef struct
     char *id;
     char *name;       // the handle
     char *full_name;  // first and last name and the nickname, "" for none
+    char *display;    // "Имя Ф." as the feed names people, NULL for the handle
 } member_t;
 
 member_t *member_new (const char *id, const char *name, const char *full_name);
@@ -99,6 +100,7 @@ typedef struct
     gint64 last_post_ms; // of the newest message, which orders direct messages
     gint64 unread;
     gint64 mentions;
+    gint64 viewed_ms;  // when the user saw the channel last; 0 if not known
     // All changes up to since_ms are cached. Live events advance it only if sync_epoch is current.
     gint64 since_ms;
     guint sync_epoch;

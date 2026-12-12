@@ -59,6 +59,12 @@ chat_seen_channel (void)
 static void
 chat_focus_changed (void)
 {
+    // Back, what came meanwhile is new: its line is taken before the channel is seen.
+    if (tty_window_focused () && chat.channel != NULL && chat.channel->unread > 0)
+    {
+        feed_set_new_since (chat.feed, chat.channel->viewed_ms);
+        feed_changed (chat.feed);
+    }
     if (chat.session != NULL)
         mm_session_select (chat.session, chat_seen_channel ());
 }
@@ -96,6 +102,9 @@ chat_select_channel (channel_t *channel)
         chat_layout ();
     }
     chat.channel = channel;
+    chat_hints_hide ();
+    // The line of the new messages, taken before the channel is seen
+    feed_set_new_since (chat.feed, channel != NULL && channel->unread > 0 ? channel->viewed_ms : 0);
     if (channel != NULL && chat.servers->len != 0)
     {
         mm_session_t *session = chat_session_of_channel (channel);
@@ -537,6 +546,11 @@ chat_execute (long command)
         chat_history_step (command == CK_ChatBack ? -1 : 1);
         return MSG_HANDLED;
 
+    case CK_ChatNewMessages:
+        if (!feed_show_new (chat.feed))
+            message (0, _ ("New messages"), "%s", _ ("There are no new messages here."));
+        return MSG_HANDLED;
+
     case CK_ChatMembers:
         chat_show_tab (chat.tab == CHAT_TAB_MEMBERS ? CHAT_TAB_MESSAGES : CHAT_TAB_MEMBERS);
         return MSG_HANDLED;
@@ -726,11 +740,21 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         return dlg_default_callback (w, sender, msg, parm, data);
 
     case MSG_PASTE:
+        // A paste moves the cursor past the word the list was made for.
+        chat_hints_hide ();
         return chat.showing_md || widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
             ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
 
+    case MSG_POST_KEY:
+        // What is typed may be completed: @people, ~channels and :emoji:.
+        chat_hints_update ();
+        return MSG_HANDLED;
+
     case MSG_KEY:
         chat_resume ();
+        // The list of what the composer may be completed with takes its keys first.
+        if (widget_get_state (WIDGET (chat.area), WST_FOCUSED) && chat_hints_key (parm))
+            return MSG_HANDLED;
         // The menu and the search in the list take every key.
         if (chat.list->search != NULL && parm == ESC_CHAR)
         {
@@ -852,6 +876,7 @@ chat_run (void)
     group_add_widget (g, chat.area);
     group_add_widget (g, chat.preview);
     group_add_widget (g, chat.tabs);
+    chat_hints_new (g);
     group_add_widget (g, chat.emoji_button);
     group_add_widget (g, chat.md_button);
     group_add_widget (g, chat.list->bar);
@@ -909,6 +934,7 @@ chat_run (void)
     md_message_done ();
 #endif
     members_table_done ();
+    chat_hints_done ();
     g_free (chat.goto_id);
     g_free (chat.show_path);
     g_free (chat.open_path);

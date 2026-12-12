@@ -22,7 +22,9 @@ chat_demo_members (void)
     GPtrArray *members = g_ptr_array_new_with_free_func (member_free);
 
     g_ptr_array_add (members, member_new ("anna", "anna", "Анна Иванова"));
+    ((member_t *) g_ptr_array_index (members, 0))->display = g_strdup ("Анна И.");
     g_ptr_array_add (members, member_new ("boris", "boris", "Борис Петров (Боб)"));
+    ((member_t *) g_ptr_array_index (members, 1))->display = g_strdup ("Борис П.");
     return members;
 }
 
@@ -36,6 +38,7 @@ chat_demo (void)
     int i;
 
     c = channel_add ("# general");
+    c->handle = g_strdup ("general");
     for (i = 0; i < 12; i++)
     {
         char *s = g_strdup_printf ("Старое сообщение %d, чтобы было что прокручивать.", i + 1);
@@ -55,8 +58,11 @@ chat_demo (void)
     c->members = chat_demo_members ();
 
     c = channel_add ("# dev");
+    c->handle = g_strdup ("dev");
     // Messages not read, none of them to the user: a channel of many
     c->unread = 7;
+    // Seen after the question and before the answer
+    c->viewed_ms = now - 2950000;
     {
         post_t *question = post_new (now - 3000000, "boris", "Кто сломал сборку?");
         post_t *answer = post_new (now - 2900000, "anna", "Вот, в общем канале:");

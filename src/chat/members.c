@@ -27,6 +27,8 @@ chat_members_changed (const channel_t *channel)
     if (channel != chat.channel)
         return;
     chat_members_update ();
+    // The members asked for to complete @ have come.
+    chat_hints_update ();
     widget_draw (WIDGET (chat.dlg));
 }
 

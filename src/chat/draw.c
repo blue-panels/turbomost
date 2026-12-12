@@ -571,6 +571,7 @@ chat_load_glyphs (void)
 void
 chat_load_colors (void)
 {
+    chat_hints_load_colors ();
     const int current = skin_color ("chatcurrent", -1);
 
     chat.title_color = skin_color_on_plain ("chattitle", EDITOR_BOLD_COLOR);

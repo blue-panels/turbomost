@@ -9,6 +9,7 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -49,6 +50,8 @@ def bold(cell):
 class Chat:
     # Whether the terminal draws pictures, as kitty does
     graphics = False
+    # Whether the demo has threads that the user follows
+    threads = False
 
     def __init__(self, executable, skins, cols, rows, home, *options):
         self.master, self.slave = pty.openpty()
@@ -86,6 +89,7 @@ class Chat:
                 # The tests of the window take the Markdown of the feed of C; --markdown the other.
                 **{name: os.environ[name] for name in ("TURBOMOST_MARKDOWN", "TURBOMOST_LUA_MARKDOWN")
                    if name in os.environ},
+                **({"TURBOMOST_DEMO": "threads"} if self.threads else {}),
                 "ASAN_OPTIONS": os.environ.get("ASAN_OPTIONS", "detect_leaks=1"),
                 "UBSAN_OPTIONS": os.environ.get("UBSAN_OPTIONS", "halt_on_error=1"),
             },
@@ -1163,6 +1167,108 @@ def exercise_react(executable, skins):
             chat.close()
 
 
+class ThreadsChat(Chat):
+    threads = True
+
+
+def exercise_threads(executable, skins):
+    """The threads followed: their list in place of the messages, and one of them beside it."""
+    with tempfile.TemporaryDirectory() as home:
+        chat = ThreadsChat(executable, skins, 120, 40, home)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in "\n".join(chat.screen.display)) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def click(text):
+            y = next(y for y, line in enumerate(chat.screen.display) if text in line)
+            cells = [chat.screen.buffer[y][x].data for x in range(chat.screen.columns)]
+            x = next(x for x in range(len(cells)) if "".join(cells[x:]).startswith(text))
+            chat.click(x + 1, y + 1)
+            time.sleep(0.6)
+
+        composer = lambda: "\n".join(line[24:] for line in chat.screen.display[34:38])
+        try:
+            chat.header("# general")
+            # The count of the mentions in them stands before the threads in the tree.
+            shown("\u2776 Threads")
+            chat.send("draft of general")
+            chat.until(lambda: "draft of general" in composer(), "No draft")
+            chat.send("\x1bt")
+            chat.header("Threads")
+            shown("[ Unread ][ All ]")
+            shown("\u2776 # dev  boris  Кто сломал сборку?")
+            shown("anna: Кажется, я")
+            shown("# general  boris  make -j8 ninja: build stopped")
+            shown("2 replies: anna, boris")
+            shown("Messages ][", False)
+            # With no thread open there is nowhere to write.
+            shown("Open a thread to reply")
+            assert "draft of general" not in composer()
+            # Enter opens the one selected beside the list, and it is read.
+            chat.send("\r")
+            shown("Thread | Esc")
+            chat.until(lambda: "\u2776 Threads" not in chat.screen.display[2], "The thread is not read")
+            chat.send("я починю\r")
+            shown(": я починю")
+            y = next(y for y, line in enumerate(chat.screen.display) if ": я починю" in line)
+            assert time.strftime("%H:") in chat.screen.display[y], chat.screen.display[y]
+            # A click on the thread open keeps what is written to it.
+            chat.send("not sent")
+            chat.until(lambda: "not sent" in composer(), "Not typed")
+            click("# dev  boris")
+            chat.read(0.2)
+            assert "not sent" in composer(), composer()
+            chat.send("\x7f" * 8)
+            # Tab goes to the list and back.
+            chat.send("draft of dev\t")
+            chat.send("\x1bOB\r")
+            shown("日本語 тоже")
+            chat.until(lambda: "draft of dev" not in composer(), "The draft is of another thread")
+            chat.send("\t\x1bOA\r")
+            chat.until(lambda: "draft of dev" in composer(), "The draft of the thread is lost")
+            chat.send("\x1b")
+            shown("Thread | Esc", False)
+            shown("Open a thread to reply")
+            chat.header("Threads")
+            # All of them are read.
+            click("[ Unread ]")
+            shown("No threads with unread replies")
+            click("[ All ]")
+            shown("2 replies: anna, boris")
+            # A click opens one; another channel takes the place of the list, its draft is there.
+            click("# general  boris")
+            shown("Thread | Esc")
+            click("# general")
+            chat.header("# general")
+            shown("[ Messages ]")
+            shown("Thread | Esc", False)
+            chat.until(lambda: "draft of general" in composer(), "The draft of the channel is lost")
+            # The node of the tree, by the mouse and by the keys
+            click("  Threads")
+            chat.header("Threads")
+            chat.click(6, 6)
+            chat.header("# dev")
+            chat.send("\x1bt")
+            chat.header("Threads")
+            chat.click(4, 5)
+            chat.header("# general")
+            # In a narrow window the thread takes the place of the list.
+            chat.send("\x1bt")
+            chat.header("Threads")
+            chat.size(70, 24)
+            os.kill(chat.process.pid, signal.SIGWINCH)
+            chat.until(lambda: "Threads" in chat.screen.display[1][24:], "No list after the resize")
+            chat.send("\r")
+            shown("Thread | Esc")
+            chat.send("\x1b")
+            shown("Thread | Esc", False)
+            shown("2 replies: anna, boris")
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_menu(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -2193,6 +2299,8 @@ if __name__ == "__main__":
         exercise_alert(program, sys.argv[2])
     elif sys.argv[3] == "--react":
         exercise_react(program, sys.argv[2])
+    elif sys.argv[3] == "--threads":
+        exercise_threads(program, sys.argv[2])
     elif sys.argv[3] == "--notify":
         exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":

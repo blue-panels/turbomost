@@ -193,6 +193,14 @@ mm_refresh_names (mm_session_t *session)
 
         (void) post_set_author (post, name);
     }
+    for (i = 0; i < session->threads->len; i++)
+    {
+        post_t *post = ((const thread_t *) g_ptr_array_index (session->threads, i))->root;
+
+        (void) post_set_author (post, g_hash_table_lookup (session->users, post->user_id));
+    }
+    if (session->threads->len != 0)
+        session->notify (MM_THREADS_CHANGED, NULL, session->notify_data);
     if (session->found->len != 0)
         session->notify (MM_FOUND, NULL, session->notify_data);
     if (session->ready)
@@ -271,6 +279,7 @@ mm_drop_channel (mm_session_t *session, channel_t *channel)
     gboolean found = FALSE;
     guint index;
 
+    mm_forget_threads (session, channel->id, NULL);
     if (!g_ptr_array_find (session->channels, channel, &index))
         return;
 

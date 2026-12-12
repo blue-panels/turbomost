@@ -706,6 +706,186 @@ test_attachments (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+#define THREAD(id, replies, at, unread, mentions)                                                  \
+    "{\"id\":\"" id "\",\"reply_count\":" replies ",\"last_reply_at\":" at ",\"unread_replies\":" unread \
+    ",\"unread_mentions\":" mentions ",\"participants\":[{\"id\":\"bob\"},{\"id\":\"eve\",\"username\":\"eva\"}]," \
+    "\"post\":{\"id\":\"" id "\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000000000," \
+    "\"message\":\"root of " id "\"}}"
+#define THREADS_PATH "/users/me/teams/core/threads"
+#define THREADS_LIST THREADS_PATH "?extended=true&deleted=false&per_page=100"
+
+static void
+thread_event (const char *event, const char *data)
+{
+    g_autofree char *text = g_strdup_printf ("{\"event\":\"%s\",\"data\":%s,"
+                                             "\"broadcast\":{\"team_id\":\"core\"}}", event, data);
+
+    ws_notify (WS_TEXT, text, ws_data);
+}
+
+static const thread_t *
+nth_thread (const mm_session_t *session, guint index)
+{
+    const GPtrArray *threads = mm_session_threads (session);
+
+    g_assert_cmpuint (threads->len, >, index);
+    return g_ptr_array_index ((GPtrArray *) threads, index);
+}
+
+/* The threads followed: their list, what comes to them, reading and leaving them */
+static void
+test_threads (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const thread_t *thread;
+
+    // A server with none
+    mm_session_load_threads (session);
+    respond ("GET", "/config/client?format=old", 200, "{\"CollapsedThreads\":\"disabled\"}");
+    g_assert_null (worker->request);
+    g_assert_null (mm_session_threads (session));
+    g_assert_false (mm_session_follow (session, general, "t1", TRUE));
+    mm_session_free (session);
+
+    session = session_begin (dir, token);
+    general = session_finish (session);
+    mm_session_load_threads (session);
+    respond ("GET", "/config/client?format=old", 200, "{\"CollapsedThreads\":\"default_off\"}");
+    memset (events, 0, sizeof (events));
+    respond ("GET", THREADS_LIST, 200,
+             "{\"total\":2,\"threads\":[" THREAD ("t1", "2", "1700000001000", "0", "0") ","
+             THREAD ("t2", "5", "1700000002000", "3", "1") ",{\"id\":\"bad\"},null]}");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_THREADS_CHANGED], ==, 1);
+    thread = nth_thread (session, 0);
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 2);
+    g_assert_cmpstr (thread->id, ==, "t2");
+    g_assert_cmpstr (thread->root->text, ==, "root of t2");
+    g_assert_cmpstr (thread->root->author, ==, "robert");
+    g_assert_cmpint (thread->replies, ==, 5);
+    g_assert_cmpint (thread->unread, ==, 3);
+    g_assert_cmpint (thread->mentions, ==, 1);
+    g_assert_cmpuint (thread->people->len, ==, 2);
+    g_assert_cmpstr (mm_session_person (session, "eve"), ==, "eva");
+
+    // Read here: up to the last reply, by the clock of the server
+    mm_session_read_thread (session, "t2", G_GINT64_CONSTANT (1700000002000), FALSE);
+    g_assert_cmpint (nth_thread (session, 0)->unread, ==, 0);
+    respond ("PUT", THREADS_PATH "/t2/read/1700000002000", 200, "{}");
+    mm_session_read_thread (session, "t2", G_GINT64_CONSTANT (1700000002000), FALSE);
+    g_assert_null (worker->request);
+
+    // Refused, it is unread again and is not asked for once more until a newer reply is there.
+    mm_session_load_threads (session);
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t1", "2", "1700000001000", "2", "0") ","
+             THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
+    mm_session_read_thread (session, "t1", G_GINT64_CONSTANT (1700000001000), FALSE);
+    respond ("PUT", THREADS_PATH "/t1/read/1700000001000", 403, "{}");
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t1", "2", "1700000001000", "2", "0") ","
+             THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
+    g_assert_cmpint (nth_thread (session, 1)->unread, ==, 2);
+    mm_session_read_thread (session, "t1", G_GINT64_CONSTANT (1700000001000), FALSE);
+    g_assert_null (worker->request);
+
+    // A reply moves its thread to the top.
+    {
+        g_autofree char *escaped = g_strescape (THREAD ("t1", "3", "1700000003000", "1", "0"), NULL);
+        g_autofree char *data = g_strdup_printf ("{\"thread\":\"%s\"}", escaped);
+
+        thread_event ("thread_updated", data);
+    }
+    thread = nth_thread (session, 0);
+    g_assert_cmpstr (thread->id, ==, "t1");
+    g_assert_cmpint (thread->unread, ==, 1);
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 2);
+
+    // Read on another device
+    thread_event ("thread_read_changed", "{\"thread_id\":\"t1\",\"unread_replies\":0,\"unread_mentions\":0}");
+    g_assert_cmpint (nth_thread (session, 0)->unread, ==, 0);
+    // All of them read
+    thread_event ("thread_read_changed", "{\"timestamp\":1}");
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t2", "5", "1700000002000", "0", "0") ","
+             THREAD ("t1", "3", "1700000003000", "0", "0") "]}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 2);
+
+    // Not followed any more, here and elsewhere; what the server refuses is there again.
+    g_assert_true (mm_session_follow (session, general, "t1", FALSE));
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 1);
+    respond ("DELETE", THREADS_PATH "/t1/following", 403, "{}");
+    g_assert_true (mm_session_ready (session));
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t1", "3", "1700000003000", "0", "0") "]}");
+    g_assert_cmpstr (nth_thread (session, 0)->id, ==, "t1");
+    thread_event ("thread_follow_changed", "{\"thread_id\":\"t1\",\"state\":false}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 0);
+    // An event while the list is on its way: the list is older than it and does not undo it.
+    mm_session_load_threads (session);
+    thread_event ("thread_follow_changed", "{\"thread_id\":\"t1\",\"state\":false}");
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t1", "3", "1700000003000", "0", "0") ","
+             THREAD ("t1", "3", "1700000003000", "0", "0") "]}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 0);
+    g_assert_null (worker->request);
+    // The same thread twice in it is one; an answer that is no list changes nothing.
+    mm_session_load_threads (session);
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t2", "5", "1700000002000", "0", "0") ","
+             THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 1);
+    mm_session_load_threads (session);
+    respond ("GET", THREADS_LIST, 200, "{}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 1);
+    // Read up to a reply that is not the last: the answer tells what is left; never back again.
+    {
+        g_autofree char *escaped = g_strescape (THREAD ("t2", "6", "1700000004000", "2", "1"), NULL);
+        g_autofree char *data = g_strdup_printf ("{\"thread\":\"%s\"}", escaped);
+
+        thread_event ("thread_updated", data);
+    }
+    mm_session_read_thread (session, "t2", G_GINT64_CONSTANT (1700000003000), FALSE);
+    g_assert_cmpint (nth_thread (session, 0)->unread, ==, 2);
+    respond ("PUT", THREADS_PATH "/t2/read/1700000003000", 200, THREAD ("t2", "6", "1700000004000", "1", "0"));
+    g_assert_cmpint (nth_thread (session, 0)->unread, ==, 1);
+    g_assert_cmpint (nth_thread (session, 0)->mentions, ==, 0);
+    mm_session_read_thread (session, "t2", G_GINT64_CONSTANT (1700000002000), TRUE);
+    g_assert_null (worker->request);
+    mm_session_load_threads (session);
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 1);
+    // More than a page: the next one begins after the last of it. What an event took away meanwhile
+    // does not come back with the second, and what is in none of them goes.
+    {
+        g_autoptr (GString) page = g_string_new ("{\"threads\":[");
+
+        for (int i = 0; i < 100; i++)
+            g_string_append_printf (page, "%s{\"id\":\"x%d\",\"reply_count\":1,\"last_reply_at\":%" G_GINT64_FORMAT
+                                    ",\"post\":{\"id\":\"x%d\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+                                    "\"create_at\":1700000000000,\"message\":\"m\"}}", i == 0 ? "" : ",", i,
+                                    G_GINT64_CONSTANT (1700000009000) - i, i);
+        g_string_append (page, "]}");
+        mm_session_load_threads (session);
+        respond ("GET", THREADS_LIST, 200, page->str);
+        g_assert_cmpuint (mm_session_threads (session)->len, ==, 101);
+        thread_event ("thread_follow_changed", "{\"thread_id\":\"y1\",\"state\":false}");
+        respond ("GET", THREADS_LIST "&before=x99", 200, "{\"threads\":[" THREAD ("y1", "1", "1700000001000", "1", "0")
+                 "," THREAD ("y2", "1", "1700000001000", "0", "0") "]}");
+        g_assert_null (worker->request);
+        g_assert_cmpuint (mm_session_threads (session)->len, ==, 101);
+        g_assert_cmpstr (nth_thread (session, 100)->id, ==, "y2");
+    }
+    mm_session_load_threads (session);
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 1);
+    // Its first message deleted
+    post_event ("post_deleted", "{\"id\":\"t2\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+                "\"create_at\":1700000000000,\"delete_at\":1700000009000,\"message\":\"\"}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 0);
+    g_assert_true (mm_session_follow (session, general, "t3", TRUE));
+    respond ("PUT", THREADS_PATH "/t3/following", 200, "{\"status\":\"OK\"}");
+    respond ("GET", THREADS_LIST, 200, "{\"threads\":null}");
+    g_assert_cmpuint (mm_session_threads (session)->len, ==, 0);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
 static void
 test_notice (void)
 {
@@ -1412,6 +1592,7 @@ main (void)
     test_quotes_reactions (dir, token);
     test_own_reactions (dir, token);
     test_attachments (dir, token);
+    test_threads (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);
     test_notify (dir, token);

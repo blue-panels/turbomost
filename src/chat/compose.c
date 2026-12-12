@@ -179,7 +179,8 @@ chat_send (void)
         }
         if (chat.session != NULL)
         {
-            if (!chat.channel->loaded
+            // A thread of the list is open with no messages of its channel loaded.
+            if ((!chat.channel->loaded && !chat.thread_active)
                 || !mm_session_send_files (chat.session, chat.channel, text,
                                            chat.thread_active ? chat.thread_id : NULL, files))
                 return;
@@ -206,6 +207,7 @@ chat_send (void)
         feed_changed (chat.feed);
         if (chat.thread_id != NULL)
             feed_changed (chat.thread_feed);
+        chat_threads_update ();
         (void) send_message (chat_active_feed (), NULL, MSG_ACTION, CK_Bottom, NULL);
         widget_draw (WIDGET (chat.dlg));
     }
@@ -294,11 +296,17 @@ chat_set_thread (const char *root_id)
     chat_save_draft ();
     g_free (chat.thread_id);
     chat.thread_id = g_strdup (root_id);
+    // Beside the list of the threads there is a channel with a thread alone: what is being edited
+    // in it waits for the channel.
+    if (root_id == NULL && chat.showing_threads)
+        chat.channel = NULL;
     feed_set_thread (chat.thread_feed, chat.thread_id);
     feed_set_posts (chat.thread_feed, root_id != NULL ? chat.channel->posts : NULL);
     chat_focus_composer (root_id != NULL);
     if (chat.session != NULL && root_id != NULL)
         mm_session_thread (chat.session, chat.channel, root_id);
+    chat_thread_seen (TRUE);
+    chat_threads_left ();
 }
 
 /* --------------------------------------------------------------------------------------------- */

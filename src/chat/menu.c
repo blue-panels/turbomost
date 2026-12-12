@@ -23,6 +23,7 @@ static const item_t file_items[] = {
 static const item_t message_items[] = {
     { N_ ("&Reply"), CK_ChatReply },
     { N_ ("Open &thread"), CK_ChatThread },
+    { N_ ("Follow t&hread or not"), CK_ChatFollow },
     { N_ ("React &with emoji..."), CK_ChatReact },
     { N_ ("&Edit"), CK_Edit },
     { N_ ("&Copy text"), CK_Copy },
@@ -50,6 +51,7 @@ static const item_t channel_items[] = {
     { N_ ("N&otifications..."), CK_ChatNotifyRules },
 };
 static const item_t view_items[] = {
+    { N_ ("&Threads you follow"), CK_ChatThreads },
     { N_ ("&Files of the channel"), CK_ChatFiles },
     { N_ ("&Members of the channel"), CK_ChatMembers },
     { NULL, CK_IgnoreKey },

@@ -63,6 +63,7 @@ static const binding_t chat_keys[] = {
     { "PinChannel", "alt-p" }, { "Members", "alt-m" },
     { "HistoryBack", "alt-left" }, { "HistoryForward", "alt-right" },
     { "NewMessages", "alt-u" }, { "React", "alt-r" },
+    { "Threads", "alt-t" },
     { NULL, NULL },
 };
 static const binding_t feed_keys[] = {
@@ -110,7 +111,7 @@ keymap_register_commands (void)
         "Attach", "PasteAny", "OpenFile", "Files",
         "SignIn", "RemoveServer", "JoinChannel", "NewChannel", "DirectMessage", "LeaveChannel",
         "NotifyRules", "PinChannel", "Members", "HistoryBack", "HistoryForward", "NewMessages",
-        "React",
+        "React", "Threads", "FollowThread",
     };
     guint i;
 

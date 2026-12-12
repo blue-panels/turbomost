@@ -52,7 +52,7 @@ chat_show_feed (void)
 static channel_t *
 chat_seen_channel (void)
 {
-    return tty_window_focused () ? chat.channel : NULL;
+    return tty_window_focused () && !chat.showing_threads ? chat.channel : NULL;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -62,13 +62,14 @@ static void
 chat_focus_changed (void)
 {
     // Back, what came meanwhile is new: its line is taken before the channel is seen.
-    if (tty_window_focused () && chat.channel != NULL && chat.channel->unread > 0)
+    if (tty_window_focused () && chat.channel != NULL && chat.channel->unread > 0 && !chat.showing_threads)
     {
         feed_set_new_since (chat.feed, chat.channel->viewed_ms);
         feed_changed (chat.feed);
     }
     if (chat.session != NULL)
         mm_session_select (chat.session, chat_seen_channel ());
+    chat_thread_seen (FALSE);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -95,6 +96,7 @@ chat_select_channel (channel_t *channel)
     chat_save_draft ();
     g_clear_pointer (&chat.goto_id, g_free);
     chat.showing_md = FALSE;
+    chat.showing_threads = FALSE;
     if (chat.thread_id != NULL)
     {
         g_clear_pointer (&chat.thread_id, g_free);
@@ -147,7 +149,7 @@ chat_show_tab (chat_tab_t tab)
     Widget *table = tab == CHAT_TAB_FILES ? WIDGET (chat.files)
         : tab == CHAT_TAB_MEMBERS ? WIDGET (chat.members) : NULL;
 
-    if (chat.tab == tab)
+    if (chat.tab == tab || chat.showing_threads)
         return;
     if (tab != CHAT_TAB_MESSAGES && chat.showing_log)
         chat_toggle_log ();
@@ -334,6 +336,7 @@ chat_enter (void)
     else if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
         chat_send ();
     else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED)
+             || widget_get_state (WIDGET (chat.threads), WST_FOCUSED)
              || (widget_get_state (WIDGET (chat.files), WST_FOCUSED) && files_table_count () != 0)
              || (widget_get_state (WIDGET (chat.members), WST_FOCUSED) && members_table_count () != 0))
         return MSG_NOT_HANDLED;
@@ -417,6 +420,14 @@ chat_execute (long command)
 {
     WFeed *feed = chat_active_feed ();
     const gboolean composing = widget_get_state (WIDGET (chat.area), WST_FOCUSED);
+
+    // The channel of the thread open is not the one on the screen.
+    if (chat.showing_threads
+        && (command == CK_ChatLeave || command == CK_ChatPin || command == CK_ChatNewMessages))
+    {
+        message (0, _ ("Threads"), "%s", _ ("Open a channel first."));
+        return MSG_HANDLED;
+    }
 
     switch (command)
     {
@@ -528,6 +539,14 @@ chat_execute (long command)
         chat_pick_emoji ();
         return MSG_HANDLED;
 
+    case CK_ChatThreads:
+        chat_go_to_threads ();
+        return MSG_HANDLED;
+
+    case CK_ChatFollow:
+        chat_follow_thread ();
+        return MSG_HANDLED;
+
     case CK_ChatReact:
         if (chat.showing_md || !widget_get_state (WIDGET (feed), WST_VISIBLE))
             return MSG_NOT_HANDLED;
@@ -548,6 +567,15 @@ chat_execute (long command)
     case CK_Tab:
         if (chat.thread_id == NULL)
             return MSG_NOT_HANDLED;
+        // Beside the list of the threads there is no channel to write in.
+        if (chat.showing_threads)
+        {
+            widget_select (widget_get_state (WIDGET (chat.threads), WST_FOCUSED)
+                           || !widget_get_state (WIDGET (chat.threads), WST_VISIBLE)
+                           ? WIDGET (chat.area) : WIDGET (chat.threads));
+            widget_draw (WIDGET (chat.dlg));
+            return MSG_HANDLED;
+        }
         chat_save_draft ();
         chat_focus_composer (!chat.thread_active);
         return MSG_HANDLED;
@@ -685,13 +713,29 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             // Opening a channel marks it read: do not open those a search passes.
             if (chat.list->search != NULL)
                 return MSG_HANDLED;
-            if (c != NULL && c != chat.channel)
+            const chat_server_t *server = NULL;
+
+            if (chat_tree_is_threads (node, &server))
+                chat_show_threads (server);
+            else if (c != NULL && (c != chat.channel || chat.showing_threads))
             {
                 chat_select_channel (c);
                 widget_draw (w);
             }
             if (parm == CK_Enter)
                 (void) chat_channel_action (chat.list);
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.threads))
+        {
+            if (parm == CK_Enter)
+                chat_open_current_thread ();
+            return MSG_HANDLED;
+        }
+        if (sender == WIDGET (chat.thread_tabs))
+        {
+            chat_threads_update ();
+            widget_draw (w);
             return MSG_HANDLED;
         }
         if (sender == WIDGET (chat.tabs))
@@ -720,6 +764,14 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             && parm == FEED_NOTIFY_FILE)
         {
             chat_open_file (data);
+            return MSG_HANDLED;
+        }
+        if (parm == FEED_NOTIFY_SCROLL
+            && (sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed)
+                || sender == WIDGET (chat.preview)))
+        {
+            if (sender == WIDGET (chat.thread_feed))
+                chat_thread_seen (FALSE);
             return MSG_HANDLED;
         }
         if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
@@ -847,6 +899,7 @@ chat_run (void)
     if (chat.servers->len == 0)
     {
         chat_demo ();
+        chat_demo_threads ();
         chat.channel = g_ptr_array_index (chat.channels, 0);
     }
 
@@ -876,6 +929,17 @@ chat_run (void)
 
         chat.tabs = tabset_new_plain (0, 0, 1, labels);
     }
+    chat.threads = threads_list_new ();
+    widget_set_visibility (WIDGET (chat.threads), FALSE);
+    {
+        const char *labels[] = { _ ("Unread"), _ ("All"), NULL };
+
+        chat.thread_tabs = tabset_new_plain (0, 0, 1, labels);
+        tabset_set_current (chat.thread_tabs, CHAT_THREADS_ALL);
+    }
+    tabset_set_transparent (chat.thread_tabs, TRUE);
+    widget_set_options (WIDGET (chat.thread_tabs), WOP_SELECTABLE | WOP_WANT_HOTKEY, FALSE);
+    WIDGET (chat.thread_tabs)->get_colors = chat_tab_colors;
     tabset_set_transparent (chat.tabs, TRUE);
     // The panes keep the focus, and the letters are typed.
     widget_set_options (WIDGET (chat.tabs), WOP_SELECTABLE | WOP_WANT_HOTKEY, FALSE);
@@ -885,6 +949,7 @@ chat_run (void)
     chat.keybar = chat_keybar_new (chat.dlg);
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     chat_load_colors ();
+    threads_list_apply_skin (chat.threads, chat.unread_color);
     textarea_set_placeholder (chat.area, _ ("Message"));
     chat.menu = chat_menu_add (chat.dlg);
     widget_want_tab (WIDGET (chat.dlg), TRUE);
@@ -893,10 +958,12 @@ chat_run (void)
     group_add_widget (g, chat.feed);
     group_add_widget (g, chat.files);
     group_add_widget (g, chat.members);
+    group_add_widget (g, chat.threads);
     group_add_widget (g, chat.thread_feed);
     group_add_widget (g, chat.area);
     group_add_widget (g, chat.preview);
     group_add_widget (g, chat.tabs);
+    group_add_widget (g, chat.thread_tabs);
     chat_hints_new (g);
     group_add_widget (g, chat.emoji_button);
     group_add_widget (g, chat.md_button);
@@ -904,6 +971,7 @@ chat_run (void)
     group_add_widget (g, feed_scrollbar (chat.feed));
     group_add_widget (g, feed_scrollbar (chat.thread_feed));
     group_add_widget (g, feed_scrollbar (chat.preview));
+    group_add_widget (g, threads_list_scrollbar (chat.threads));
     group_add_widget (g, chat.keybar);
     chat_layout ();
     feed_set_posts (chat.feed, chat.channel != NULL ? chat.channel->posts : NULL);
@@ -946,6 +1014,7 @@ chat_run (void)
     widget_destroy (WIDGET (chat.dlg));
     mctree_model_free (chat.tree);
     g_ptr_array_free (chat.channels, TRUE);
+    g_clear_pointer (&chat.demo_threads, g_ptr_array_unref);
     g_free (chat.thread_id);
     g_free (chat.edit_id);
     g_free (chat.edit_draft);

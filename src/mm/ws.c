@@ -194,7 +194,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
         }
         return;
     }
-    if (mm_ws_membership (session, event, root, data))
+    if (mm_ws_membership (session, event, root, data) || mm_ws_thread (session, event, root, data))
         return;
     if (strcmp (event, "reaction_added") == 0 || strcmp (event, "reaction_removed") == 0)
     {
@@ -229,6 +229,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
     if (channel == NULL || (post = mm_json_post (object)) == NULL)
         return;
     post->deleted |= strcmp (event, "post_deleted") == 0;
+    if (post->deleted)
+        mm_forget_threads (session, NULL, post->id);
     if (post->edit_ms == 0 && strcmp (event, "post_edited") == 0)
         post->edit_ms = post->update_ms;
     if (channel->sync_epoch == session->ws_epoch)

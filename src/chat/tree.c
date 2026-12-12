@@ -134,6 +134,9 @@ chat_tree_refresh (const mctree_node_t *selected)
     }
     listbox_set_current (chat.list, current);
     listbox_scroll_to (chat.list, same_selection ? previous_top : chat.list->top);
+    // Drawn now: the rules of the channels come after the window was drawn with the tree before,
+    // and the tree would wait for something else to draw it.
+    widget_draw (WIDGET (chat.list));
 }
 
 /* --------------------------------------------------------------------------------------------- */

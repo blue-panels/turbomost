@@ -51,15 +51,19 @@ static const item_t channel_items[] = {
 static const item_t view_items[] = {
     { N_ ("&Files of the channel"), CK_ChatFiles },
     { N_ ("&Members of the channel"), CK_ChatMembers },
+    { NULL, CK_IgnoreKey },
     { N_ ("&Back"), CK_ChatBack },
     { N_ ("Forwa&rd"), CK_ChatForward },
     { N_ ("Ne&w messages"), CK_ChatNewMessages },
+};
+static const item_t options_items[] = {
     { N_ ("&Skin..."), CK_ChatSkin },
-    { N_ ("&Connection log"), CK_ChatLog },
-    { N_ ("&Notifications..."), CK_ChatNotifyRules },
+    { N_ ("&Learn keys..."), CK_LearnKeys },
 };
 static const item_t help_items[] = {
     { N_ ("&Keys"), CK_Help },
+    { N_ ("&Connection log"), CK_ChatLog },
+    { NULL, CK_IgnoreKey },
     { N_ ("&About"), CK_About },
 };
 
@@ -102,6 +106,7 @@ chat_menu_add (WDialog *dialog)
     ADD (_ ("&Message"), message_items);
     ADD (_ ("&Channel"), channel_items);
     ADD (_ ("&View"), view_items);
+    ADD (_ ("&Options"), options_items);
     ADD (_ ("&Help"), help_items);
 #undef ADD
 

@@ -2329,11 +2329,36 @@ kitty_drop_leading_releases (GString *raw)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-/* Read the bytes of one key into @raw: wait for the first one, then take what comes in a short
-   time after it. */
+/* Wait for a byte of the terminal until @deadline, 0 for no limit. FALSE when none came. */
 
-static void
-learn_read_burst (GString *raw)
+static gboolean
+learn_wait (gint64 deadline)
+{
+    while (deadline != 0 && !tty_lowlevel_input_pending ())
+    {
+        const gint64 left = deadline - g_get_monotonic_time ();
+        struct timeval tv;
+        fd_set set;
+
+        if (left <= 0)
+            return FALSE;
+        tv.tv_sec = left / G_USEC_PER_SEC;
+        tv.tv_usec = left % G_USEC_PER_SEC;
+        FD_ZERO (&set);
+        FD_SET (input_fd, &set);
+        // a signal ends the wait early: the rest of the time is counted again
+        if (select (input_fd + 1, &set, NULL, NULL, &tv) > 0)
+            break;
+    }
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* Read the bytes of one key into @raw: wait for the first one, then take what comes in a short
+   time after it. FALSE when nothing came until @deadline. */
+
+static gboolean
+learn_read_burst (GString *raw, gint64 deadline)
 {
     // LEARN_TIMEOUT in ms
 #define LEARN_TIMEOUT 200
@@ -2341,6 +2366,9 @@ learn_read_burst (GString *raw)
     fd_set Read_FD_Set;
     gint64 end_time;
     int c;
+
+    if (!learn_wait (deadline))
+        return FALSE;
 
     c = tty_lowlevel_getch ();
     while (c == -1)
@@ -2372,6 +2400,7 @@ learn_read_burst (GString *raw)
         g_string_append_c (raw, (char) c);
     }
     tty_nodelay (FALSE);
+    return TRUE;
 #undef LEARN_TIMEOUT
 }
 
@@ -4000,16 +4029,10 @@ tty_getch (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
-char *
-learn_key (void)
-{
-    return learn_key_ex (NULL);
-}
+/* The work of learn_key_ex (); NULL when none came until @deadline (0 for no limit) */
 
-/* --------------------------------------------------------------------------------------------- */
-
-char *
-learn_key_ex (char **after)
+static char *
+learn_key_until (char **after, gint64 deadline)
 {
     GString *raw;
     GString *buffer;
@@ -4022,7 +4045,17 @@ learn_key_ex (char **after)
     {
         gssize start;
 
-        learn_read_burst (raw);
+        if (!learn_read_burst (raw, deadline))
+        {
+            tty_keypad (TRUE);
+            g_string_free (raw, TRUE);
+            return NULL;
+        }
+        // the window got or lost the focus: no key
+        while (raw->len >= 3
+               && (strncmp (raw->str, ESC_STR "[I", 3) == 0
+                   || strncmp (raw->str, ESC_STR "[O", 3) == 0))
+            g_string_erase (raw, 0, 3);
         // the release of the key that started the capture (Enter on a button) is no key
         kitty_drop_leading_releases (raw);
         if (raw->len == 0)
@@ -4051,6 +4084,30 @@ learn_key_ex (char **after)
     g_string_free (raw, TRUE);
 
     return g_string_free (buffer, buffer->len == 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+learn_key (void)
+{
+    return learn_key_ex (NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+learn_key_ex (char **after)
+{
+    return learn_key_until (after, 0);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+learn_key_wait (int ms)
+{
+    return learn_key_until (NULL, g_get_monotonic_time () + (gint64) ms * MC_USEC_PER_MSEC);
 }
 
 /* --------------------------------------------------------------------------------------------- */

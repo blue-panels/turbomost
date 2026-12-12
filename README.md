@@ -76,7 +76,9 @@ F1 lists the keys and F2 opens the menu with every command. The main keys:
 
 Settings are stored in `~/.config/turbomost/ini` and key bindings in
 `~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >
-Notifications.
+Notifications. If a key does nothing, Options > Learn keys teaches turbomost
+what your terminal sends for it; that is kept in `~/.config/turbomost/term/`,
+in a file for each `$TERM`.
 
 ## Building
 
@@ -146,7 +148,7 @@ The packaging recipes, including those for Alpine and Gentoo, are in
 
 Open an issue at <https://github.com/blue-panels/turbomost/issues> and include
 the output of `turbomost --version`, your OS and terminal, and a `gdb`
-backtrace for a crash. View > Connection log shows the requests sent to the
+backtrace for a crash. Help > Connection log shows the requests sent to the
 server, without the token or the message text.
 
 ## License

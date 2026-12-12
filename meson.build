@@ -247,8 +247,13 @@ endif
 
 configure_file(output: 'config.h', configuration: conf)
 
-version_h = configure_file(input: 'mc-version.h.in', output: 'mc-version.h',
-  configuration: {'VCS_TAG': meson.project_version()})
+# the full version, "git describe", made at build time so that a new commit rebuilds one file
+version_h = vcs_tag(
+  command: [meson.project_source_root() / 'version.sh', meson.project_source_root()],
+  input: 'mc-version.h.in',
+  output: 'mc-version.h',
+  fallback: meson.project_version(),
+)
 
 subdir('lib')
 subdir('src')

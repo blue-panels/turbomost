@@ -19,5 +19,8 @@ if [ -n "$shell" ]; then
 fi
 # No --title: kitty would keep it over the one turbomost sets, "(3) turbomost" for messages to
 # be told of.
+# kitty keeps Ctrl-Shift-Left and Ctrl-Shift-Right for its tabs. There are none here, and in the
+# composer these keys mark the text by words.
 exec kitty --config "$settings" --class turbomost --name turbomost \
+    --override "map ctrl+shift+left no_op" --override "map ctrl+shift+right no_op" \
     @bindir@/turbomost "$@"

@@ -14,7 +14,7 @@ if lua.found()
 endif
 
 turbomost = executable('turbomost',
-  'main.c', 'keymap.c', 'key-learn.c', 'skin-picker.c', 'skin-color.c', 'search-window.c',
+  'main.c', 'about.c', 'keymap.c', 'key-learn.c', 'skin-picker.c', 'skin-color.c', 'search-window.c',
   'pick-window.c', 'notify-window.c', 'sound.c', 'notifier.c', 'tray.c', 'sound-picker.c',
   'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'members-table.c', 'emoji-picker.c', 'emoji-names.c', 'message-text.c', 'clipboard.c',
   'browser.c', 'model.c', 'login.c', 'servers.c', 'oauth.c', 'desktop-login.c',
@@ -36,6 +36,7 @@ install_man('../misc/turbomost.1')
 install_symlink('turbomost-kitty.1', pointing_to: 'turbomost.1', install_dir: get_option('mandir') / 'man1')
 install_data('../misc/org.turbomost.Login.desktop', '../misc/turbomost.desktop',
   install_dir: datadir / 'applications')
+install_data('../misc/about.txt', install_dir: pkgdatadir)
 install_data('../misc/icons/turbomost.svg', '../misc/icons/turbomost-unread.svg',
   install_dir: datadir / 'icons/hicolor/scalable/apps')
 install_data('../misc/icons/turbomost.png', '../misc/icons/turbomost-unread.png',

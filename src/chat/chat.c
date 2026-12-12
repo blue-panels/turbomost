@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "src/chat/private.h"
+#include "src/about.h"
 #include "src/key-learn.h"
 #ifdef HAVE_LUA_MARKDOWN
 #include "src/markdown/message.h"
@@ -439,8 +440,7 @@ chat_execute (long command)
         return MSG_HANDLED;
 
     case CK_About:
-        message (0, _ ("About"), "turbomost %s\n%s\n%s", PACKAGE_VERSION,
-                 _ ("A Mattermost client on the widgets of bluerig."), "GPL-3.0-or-later");
+        about_box ();
         return MSG_HANDLED;
 
     case CK_Copy:

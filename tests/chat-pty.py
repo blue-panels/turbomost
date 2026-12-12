@@ -1048,6 +1048,22 @@ def exercise_menu(executable, skins):
             chat.send("!")
             chat.expect("input", "draft!")
 
+            # About has the version that --version tells, and the dog of the data files.
+            chat.click(chat.cell_column(0, "Help") + 1, 1)
+            shown("Connection log")
+            chat.send("a")
+            shown("GPL-3.0-or-later")
+            shown(subprocess.run([executable, "--version"], capture_output=True, text=True,
+                                 check=True).stdout.strip())
+            dog = (Path(skins) / "about.txt").read_text(encoding="utf-8").splitlines()
+            y = next(y for y, line in enumerate(chat.screen.display) if dog[1] in line)
+            x = chat.cell_column(y, dog[1])
+            for i, line in enumerate(dog, -1):
+                drawn = "".join(chat.screen.buffer[y + i][x + j].data for j in range(len(dog[1])))
+                assert drawn.rstrip() == line, drawn
+            chat.send("\r")
+            shown("GPL-3.0-or-later", False)
+
             # A click outside closes the menu and does nothing else.
             chat.click(chat.cell_column(0, "View") + 1, 1)
             shown("Files of the channel")

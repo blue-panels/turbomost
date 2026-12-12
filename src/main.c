@@ -36,7 +36,7 @@ main (int argc, char **argv)
 
     if (argc == 2 && strcmp (argv[1], "--version") == 0)
     {
-        printf ("turbomost %s\n", PACKAGE_VERSION);
+        printf ("turbomost %s\n", mc_global.mc_version);
         return EXIT_SUCCESS;
     }
     if (argc == 2 && strcmp (argv[1], "--help") == 0)

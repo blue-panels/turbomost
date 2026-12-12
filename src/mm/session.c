@@ -8,8 +8,8 @@
 static const char *
 mm_job_method (const mm_job_t *job)
 {
-    return job->operation == MM_EDIT ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
-            || job->operation == MM_UNREACT
+    return job->operation == MM_EDIT || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+            || job->operation == MM_UNREACT || job->operation == MM_UNFOLLOW
         ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
 }
@@ -22,7 +22,8 @@ mm_job_is_read (const mm_job_t *job)
 {
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
         && job->operation != MM_REACT && job->operation != MM_UNREACT
-        && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
+        && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW
+        && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
         && job->operation != MM_DIRECT && job->operation != MM_LEAVE;
 }
 
@@ -42,6 +43,14 @@ mm_job_is_of_channel (const mm_job_t *job)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+static gboolean
+mm_job_is_of_threads (const mm_job_t *job)
+{
+    return job->operation == MM_CONFIG || job->operation == MM_THREADS || job->operation == MM_THREAD_READ
+        || job->operation == MM_FOLLOW || job->operation == MM_UNFOLLOW;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 /* A server may forbid this and allow the rest. */
 
 static gboolean
@@ -50,7 +59,7 @@ mm_job_may_be_denied (const mm_job_t *job)
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
         || job->operation == MM_REACT || job->operation == MM_UNREACT
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
-        || job->operation == MM_LOCATE
+        || job->operation == MM_LOCATE || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
 }
@@ -164,6 +173,9 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
     }
     if (job->operation == MM_REACT || job->operation == MM_UNREACT)
         mm_react_done (session, job, FALSE);
+    // What was shown as done is not: the server tells how it is.
+    if ((job->operation == MM_THREAD_READ || job->operation == MM_UNFOLLOW) && !session->stopped)
+        mm_session_load_threads (session);
     if (job->operation == MM_EDIT)
         session->notify (MM_EDIT_FAILED, job->channel, session->notify_data);
     if (job->pending != NULL && job->pending->delivery != POST_DELIVERED)
@@ -347,6 +359,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
                     : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
+                    : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
                     : job != NULL && job->reaction != NULL ? "Reaction failed."
                     : job != NULL && job->operation == MM_SEARCH ? "Search failed."
                     : job != NULL && mm_job_is_of_channel (job) ? "Channel request failed."
@@ -525,6 +538,9 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->full_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->threads_touched = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->threads_read = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->threads = g_ptr_array_new_with_free_func (thread_free);
     session->asked = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_asked_free);
     session->notify = notify;
     session->notify_data = data;
@@ -558,6 +574,9 @@ mm_session_free (mm_session_t *session)
     g_hash_table_unref (session->users);
     g_hash_table_unref (session->full_names);
     g_hash_table_unref (session->asked);
+    g_ptr_array_unref (session->threads);
+    g_hash_table_unref (session->threads_read);
+    g_hash_table_unref (session->threads_touched);
     g_free (session->token_file);
     g_free (session->host);
     g_free (session->me);

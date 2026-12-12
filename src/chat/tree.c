@@ -4,6 +4,8 @@
 
 #include "src/chat/private.h"
 
+#define THREADS_KEY "threads:"  // no name of a branch
+
 /* --------------------------------------------------------------------------------------------- */
 
 mctree_node_t *
@@ -30,6 +32,49 @@ chat_tree_server (const mctree_node_t *node)
             return server;
     }
     return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The node of the threads of a server, which is NULL in the demo */
+gboolean
+chat_tree_is_threads (const mctree_node_t *node, const chat_server_t **server)
+{
+    if (node == NULL || node->data != NULL || g_strcmp0 (node->key, THREADS_KEY) != 0)
+        return FALSE;
+    if (server != NULL)
+        *server = chat.servers->len == 0 ? NULL
+            : chat_many_servers () ? chat_tree_server (node->parent) : g_ptr_array_index (chat.servers, 0);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+const mctree_node_t *
+chat_tree_threads (const chat_server_t *server)
+{
+    const mctree_node_t *parent = chat.tree->root;
+
+    for (guint i = 0; chat_many_servers () && i < mctree_node_child_count (chat.tree->root); i++)
+    {
+        const mctree_node_t *each = g_ptr_array_index (chat.tree->root->children, i);
+
+        if (chat_tree_server (each) == server)
+            parent = each;
+    }
+    for (guint i = 0; i < mctree_node_child_count (parent); i++)
+        if (chat_tree_is_threads (g_ptr_array_index (parent->children, i), NULL))
+            return g_ptr_array_index (parent->children, i);
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_tree_add_threads (mctree_node_t *parent, const chat_server_t *server)
+{
+    if (chat_threads_of (server) != NULL)
+        (void) mctree_model_add_node (chat.tree, parent, MCTREE_NODE_SCALAR, THREADS_KEY, _ ("Threads"));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -97,10 +142,19 @@ chat_tree_refresh (const mctree_node_t *selected)
 
         // A channel starts with the count of the messages written to the user, ❸, a ● for others
         // not read, or as wide a gap.
-        const char *count = channel == NULL ? NULL
+        const chat_server_t *server = NULL;
+        const gboolean threads = chat_tree_is_threads (node, &server);
+        gint64 unread = 0, mentions = 0;
+
+        if (threads)
+            chat_threads_count (server, &unread, &mentions);
+
+        const char *count = threads ? (mentions > 0 ? chat_count_glyph (mentions)
+                                       : unread > 0 ? "\u25cf" : NULL)
+            : channel == NULL ? NULL
             : chat_personal_count (channel) > 0 ? chat_count_glyph (chat_personal_count (channel))
             : channel->unread > 0 ? "\u25cf" : NULL;
-        const char *lead = channel == NULL ? "" : count != NULL ? count : " ";
+        const char *lead = channel == NULL && !threads ? "" : count != NULL ? count : " ";
 
         GString *text = g_string_new (NULL);
         int name_first;
@@ -115,7 +169,7 @@ chat_tree_refresh (const mctree_node_t *selected)
             g_string_append (text, badge != NULL ? badge : "");
             label = g_string_free (text, FALSE);
             listbox_add_item_take (chat.list, LISTBOX_APPEND_AT_END, 0, label, node, FALSE);
-            listbox_set_emphasis (chat.list, (int) i, node->data == NULL);
+            listbox_set_emphasis (chat.list, (int) i, node->data == NULL && !threads);
             if (count != NULL)
                 listbox_add_mark (chat.list, (int) i, row->depth, row->depth + (int) strlen (count),
                                   chat.unread_color);
@@ -386,6 +440,9 @@ chat_tree_build (void)
     mctree_node_expand (chat.tree,
                         mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
 
+    if (!chat_many_servers ())
+        chat_tree_add_threads (chat.tree->root,
+                               chat.servers->len != 0 ? g_ptr_array_index (chat.servers, 0) : NULL);
     chat_tree_add_pinned (pinned);
     chat.team = NULL;
     if (chat.servers->len == 0)
@@ -397,7 +454,10 @@ chat_tree_build (void)
         mctree_node_t *root = chat.tree->root;
 
         if (chat_many_servers ())
+        {
             root = chat_tree_branch (root, server->host, server->name);
+            chat_tree_add_threads (root, server);
+        }
         else if (channels != NULL)
             chat.team = chat_only_team (channels);
         if (channels != NULL)
@@ -497,7 +557,7 @@ chat_open_node (mctree_node_t *node)
 {
     for (mctree_node_t *parent = node->parent; parent != NULL; parent = parent->parent)
         mctree_node_expand (chat.tree, parent);
-    if (node->data != chat.channel)
+    if (node->data != chat.channel || chat.showing_threads)
         chat_select_channel (node->data);
     chat_tree_refresh (node);
     widget_draw (WIDGET (chat.dlg));
@@ -583,7 +643,9 @@ lcback_ret_t
 chat_channel_action (WListbox *list)
 {
     (void) list;
-    if (!chat_tree_toggle (chat_tree_current ()))
+    if (chat_tree_is_threads (chat_tree_current (), NULL))
+        widget_select (WIDGET (chat.threads));
+    else if (!chat_tree_toggle (chat_tree_current ()))
         widget_select (WIDGET (chat.area));
     return LISTBOX_CONT;
 }

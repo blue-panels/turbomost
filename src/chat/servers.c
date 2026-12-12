@@ -70,7 +70,18 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     {
         server->online = !server->online;
         chat_tree_refresh (chat_tree_current ());
+        // What came meanwhile was not told of.
+        if (server->online)
+        {
+            mm_session_load_threads (server->session);
+            // A channel not loaded is not asked for again, and the thread open may be of one.
+            if (server->session == chat.session && chat.channel != NULL && chat.thread_id != NULL
+                && !chat.channel->loaded)
+                mm_session_thread (chat.session, chat.channel, chat.thread_id);
+        }
     }
+    if (event == MM_THREADS_CHANGED)
+        chat_threads_changed (server);
 
     if (event == MM_EDITED || event == MM_EDIT_FAILED)
     {
@@ -98,7 +109,11 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         server->listed = channels->len != 0;
         if (changed)
             chat_update_channels (server);
-        if ((chat.channel == NULL || gone) && channels->len != 0)
+        if (gone && chat.showing_threads)
+            chat_set_thread (NULL);
+        else if (chat.showing_threads)
+            ;
+        else if ((chat.channel == NULL || gone) && channels->len != 0)
             chat_select_channel (g_ptr_array_index ((GPtrArray *) channels, 0));
         else if (gone)
             chat_select_channel (NULL);
@@ -135,7 +150,11 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         else if (event == MM_POST || event == MM_EDITED)
             feed_changed (chat.feed);
         if (chat.thread_id != NULL)
+        {
             feed_changed (chat.thread_feed);
+            chat_thread_seen (FALSE);
+        }
+        chat_threads_update ();
         chat_leave_deleted_thread ();
         chat_files_update ();
         if (event == MM_OLDER_HISTORY)
@@ -278,7 +297,7 @@ chat_server_disconnect (chat_server_t *server)
 {
     mm_session_t *session = g_steal_pointer (&server->session);
 
-    server->listed = server->online = FALSE;
+    server->listed = server->online = server->threads = FALSE;
     server->version = 0;
     if (session == NULL)
         return;
@@ -336,7 +355,7 @@ chat_server_add (const char *host)
 static void
 chat_servers_changed (void)
 {
-    for (guint i = 0; chat.channel == NULL && i < chat.servers->len; i++)
+    for (guint i = 0; chat.channel == NULL && !chat.showing_threads && i < chat.servers->len; i++)
     {
         const chat_server_t *server = g_ptr_array_index (chat.servers, i);
 

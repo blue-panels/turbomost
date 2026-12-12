@@ -33,6 +33,8 @@
 #include "src/servers.h"
 #include "src/skin-color.h"
 #include "src/skin-picker.h"
+#include "src/message-text.h"
+#include "src/threads-list.h"
 #include "src/sound.h"
 #include "src/tray.h"
 
@@ -53,6 +55,13 @@ typedef enum
     CHAT_TAB_FILES,
     CHAT_TAB_MEMBERS,
 } chat_tab_t;
+
+/* The tabs over the threads */
+enum
+{
+    CHAT_THREADS_UNREAD,
+    CHAT_THREADS_ALL,
+};
 
 /* A place of the history of jumps: a channel, and a message in it or in a thread */
 typedef struct
@@ -83,6 +92,7 @@ typedef struct
     gboolean listed;   // its channels are in the tree
     guint version;     // of the channels in the tree
     gboolean online;
+    gboolean threads;  // they are in the tree
 } chat_server_t;
 
 typedef struct
@@ -117,6 +127,10 @@ typedef struct
     WTable *files;
     widget_mouse_cb_fn files_mouse;
     WTable *members;
+    WThreads *threads;  // in place of the messages
+    WTabset *thread_tabs;
+    gboolean showing_threads;
+    GPtrArray *demo_threads;  // thread_t, NULL for none
     WListbox *hints;    // what the composer may be completed with
     chat_tab_t tab;
     int files_pages;
@@ -178,6 +192,8 @@ WButtonBar *chat_keybar_new (WDialog *dialog);
 /* tree.c */
 mctree_node_t *chat_tree_current (void);
 void chat_tree_refresh (const mctree_node_t *selected);
+gboolean chat_tree_is_threads (const mctree_node_t *node, const chat_server_t **server);
+const mctree_node_t *chat_tree_threads (const chat_server_t *server);
 mctree_node_t *chat_tree_find (mctree_node_t *node, const channel_t *channel);
 void chat_tree_build (void);
 GPtrArray *chat_all_channels (void);
@@ -251,6 +267,20 @@ void chat_view_file (const char *path);
 void chat_open_file (const char *file_id);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);
+
+/* threads.c */
+const GPtrArray *chat_threads_of (const chat_server_t *server);
+void chat_threads_count (const chat_server_t *server, gint64 *unread, gint64 *mentions);
+void chat_threads_update (void);
+gboolean chat_threads_empty (void);
+void chat_show_threads (const chat_server_t *server);
+void chat_go_to_threads (void);
+void chat_open_current_thread (void);
+void chat_threads_left (void);
+void chat_thread_seen (gboolean again);
+void chat_threads_changed (chat_server_t *server);
+void chat_follow_thread (void);
+void chat_demo_threads (void);
 
 /* hints.c */
 void chat_hints_new (WGroup *g);

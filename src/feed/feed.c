@@ -424,6 +424,8 @@ feed_scroll (WFeed *f, int to)
 {
     f->top = CLAMP (to, 0, feed_max_top (f));
     widget_draw (WIDGET (f));
+    if (WIDGET (f)->owner != NULL)
+        (void) send_message (WIDGET (f)->owner, f, MSG_NOTIFY, FEED_NOTIFY_SCROLL, NULL);
     // Older posts would pull the thumb from under the mouse.
     if (to <= 0 && WIDGET (f)->owner != NULL && !scrollbar_held (f->bar))
         (void) send_message (WIDGET (f)->owner, f, MSG_NOTIFY, 0, NULL);
@@ -493,6 +495,8 @@ feed_step_post (WFeed *f, int direction)
             else if (i >= f->top + lines)
                 f->top = i - lines + 1;
             feed_select_post (f, row->post);
+            if (WIDGET (f)->owner != NULL)
+                (void) send_message (WIDGET (f)->owner, f, MSG_NOTIFY, FEED_NOTIFY_SCROLL, NULL);
             return TRUE;
         }
     }
@@ -901,6 +905,26 @@ feed_last_visible_post (const WFeed *f)
             return row->post;
     }
     return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gint64
+feed_seen_until (const WFeed *f)
+{
+    const int end = MIN (f->top + CONST_WIDGET (f)->rect.lines, (int) f->rows->len);
+    gint64 until = 0;
+
+    for (int i = f->top; i < end; i++)
+    {
+        const row_t *row = g_ptr_array_index (f->rows, i);
+
+        // The name over a message is not the message.
+        if (row->kind == ROW_TEXT && row->post != NULL && row->post->id != NULL
+            && row->post->delivery == POST_DELIVERED)
+            until = MAX (until, row->post->time_ms);
+    }
+    return until;
 }
 
 /* --------------------------------------------------------------------------------------------- */

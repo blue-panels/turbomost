@@ -40,6 +40,11 @@ if python.found()
     suite: 'pty',
     env: pty_env,
   )
+  test('chat-pty-threads', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--threads'],
+    suite: 'pty',
+    env: pty_env,
+  )
   test('chat-pty-files', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
     suite: 'pty',
@@ -102,7 +107,7 @@ endif
 mm_session_test = executable('mm-session-test', 'mm-session.c',
   '../src/mm/api.c', '../src/mm/json.c', '../src/mm/session.c', '../src/mm/result.c',
   '../src/mm/ws.c', '../src/mm/channels.c',
-  '../src/mm/posts.c', '../src/mm/search.c', '../src/mm/notify.c', '../src/model.c', '../src/fuzzy.c',
+  '../src/mm/posts.c', '../src/mm/threads.c', '../src/mm/search.c', '../src/mm/notify.c', '../src/model.c', '../src/fuzzy.c',
   dependencies: [libmc_dep, json_glib],
   link_with: http_transport,
 )

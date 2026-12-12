@@ -24,6 +24,7 @@ typedef enum
     MM_OPENED,         // a channel joined, made or asked for
     MM_CHANNEL_FAILED, // one that could not be joined, made or left
     MM_PEOPLE,         // the members of a channel came, or did not
+    MM_THREADS_CHANGED, // the threads followed, or what is not read in them
     MM_LOCATED,        // where a message asked for is, or that it is not to be found
     MM_POST,
 } mm_event_t;
@@ -85,6 +86,16 @@ void mm_session_leave (mm_session_t *session, channel_t *channel);
 void mm_session_members (mm_session_t *session, channel_t *channel);
 /* Whether the members of the channel are asked for */
 gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *channel);
+/* Ask for the threads the user follows, the newest ones. MM_THREADS_CHANGED tells of them. */
+void mm_session_load_threads (mm_session_t *session);
+/* thread_t, the newest first; NULL where the server has none */
+const GPtrArray *mm_session_threads (const mm_session_t *session);
+/* The replies of a thread are read, up to the time of one; @again although it was asked before */
+void mm_session_read_thread (mm_session_t *session, const char *id, gint64 until_ms, gboolean again);
+/* Follow the thread of a message, or do not any more. FALSE if it cannot be asked now */
+gboolean mm_session_follow (mm_session_t *session, const channel_t *channel, const char *id, gboolean follow);
+/* The short name of a person, NULL if it is not known */
+const char *mm_session_person (const mm_session_t *session, const char *id);
 /* Ask where a message is. MM_LOCATED tells of the answer. */
 void mm_session_locate (mm_session_t *session, const char *post_id);
 /* The channel of the message MM_LOCATED told of, NULL if it was not found; with the ID of the

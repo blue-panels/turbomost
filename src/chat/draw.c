@@ -74,6 +74,8 @@ chat_composer_title (void)
         return " Preview ";
     if (chat.edit_id != NULL)
         return chat_saving_edit () ? " Saving edit " : " Edit message ";
+    if (chat.showing_threads && !chat.thread_active)
+        return " Open a thread to reply ";
     return chat.thread_active ? " Reply " : " Compose ";
 }
 
@@ -108,6 +110,7 @@ chat_main_visible (void)
 {
     return widget_get_state (WIDGET (chat.feed), WST_VISIBLE)
         || widget_get_state (WIDGET (chat.files), WST_VISIBLE)
+        || widget_get_state (WIDGET (chat.threads), WST_VISIBLE)
         || widget_get_state (WIDGET (chat.members), WST_VISIBLE);
 }
 
@@ -123,10 +126,19 @@ chat_no_rows (void)
     const char *text;
     int width;
 
-    if (files ? files_table_count () != 0
+    if (widget_get_state (WIDGET (chat.threads), WST_VISIBLE))
+    {
+        if (!chat_threads_empty ())
+            return;
+        text = tabset_get_current (chat.thread_tabs) == CHAT_THREADS_UNREAD
+            ? _ ("No threads with unread replies") : _ ("You follow no threads");
+        r = &WIDGET (chat.threads)->rect;
+    }
+    else if (files ? files_table_count () != 0
               : !widget_get_state (WIDGET (chat.members), WST_VISIBLE) || members_table_count () != 0)
         return;
-    text = files ? _ ("No files in the messages loaded")
+    else
+        text = files ? _ ("No files in the messages loaded")
         : chat.session != NULL && mm_session_members_busy (chat.session, chat.channel)
         ? _ ("Loading the members...") : _ ("No members known");
     width = str_term_width1 (text);
@@ -143,6 +155,8 @@ chat_no_rows (void)
 static const char *
 chat_channel_title (void)
 {
+    if (chat.showing_threads)
+        return "Threads";
     if (chat.channel == NULL)
         return "Messages";
     return chat.channel->title != NULL ? chat.channel->title : chat.channel->name;
@@ -156,9 +170,10 @@ chat_lines (void)
     const WRect *r = &WIDGET (chat.dlg)->rect;
     const WRect *area = &WIDGET (chat.area)->rect;
     const gboolean tree_active = widget_get_state (WIDGET (chat.list), WST_FOCUSED);
-    const gboolean channel_active = !tree_active && !chat.thread_active;
-    const gboolean thread_active = !tree_active && chat.thread_active;
-    const gboolean trace = chat_showing_trace ();
+    const gboolean list_active = widget_get_state (WIDGET (chat.threads), WST_FOCUSED);
+    const gboolean channel_active = list_active || (!tree_active && !chat.thread_active);
+    const gboolean thread_active = !tree_active && !list_active && chat.thread_active;
+    const gboolean trace = chat_showing_trace () && !chat.showing_threads;
     const chat_server_t *server = chat_many_servers ()
         ? chat_server_of_session (trace ? chat_log_session () : chat.session) : NULL;
     const char *name = trace ? "Connection" : chat_channel_title ();
@@ -186,7 +201,7 @@ chat_lines (void)
         if (chat.split_thread)
         {
             const WRect *other = &WIDGET (chat.thread_active ? chat.feed : chat.thread_feed)->rect;
-            g_autofree char *tab = keymap_hint (chat_map, CK_Tab, ": ", chat.thread_active
+            g_autofree char *tab = keymap_hint (chat_map, CK_Tab, ": ", chat.showing_threads ? "Threads" : chat.thread_active
                                                 ? "Write in channel" : "Reply in thread");
             g_autofree char *hint = g_strconcat (" ", tab, " ", (char *) NULL);
 
@@ -281,9 +296,11 @@ chat_layout (void)
                                   chat_max_composer_lines (r, border, header, divider));
     const int feed_lines = full_lines - divider - area_lines;
     const gboolean main_visible = feed_lines > 0 && (!chat.thread_active || split);
-    const gboolean feed_visible = main_visible && chat.tab == CHAT_TAB_MESSAGES;
-    const gboolean files_visible = main_visible && chat.tab == CHAT_TAB_FILES;
-    const gboolean members_visible = main_visible && chat.tab == CHAT_TAB_MEMBERS;
+    const gboolean threads_visible = main_visible && chat.showing_threads;
+    const gboolean channel_visible = main_visible && !chat.showing_threads;
+    const gboolean feed_visible = channel_visible && chat.tab == CHAT_TAB_MESSAGES;
+    const gboolean files_visible = channel_visible && chat.tab == CHAT_TAB_FILES;
+    const gboolean members_visible = channel_visible && chat.tab == CHAT_TAB_MEMBERS;
     const gboolean thread_visible = feed_lines > 0 && chat.thread_id != NULL
         && (chat.thread_active || split);
     const int composer_y = r->y + body_lines - area_lines - border;
@@ -296,6 +313,7 @@ chat_layout (void)
     if ((!list_visible && widget_get_state (WIDGET (chat.list), WST_FOCUSED))
         || (!feed_visible && widget_get_state (WIDGET (chat.feed), WST_FOCUSED))
         || (!files_visible && widget_get_state (WIDGET (chat.files), WST_FOCUSED))
+        || (!threads_visible && widget_get_state (WIDGET (chat.threads), WST_FOCUSED))
         || (!members_visible && widget_get_state (WIDGET (chat.members), WST_FOCUSED))
         || (!thread_visible && widget_get_state (WIDGET (chat.thread_feed), WST_FOCUSED)))
         widget_select (chat.showing_md ? WIDGET (chat.preview) : WIDGET (chat.area));
@@ -313,6 +331,11 @@ chat_layout (void)
     widget_set_visibility (WIDGET (chat.files), files_visible);
     if (files_visible)
         widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
+                         chat.thread_active ? full_lines : feed_lines, main_cols);
+    widget_set_visibility (WIDGET (chat.threads), threads_visible);
+    widget_set_visibility (WIDGET (threads_list_scrollbar (chat.threads)), threads_visible);
+    if (threads_visible)
+        widget_set_size (WIDGET (chat.threads), r->y + header + border, main_x,
                          chat.thread_active ? full_lines : feed_lines, main_cols);
     widget_set_visibility (WIDGET (chat.members), members_visible);
     if (members_visible)
@@ -338,13 +361,15 @@ chat_layout (void)
     }
 
     {
-        const int width = tabset_get_row_width (chat.tabs);
+        WTabset *tabs = chat.showing_threads ? chat.thread_tabs : chat.tabs;
+        const int width = tabset_get_row_width (tabs);
         const int title = str_term_width1 (chat_channel_title ()) + 3;
         const gboolean fits = main_visible && border != 0 && title + width + 1 <= main_cols;
 
-        widget_set_visibility (WIDGET (chat.tabs), fits);
+        widget_set_visibility (WIDGET (chat.tabs), fits && tabs == chat.tabs);
+        widget_set_visibility (WIDGET (chat.thread_tabs), fits && tabs == chat.thread_tabs);
         if (fits)
-            widget_set_size (WIDGET (chat.tabs), r->y + header, main_x + main_cols - width - 1, 1, width);
+            widget_set_size (WIDGET (tabs), r->y + header, main_x + main_cols - width - 1, 1, width);
     }
 
     const int button_x =
@@ -406,7 +431,7 @@ chat_widget_hit (const Widget *w, int x, int y)
 static gboolean
 chat_over_control (int x, int y)
 {
-    WScrollBar *bars[] = { chat.list->bar, feed_scrollbar (chat.feed),
+    WScrollBar *bars[] = { chat.list->bar, feed_scrollbar (chat.feed), threads_list_scrollbar (chat.threads),
                            feed_scrollbar (chat.thread_feed), feed_scrollbar (chat.preview) };
 
     for (guint i = 0; i < G_N_ELEMENTS (bars); i++)
@@ -615,6 +640,7 @@ chat_apply_skin (void)
     feed_apply_skin (chat.feed);
     feed_apply_skin (chat.thread_feed);
     feed_apply_skin (chat.preview);
+    threads_list_apply_skin (chat.threads, chat.unread_color);
     scrollbar_set_look (chat.list->bar, &mc_skin_scrollbar_vert);
     scrollbar_set_look (chat.area->scrollbar, &mc_skin_scrollbar_vert);
     scrollbar_set_look (chat.files->bar, &mc_skin_scrollbar_vert);

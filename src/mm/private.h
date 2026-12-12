@@ -33,6 +33,11 @@ typedef enum
     MM_REACT,
     MM_UNREACT,
     MM_VIEW,
+    MM_CONFIG,         // whether the server has threads to follow
+    MM_THREADS,
+    MM_THREAD_READ,
+    MM_FOLLOW,
+    MM_UNFOLLOW,
     MM_SEARCH,
     MM_RELIST,         // the channels after a break of the connection
     MM_MEMBER,         // whether the user is in a channel
@@ -131,6 +136,14 @@ struct mm_session_t
     GHashTable *teams;
     GHashTable *users;      // the names of people by their IDs: "First L."
     GHashTable *full_names; // "First Last (email)"
+    GPtrArray *threads;     // thread_t
+    gboolean threads_known; // whether it is known that the server has them
+    gboolean threads_on;
+    guint threads_asked;    // the last time they were asked for
+    guint threads_teams;    // of which no last page came yet
+    gboolean threads_whole; // all their pages came
+    GHashTable *threads_touched;  // the IDs that changed since they were asked for
+    GHashTable *threads_read;  // the time each was asked to be read until: gint64 by ID
     GHashTable *asked;      // mm_asked_t by "post name"
     char *me;
     char *me_handle;     // which mentions name
@@ -194,6 +207,14 @@ gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post,
 /* search.c */
 void mm_found_free (gpointer data);
 void mm_add_found (mm_session_t *session, GPtrArray *posts);
+
+/* threads.c */
+gboolean mm_threads_config (mm_session_t *session, JsonObject *object);
+gboolean mm_threads_list (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+void mm_thread_was_read (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+/* Those of a channel, or the one of a message, are gone; NULL for none */
+void mm_forget_threads (mm_session_t *session, const char *channel_id, const char *post_id);
+gboolean mm_ws_thread (mm_session_t *session, const char *event, JsonObject *root, JsonObject *data);
 
 /* notify.c */
 char *mm_post_notice (const mm_session_t *session, const channel_t *channel, const post_t *post);

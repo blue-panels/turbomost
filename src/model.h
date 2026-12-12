@@ -95,6 +95,24 @@ char *post_whole_text (const post_t *post);
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);
 
+/* A thread the user follows */
+typedef struct
+{
+    char *id;            // of its first message
+    char *team_id;       // NULL or "" for one of a direct message
+    post_t *root;
+    gint64 replies;
+    gint64 last_reply_ms;
+    gint64 viewed_ms;    // read up to here
+    gint64 unread;       // replies not read
+    gint64 mentions;     // of the user, in them
+    GPtrArray *people;   // the IDs of those who wrote in it
+    guint listed;        // the list it was in last, to know those that went
+} thread_t;
+
+thread_t *thread_new (const char *id);
+void thread_free (gpointer thread);
+
 /* A person in a channel */
 typedef struct
 {

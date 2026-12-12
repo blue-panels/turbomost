@@ -201,6 +201,32 @@ post_free (gpointer data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+thread_t *
+thread_new (const char *id)
+{
+    thread_t *thread = g_new0 (thread_t, 1);
+
+    thread->id = g_strdup (id);
+    thread->people = g_ptr_array_new_with_free_func (g_free);
+    return thread;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+thread_free (gpointer data)
+{
+    thread_t *thread = data;
+
+    g_free (thread->id);
+    g_free (thread->team_id);
+    g_clear_pointer (&thread->root, post_free);
+    g_ptr_array_unref (thread->people);
+    g_free (thread);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 member_t *
 member_new (const char *id, const char *name, const char *full_name)
 {

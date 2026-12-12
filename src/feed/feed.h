@@ -22,12 +22,17 @@
    away, or "" for one to be chosen. */
 #define FEED_NOTIFY_REACT 4
 
+/* It was scrolled: other messages may be seen. */
+#define FEED_NOTIFY_SCROLL 5
+
 /* The feed of a channel: posts of any height, wrapped to the width, the newest at the bottom */
 typedef struct WFeed WFeed;
 
 WFeed *feed_new (int y, int x, int lines, int cols);
 /* The bar is not in the feed: its owner adds it to the group after the feed. */
 WScrollBar *feed_scrollbar (WFeed *f);
+/* The time of the last message on the screen that is on the server, 0 for none */
+gint64 feed_seen_until (const WFeed *f);
 const post_t *feed_selected_post (const WFeed *f);
 /* The text selected with the mouse, as in an editor: the rows of a paragraph joined again;
    NULL for none */

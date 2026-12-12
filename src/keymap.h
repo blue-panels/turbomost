@@ -36,6 +36,8 @@ enum
     CK_ChatForward,
     CK_ChatNewMessages,
     CK_ChatReact,
+    CK_ChatThreads,
+    CK_ChatFollow,
 };
 
 extern const global_keymap_t *chat_map;

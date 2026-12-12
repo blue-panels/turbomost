@@ -213,6 +213,9 @@ chat_search_found (gboolean *busy)
 void
 chat_go_to_post (const char *id, const char *root_id)
 {
+    // Not in the list of the threads, which has the channel of the one open
+    if (chat.showing_threads)
+        chat_select_channel (chat.channel);
     chat_show_tab (CHAT_TAB_MESSAGES);
     if (chat.showing_log)
         chat_toggle_log ();

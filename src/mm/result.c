@@ -121,6 +121,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             return FALSE;
         if (post != NULL)
             channel_delete_post (job->channel, post);
+        mm_forget_threads (session, NULL, job->post_id);
         session->notify (MM_POST, job->channel, session->notify_data);
         return TRUE;
     }
@@ -283,6 +284,20 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         mm_react_done (session, job, TRUE);
         return TRUE;
     }
+    case MM_CONFIG:
+        return object != NULL && mm_threads_config (session, object);
+    case MM_THREADS:
+        return object != NULL && mm_threads_list (session, job, object);
+    case MM_THREAD_READ:
+        if (object != NULL)
+            mm_thread_was_read (session, job, object);
+        return object != NULL;
+    case MM_UNFOLLOW:
+        return object != NULL;
+    case MM_FOLLOW:
+        // The thread itself comes with the list.
+        mm_session_load_threads (session);
+        return object != NULL;
     case MM_LEAVE:
         mm_drop_channel (session, job->channel);
         return TRUE;

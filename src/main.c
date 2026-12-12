@@ -20,6 +20,7 @@
 
 #include "chat/chat.h"
 #include "clipboard.h"
+#include "key-learn.h"
 #include "keymap.h"
 #include "login.h"
 
@@ -93,6 +94,7 @@ main (int argc, char **argv)
     save_stop_handler ();
     tty_init (TRUE, mc_global.tty.xterm_flag);
     tty_probe_terminal ();
+    key_learn_load ();
     keymap_load ();
     tty_init_colors (FALSE, FALSE);
     (void) mc_skin_init (NULL, &error);

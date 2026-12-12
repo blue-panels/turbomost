@@ -76,7 +76,9 @@ F1 lists the keys and F2 opens the menu with every command. The main keys:
 
 Settings are stored in `~/.config/turbomost/ini` and key bindings in
 `~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >
-Notifications.
+Notifications. If a key does nothing, View > Learn keys teaches turbomost what
+your terminal sends for it; that is kept in `~/.config/turbomost/term/`, in a
+file for each `$TERM`.
 
 ## Building
 

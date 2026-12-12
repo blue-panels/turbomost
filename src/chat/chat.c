@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "src/chat/private.h"
+#include "src/key-learn.h"
 #ifdef HAVE_LUA_MARKDOWN
 #include "src/markdown/message.h"
 #endif
@@ -476,6 +477,10 @@ chat_execute (long command)
 
     case CK_ChatSkin:
         skin_picker_run (chat_apply_skin);
+        return MSG_HANDLED;
+
+    case CK_LearnKeys:
+        key_learn_run ();
         return MSG_HANDLED;
 
     case CK_ChatJoin:

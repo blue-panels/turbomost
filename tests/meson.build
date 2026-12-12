@@ -25,6 +25,11 @@ if python.found()
     suite: 'pty',
     env: pty_env,
   )
+  test('chat-pty-learn', python,
+    args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--learn'],
+    suite: 'pty',
+    env: pty_env,
+  )
   test('chat-pty-files', python,
     args: [files('chat-pty.py'), turbomost, meson.project_source_root() / 'misc', '--files'],
     suite: 'pty',

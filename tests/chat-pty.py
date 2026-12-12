@@ -816,6 +816,122 @@ def exercise_custom(executable, skins):
             chat.close()
 
 
+def exercise_learn(executable, skins):
+    """The keys of a terminal that sends them in a way of its own."""
+    with tempfile.TemporaryDirectory() as home:
+        learned = Path(home) / "turbomost" / "term" / "xterm-256color"
+
+        def start(cols, rows):
+            chat = Chat(executable, skins, cols, rows, home)
+            chat.header("# general")
+            return chat
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in "\n".join(chat.screen.display)) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def place(text):
+            y = next(y for y, line in enumerate(chat.screen.display) if text in line)
+            return chat.cell_column(y, text) + 1, y + 1
+
+        def learn(key, sequence, name=None):
+            chat.click(*place(f"[{key}"))
+            shown(f"Press {name or key} and wait")
+            chat.send(sequence)
+            shown("and wait", False)
+
+        def dialog():
+            chat.click(chat.cell_column(0, "View") + 1, 1)
+            shown("Learn keys...")
+            chat.send("l")
+            shown("Learn keys [xterm-256color]")
+
+        chat = start(80, 24)
+        try:
+            dialog()
+            # Esc learns nothing, the focus of the window is no key, a letter is not taken for F2.
+            learn("F2", "\x1b")
+            learn("F2", "\x1b[I\x1b[O\x1b[99~")
+            shown("\\e[99~")
+            learn("F3", "a")
+            shown("Cannot accept this key")
+            chat.send("\r")
+            shown("Cannot accept this key", False)
+            # A key and the same one with Ctrl are both kept.
+            learn("Left", "\x1b[98~")
+            chat.click(*place("] Ctrl"))
+            shown("\\e[98~", False)
+            learn("Left", "\x1b[97~", "ctrl-Left")
+            shown("\\e[97~")
+            # The sequence of another key is asked about; No leaves it there.
+            learn("Right", "\x1b[97~", "ctrl-Right")
+            shown("already assigned")
+            chat.send("n")
+            shown("already assigned", False)
+            # A key removed and learned again is kept.
+            chat.click(*place("] Ctrl"))
+            shown("\\e[98~")
+            learn("F4", "\x1b[96~")
+            chat.send("\x1b[3~")
+            shown("\\e[96~", False)
+            learn("F4", "\x1b[96~")
+            shown("\\e[96~")
+            # A key the terminal keeps for itself
+            chat.click(*place("[F5"))
+            shown("Press F5 and wait")
+            time.sleep(4)
+            shown("The terminal sent nothing for F5")
+            chat.send("\r")
+            shown("The terminal sent nothing", False)
+            chat.click(*place("Save"))
+            shown("Learn keys [", False)
+            lines = learned.read_text(encoding="utf-8")
+            for name, number in (("f2", 99), ("left", 98), ("ctrl-left", 97), ("f4", 96)):
+                assert re.search(rf"^{name}=\\\\e\[{number}~$", lines, re.M), lines
+            assert "f3" not in lines and "ctrl-right" not in lines, lines
+            chat.finish()
+        finally:
+            chat.close()
+
+        # They work after a new start; a key removed is gone from the file. This terminal has the
+        # keyboard protocol of kitty, where Esc is a longer sequence.
+        chat = start(120, 40)
+        try:
+            chat.send("\x1b[99~")
+            shown("Sign in to a server...")
+            chat.send("\x1b[27u")
+            shown("Sign in to a server...", False)
+            chat.send("ab\x1b[98~X")
+            chat.expect("input", "aXb")
+            dialog()
+            # Num Lock and Caps Lock are no part of a key.
+            learn("F12", "\x1b[24;129~")
+            shown("[F12  ] \\e[24~ ")
+            for name in ("Ctrl", "Shift"):
+                chat.click(*place("] " + name))
+            learn("Left", "\x1b[1;134D", "ctrl-shift-Left")
+            shown("[Left ] \\e[1;6D ")
+            learn("Right", "\x1b[1;198C", "ctrl-shift-Right")
+            shown("[Right] \\e[1;6C ")
+            for name in ("Ctrl", "Shift"):
+                chat.click(*place("] " + name))
+            shown("[Left ] \\e[98~")
+            chat.click(*place("[F4"))
+            shown("Press F4 and wait")
+            chat.send("\x1b[27u")
+            shown("and wait", False)
+            chat.send("\x1b[3~")
+            shown("\\e[96~", False)
+            chat.click(*place("Save"))
+            shown("Learn keys [", False)
+            lines = learned.read_text(encoding="utf-8")
+            assert "f4" not in lines and "f2" in lines, lines
+            assert "ctrl-shift-left=\\\\e[1;6D\n" in lines, lines
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_menu(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -1822,6 +1938,8 @@ if __name__ == "__main__":
         exercise_menu(program, sys.argv[2])
     elif sys.argv[3] == "--servers":
         exercise_servers(program, sys.argv[2])
+    elif sys.argv[3] == "--learn":
+        exercise_learn(program, sys.argv[2])
     elif sys.argv[3] == "--notify":
         exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":

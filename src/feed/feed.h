@@ -18,6 +18,10 @@
    takes it. */
 #define FEED_NOTIFY_LINK 3
 
+/* The post selected is to have a reaction: the data is the name of one it has, to be added or taken
+   away, or "" for one to be chosen. */
+#define FEED_NOTIFY_REACT 4
+
 /* The feed of a channel: posts of any height, wrapped to the width, the newest at the bottom */
 typedef struct WFeed WFeed;
 
@@ -35,7 +39,7 @@ gboolean feed_clear_selection (WFeed *f);
 void feed_set_new_since (WFeed *f, gint64 since_ms);
 /* Show the line over the first message not read; FALSE if there is none */
 gboolean feed_show_new (WFeed *f);
-void feed_select_at (WFeed *f, int y);
+void feed_select_at (WFeed *f, int x, int y);
 gboolean feed_select_last_visible (WFeed *f);
 /* Select a post and scroll to it. FALSE if it is not in the feed. */
 gboolean feed_show_post (WFeed *f, const char *id);

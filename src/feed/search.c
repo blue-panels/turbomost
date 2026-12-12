@@ -152,6 +152,8 @@ feed_search_go (WFeed *f, int step)
         (void) feed_show_post (f, post->id);
         feed_search_show_row (f, post);
     }
+    else
+        feed_update_quick (f);
     widget_draw (WIDGET (f));
 }
 
@@ -160,6 +162,8 @@ feed_search_go (WFeed *f, int step)
 void
 feed_search_start (WFeed *f)
 {
+    const feed_anchor_t anchor = feed_anchor (f);
+
     if (f->search != NULL)
         return;
 
@@ -169,6 +173,8 @@ feed_search_start (WFeed *f)
     f->search_top = f->top;
     g_free (f->search_selected);
     f->search_selected = g_steal_pointer (&f->selected_id);
+    feed_update_quick (f);
+    feed_to_anchor (f, &anchor);
     widget_draw (WIDGET (f));
 }
 
@@ -187,6 +193,7 @@ feed_search_stop (WFeed *f, gboolean restore)
         g_free (f->selected_id);
         f->selected_id = g_steal_pointer (&f->search_selected);
     }
+    feed_update_quick (f);
     if (restore)
         f->top = CLAMP (f->search_top, 0, feed_max_top (f));
     g_clear_pointer (&f->search_selected, g_free);

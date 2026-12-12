@@ -27,6 +27,8 @@
 #define FEED_FILE_PREFIX "file-id:"
 /* The row that opens and closes the long attachments of a post */
 #define FEED_MORE_PREFIX "more:"
+/* The reactions, with the name of each, and the + after them with none */
+#define FEED_REACT_PREFIX "react:"
 
 typedef enum
 {
@@ -79,7 +81,7 @@ typedef struct
     char *copy;  // a GRefString: what a copy takes in place of the text shown, NULL for that text
 } feed_link_t;
 
-typedef struct
+typedef struct row
 {
     row_kind_t kind;
     char *text;
@@ -90,6 +92,10 @@ typedef struct
     int text_row;
     int join;  // how it goes on from the row before: one of feed_join_t
     int bar_color;  // of the frame before the text, -1 for that of its style
+    struct row *offer;         // at its right the reactions the post can be given with a click
+    gboolean quick;            // the row is there for them alone
+    gboolean took_gap;         // in place of the empty row after the post
+    gboolean after_reactions;  // the replies and the state of the sending
     int lead;  // bytes of a frame before the text, which a wrapped row does not copy
 } row_t;
 
@@ -117,6 +123,10 @@ struct WFeed
     int top;
     WScrollBar *bar;
     int hover_x, hover_y;
+    int click_x, click_y;  // of the click before
+    enum { CLICK_NOTHING, CLICK_TEXT, CLICK_LINK, CLICK_REACTION } click_on;
+    gboolean pressed;      // a button is down, the drag may begin
+    gboolean drag_lost;    // the rows where the drag began have changed
     int reply_hover_color;
     char *selected_char;
     char *bullet_char;
@@ -139,6 +149,18 @@ int feed_max_top (const WFeed *f);
 int feed_row_x (const row_t *row, int cols);
 void feed_layout (WFeed *f);
 
+/* The row at the top of the feed, to be there again when the rows change */
+typedef struct
+{
+    const post_t *post;  // compared only: it may be gone
+    int text_row;
+    gboolean after_reactions;  // the number is from the first such row
+    int offset;  // of it from the top
+} feed_anchor_t;
+
+feed_anchor_t feed_anchor (const WFeed *f);
+void feed_to_anchor (WFeed *f, const feed_anchor_t *anchor);
+
 /* markdown.c */
 void row_free (gpointer data);
 row_t *feed_row (WFeed *f, row_kind_t kind, char *text, char *time);
@@ -156,14 +178,22 @@ void feed_wrap (WFeed *f, const char *line, int width, const post_t *post, int *
 void feed_post_files (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_text (WFeed *f, const post_t *post, int width, int *text_row);
 void feed_post_quote (WFeed *f, const post_t *post, int width, int *text_row);
-void feed_post_reactions (WFeed *f, const post_t *post, int width, int *text_row);
 
 /* attachment.c */
 void feed_post_attachments (WFeed *f, const post_t *post, int width, int *text_row);
 /* Show the long attachments of a post whole, or the beginning of them again */
 void feed_toggle_post (WFeed *f, const post_t *post);
 
+/* react.c */
+void feed_post_reactions (WFeed *f, const post_t *post, int width, int *text_row);
+/* The post selected alone has the row of the reactions to be given */
+void feed_update_quick (WFeed *f);
+/* The column where the offer of a row begins */
+int feed_offer_x (const row_t *row, int cols);
+
 /* select.c */
+/* The column after the text of a row */
+int feed_row_end (const WFeed *f, const row_t *row);
 feed_point_t feed_point_at (const WFeed *f, int x, int y);
 void feed_draw_drag (const WFeed *f, const row_t *row, int index, int y);
 feed_place_t feed_place_of (const WFeed *f, feed_point_t point);

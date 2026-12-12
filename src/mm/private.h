@@ -30,6 +30,8 @@ typedef enum
     MM_SEND,
     MM_EDIT,
     MM_DELETE,
+    MM_REACT,
+    MM_UNREACT,
     MM_VIEW,
     MM_SEARCH,
     MM_RELIST,         // the channels after a break of the connection
@@ -52,6 +54,7 @@ typedef struct
     char *body;
     char *team_id;
     char *post_id;
+    char *reaction;    // the name of it
     char *channel_id;  // of a channel not in the list
     gboolean open;     // it when it is
     gboolean announce; // it for what was posted there
@@ -87,6 +90,16 @@ typedef struct
     char *path;
 } mm_file_job_t;
 
+/* A reaction the user put or took away, until the server answers */
+typedef struct
+{
+    char *post_id;
+    char *name;
+    gboolean confirmed;  // whether the server has it
+    gboolean wanted;     // whether the user does
+    guint jobs;          // requests not answered
+} mm_asked_t;
+
 struct mm_session_t
 {
     char *host;
@@ -118,6 +131,7 @@ struct mm_session_t
     GHashTable *teams;
     GHashTable *users;      // the names of people by their IDs: "First L."
     GHashTable *full_names; // "First Last (email)"
+    GHashTable *asked;      // mm_asked_t by "post name"
     char *me;
     char *me_handle;     // which mentions name
     char *located[3];    // the channel, the message and the root of the last one located
@@ -166,6 +180,8 @@ gboolean mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *
 
 /* posts.c */
 void mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids);
+void mm_asked_free (gpointer asked);
+void mm_react_done (mm_session_t *session, const mm_job_t *job, gboolean ok);
 void mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added);
 void mm_view (mm_session_t *session, channel_t *channel);
 void mm_channel_seen (channel_t *channel);

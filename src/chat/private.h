@@ -123,6 +123,7 @@ typedef struct
     GPtrArray *found;  // mm_found_t of the demo
     char *open_path;   // a file to be opened when it comes
     const char *notice; // to be shown when the dialog is idle
+    const char *notice_title;
     mm_session_t *pick; // where a channel or a person is looked for
     gboolean pick_people;
     char *show_path;   // a picture to be shown when the dialog is idle
@@ -205,6 +206,8 @@ void chat_save_draft (void);
 void chat_restore_draft (void);
 void chat_focus_composer (gboolean thread);
 void chat_set_thread (const char *root_id);
+void chat_react (WFeed *feed, const char *name);
+post_t *chat_find_post (const char *id);
 void chat_open_thread (const post_t *post);
 void chat_toggle_md (void);
 void chat_pick_emoji (void);

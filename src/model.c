@@ -2,6 +2,8 @@
 
 #include <config.h>
 
+#include <string.h>
+
 #include "model.h"
 
 /* --------------------------------------------------------------------------------------------- */
@@ -53,6 +55,7 @@ post_reaction_new (const char *name, const char *user_id)
 
     reaction->name = g_strdup (name);
     reaction->user_id = g_strdup (user_id);
+    reaction->own = FALSE;
     return reaction;
 }
 
@@ -94,6 +97,52 @@ post_set_author (post_t *post, const char *name)
     g_free (post->author);
     post->author = g_strdup (name);
     return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+post_react (post_t *post, const char *name, const char *user_id, gboolean own, gboolean added)
+{
+    for (guint i = 0; post->reactions != NULL && i < post->reactions->len; i++)
+    {
+        const post_reaction_t *each = g_ptr_array_index (post->reactions, i);
+
+        // A reaction is there once, whatever comes twice.
+        if (strcmp (each->name, name) != 0 || g_strcmp0 (each->user_id, user_id) != 0)
+            continue;
+        if (added)
+            return FALSE;
+        g_ptr_array_remove_index (post->reactions, i);
+        if (post->reactions->len == 0)
+            g_clear_pointer (&post->reactions, g_ptr_array_unref);
+        return TRUE;
+    }
+    if (!added)
+        return FALSE;
+
+    post_reaction_t *reaction = post_reaction_new (name, user_id);
+
+    reaction->own = own;
+    if (post->reactions == NULL)
+        post->reactions = g_ptr_array_new_with_free_func (post_reaction_free);
+    g_ptr_array_add (post->reactions, reaction);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+post_has_own_reaction (const post_t *post, const char *name)
+{
+    for (guint i = 0; post->reactions != NULL && i < post->reactions->len; i++)
+    {
+        const post_reaction_t *each = g_ptr_array_index (post->reactions, i);
+
+        if (each->own && strcmp (each->name, name) == 0)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* --------------------------------------------------------------------------------------------- */

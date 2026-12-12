@@ -2,6 +2,8 @@
 
 #include <config.h>
 
+#include <string.h>
+
 #include "src/mm/json.h"
 
 /* --------------------------------------------------------------------------------------------- */
@@ -328,6 +330,15 @@ mm_json_post_reactions (JsonObject *metadata)
 
         if (name == NULL || *name == '\0' || user_id == NULL || *user_id == '\0')
             continue;
+        for (guint j = 0; reactions != NULL && j < reactions->len && name != NULL; j++)
+        {
+            const post_reaction_t *each = g_ptr_array_index (reactions, j);
+
+            if (strcmp (each->name, name) == 0 && strcmp (each->user_id, user_id) == 0)
+                name = NULL;
+        }
+        if (name == NULL)
+            continue;
         if (reactions == NULL)
             reactions = g_ptr_array_new_with_free_func (post_reaction_free);
         g_ptr_array_add (reactions, post_reaction_new (name, user_id));
@@ -539,6 +550,19 @@ mm_json_post_body (const char *channel_id, const char *message, const char *pend
             json_array_add_string_element (ids, g_ptr_array_index ((GPtrArray *) file_ids, i));
         json_object_set_array_member (object, "file_ids", ids);
     }
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_reaction_body (const char *user_id, const char *post_id, const char *name)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "user_id", user_id);
+    json_object_set_string_member (object, "post_id", post_id);
+    json_object_set_string_member (object, "emoji_name", name);
     return mm_json_body (object);
 }
 

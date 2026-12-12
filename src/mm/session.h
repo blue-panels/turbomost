@@ -16,6 +16,7 @@ typedef enum
     MM_OLDER_HISTORY,
     MM_EDITED,
     MM_EDIT_FAILED,
+    MM_REACT_FAILED,
     MM_FOUND,
     MM_FILE,
     MM_CHOICES,
@@ -116,6 +117,10 @@ gboolean mm_session_send_files (mm_session_t *session, channel_t *channel, const
 gboolean mm_session_download (mm_session_t *session, const char *file_id, const char *path);
 /* The path of the download MM_FILE tells of */
 const char *mm_session_downloaded (const mm_session_t *session);
+/* Add or take away a reaction of the user, shown at once. MM_REACT_FAILED tells that the server
+   did not take it. FALSE if it cannot be asked now */
+gboolean mm_session_react (mm_session_t *session, channel_t *channel, const char *post_id,
+                           const char *name, gboolean added);
 gboolean mm_session_delete (mm_session_t *session, channel_t *channel, const char *post_id);
 gboolean mm_session_send (mm_session_t *session, channel_t *channel, const char *message,
                           const char *root_id);

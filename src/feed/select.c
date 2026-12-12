@@ -34,11 +34,23 @@ feed_row_line (const WFeed *f, const row_t *row, int *x)
 
 /* --------------------------------------------------------------------------------------------- */
 
+int
+feed_row_end (const WFeed *f, const row_t *row)
+{
+    int x;
+    g_autofree char *line = feed_row_line (f, row, &x);
+
+    return x + str_term_width1 (line);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The buttons of the replies and of the lines not shown are no text. */
 static gboolean
 feed_row_is_button (const row_t *row)
 {
-    return (row->styles != NULL && row->styles[0] == FEED_REPLY)
+    return row->quick
+        || (row->styles != NULL && row->styles[0] == FEED_REPLY)
         || (row->links != NULL && row->links->len != 0
             && g_str_has_prefix (g_array_index (row->links, feed_link_t, 0).target, FEED_MORE_PREFIX));
 }

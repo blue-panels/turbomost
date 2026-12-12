@@ -109,6 +109,8 @@ feed_build_rows (WFeed *f)
             feed_post_quote (f, p, width, &text_row);
         if (p->reactions != NULL)
             feed_post_reactions (f, p, width, &text_row);
+        const guint after = f->rows->len;
+
         if (replies != NULL && p->id != NULL)
         {
             gpointer value = g_hash_table_lookup (replies, p->id);
@@ -127,6 +129,8 @@ feed_build_rows (WFeed *f)
         if (p->delivery != POST_DELIVERED)
             feed_wrap (f, p->delivery == POST_FAILED ? "[Delivery failed]" : "[Sending]",
                        width, p, &text_row);
+        for (guint j = after; j < f->rows->len; j++)
+            ((row_t *) g_ptr_array_index (f->rows, j))->after_reactions = TRUE;
 
         g_free (last_day);
         last_day = day;
@@ -138,22 +142,117 @@ feed_build_rows (WFeed *f)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The number of a row in its part of the post: reactions that come do not change that of the rows
+   after them. */
+static int
+feed_row_number (const WFeed *f, int index)
+{
+    const row_t *row = g_ptr_array_index (f->rows, index);
+    int number = 0;
+
+    if (!row->after_reactions)
+        return row->text_row;
+    while (index > 0)
+    {
+        const row_t *before = g_ptr_array_index (f->rows, --index);
+
+        if (before->post != row->post || !before->after_reactions)
+            break;
+        number++;
+    }
+    return number;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+feed_anchor_t
+feed_anchor (const WFeed *f)
+{
+    feed_anchor_t anchor = { NULL, 0, FALSE, 0 };
+
+    for (int i = f->top; i < (int) f->rows->len; i++)
+    {
+        const row_t *row = g_ptr_array_index (f->rows, i);
+
+        if (row->post != NULL)
+        {
+            anchor.post = row->post;
+            anchor.text_row = feed_row_number (f, i);
+            anchor.after_reactions = row->after_reactions;
+            anchor.offset = i - f->top;
+            break;
+        }
+    }
+    return anchor;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_to_anchor (WFeed *f, const feed_anchor_t *anchor)
+{
+    for (int i = 0; anchor->post != NULL && i < (int) f->rows->len; i++)
+    {
+        const row_t *row = g_ptr_array_index (f->rows, i);
+
+        if (row->post == anchor->post && row->after_reactions == anchor->after_reactions
+            && feed_row_number (f, i) == anchor->text_row)
+        {
+            f->top = i - anchor->offset;
+            break;
+        }
+    }
+    f->top = CLAMP (f->top, 0, feed_max_top (f));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The text of a row, to see whether it is the same one later */
+static char *
+feed_row_text (const WFeed *f, int index)
+{
+    return index >= 0 && index < (int) f->rows->len
+        ? g_strdup (((const row_t *) g_ptr_array_index (f->rows, index))->text) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The rows for the width; the text selected stays where it is while the width does */
 void
 feed_layout (WFeed *f)
 {
     const int width = WIDGET (f)->rect.cols;
-    const gboolean keep = f->dragged && width == f->rows_width;
+    const gboolean marking = f->dragged || f->pressed;
+    const gboolean keep = marking && width == f->rows_width;
     feed_place_t from = { NULL, 0, 0 }, to = { NULL, 0, 0 };
+    g_autofree char *from_text = NULL;
+    g_autofree char *to_text = NULL;
 
     if (keep)
     {
         from = feed_place_of (f, f->drag_from);
         to = feed_place_of (f, f->drag_to);
+        from_text = feed_row_text (f, f->drag_from.row);
+        to_text = feed_row_text (f, f->drag_to.row);
     }
     feed_build_rows (f);
+    feed_update_quick (f);
     f->rows_width = width;
-    f->dragged = keep && feed_point_of (f, &from, &f->drag_from) && feed_point_of (f, &to, &f->drag_to);
+    if (marking)
+    {
+        gboolean kept = keep && feed_point_of (f, &from, &f->drag_from) && feed_point_of (f, &to, &f->drag_to);
+
+        // A row that came into the post, as that of its first reaction, moves the rest of them.
+        if (kept)
+        {
+            g_autofree char *from_now = feed_row_text (f, f->drag_from.row);
+            g_autofree char *to_now = feed_row_text (f, f->drag_to.row);
+
+            kept = g_strcmp0 (from_text, from_now) == 0 && g_strcmp0 (to_text, to_now) == 0;
+        }
+        f->dragged &= kept;
+        f->drag_lost = !kept;
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -296,6 +395,11 @@ feed_draw (WFeed *f)
             break;
         }
         feed_draw_drag (f, row, f->top + y, y);
+        if (row->offer != NULL)
+        {
+            widget_gotoyx (f, y, feed_offer_x (row, r->cols));
+            feed_draw_text (f, row->offer, str_term_width1 (row->offer->text), FALSE);
+        }
     }
 
     if (max > 0)
@@ -327,14 +431,33 @@ feed_scroll (WFeed *f, int to)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static int
+feed_first_row (const WFeed *f, const post_t *post)
+{
+    for (guint i = 0; i < f->rows->len; i++)
+        if (((const row_t *) g_ptr_array_index (f->rows, i))->post == post)
+            return (int) i;
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 feed_select_post (WFeed *f, const post_t *post)
 {
+    const gboolean bottom = f->top >= feed_max_top (f);
+    int before;
+
     if (post == NULL || post->id == NULL || g_strcmp0 (post->id, f->selected_id) == 0)
         return;
 
+    before = feed_first_row (f, post);
     g_free (f->selected_id);
     f->selected_id = g_strdup (post->id);
+    feed_update_quick (f);
+    // The post stays where it was on the screen; a feed at its end stays there.
+    f->top = bottom ? feed_max_top (f)
+        : CLAMP (f->top + feed_first_row (f, post) - before, 0, feed_max_top (f));
     widget_draw (WIDGET (f));
 }
 
@@ -513,18 +636,34 @@ feed_hover (WFeed *f, int x, int y)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Whether the line of the search is over this one */
+static gboolean
+feed_under_search (const WFeed *f, int y)
+{
+    return f->search != NULL && y == CONST_WIDGET (f)->rect.lines - 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 const char *
 feed_link_at (const WFeed *f, int x, int y)
 {
     const int cols = CONST_WIDGET (f)->rect.cols;
 
     if (x < 1 || x >= cols - 1 || y < 0 || y >= CONST_WIDGET (f)->rect.lines
-        || f->top + y >= (int) f->rows->len)
+        || f->top + y >= (int) f->rows->len || feed_under_search (f, y))
         return NULL;
 
     const row_t *row = g_ptr_array_index (f->rows, f->top + y);
-    const char *p = row->text;
     int cell = 1;
+
+    if (row->offer != NULL && x >= feed_offer_x (row, cols))
+    {
+        cell = feed_offer_x (row, cols);
+        row = row->offer;
+    }
+
+    const char *p = row->text;
 
     if (row->links == NULL)
         return NULL;
@@ -555,6 +694,8 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 {
     WFeed *f = (WFeed *) w;
 
+    if (msg == MSG_MOUSE_UP)
+        f->pressed = FALSE;
     if (msg == MSG_MOUSE_DOWN)
     {
         if (feed_link_at (f, event->x, event->y) == NULL)
@@ -564,9 +705,11 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
         {
             (void) feed_clear_drag (f);
             f->drag_from = f->drag_to = feed_point_at (f, event->x, event->y);
+            f->drag_lost = FALSE;
+            f->pressed = TRUE;
         }
     }
-    else if (msg == MSG_MOUSE_DRAG && (event->buttons & GPM_B_LEFT) != 0)
+    else if (msg == MSG_MOUSE_DRAG && (event->buttons & GPM_B_LEFT) != 0 && !f->drag_lost)
     {
         // Beyond the feed it scrolls.
         if (event->y < 0)
@@ -586,11 +729,35 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     }
     else if (msg == MSG_MOUSE_CLICK && (event->buttons & GPM_B_LEFT) != 0
              && event->y >= 0 && event->y < w->rect.lines
-             && f->top + event->y < (int) f->rows->len)
+             && f->top + event->y < (int) f->rows->len && !feed_under_search (f, event->y))
     {
         const row_t *row = g_ptr_array_index (f->rows, f->top + event->y);
 
+        const post_t *post = row->post;
         const char *target = feed_link_at (f, event->x, event->y);
+        // Two quick clicks at two places are no double one.
+        const gboolean twice = event->count == GPM_DOUBLE && event->y == f->click_y
+            && ABS (event->x - f->click_x) <= 1 && f->click_on != CLICK_NOTHING;
+
+        f->click_x = event->x;
+        f->click_y = event->y;
+        // The second click on a reaction does no more than the first. After one on the text it is
+        // for the same message, whatever the first one has moved under the mouse.
+        if (twice && f->click_on == CLICK_REACTION)
+        {
+            f->click_on = CLICK_TEXT;
+            return;
+        }
+        if (twice && f->click_on == CLICK_TEXT)
+        {
+            const post_t *selected = feed_selected_post (f);
+
+            target = NULL;
+            post = selected != NULL ? selected : post;
+        }
+        f->click_on = target == NULL && (post == NULL || post->id == NULL) ? CLICK_NOTHING
+            : target == NULL ? CLICK_TEXT
+            : g_str_has_prefix (target, FEED_REACT_PREFIX) ? CLICK_REACTION : CLICK_LINK;
 
         if (target != NULL && g_str_has_prefix (target, FEED_FILE_PREFIX))
         {
@@ -600,18 +767,28 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
         }
         else if (target != NULL && g_str_has_prefix (target, FEED_MORE_PREFIX))
             feed_toggle_post (f, row->post);
+        else if (target != NULL && g_str_has_prefix (target, FEED_REACT_PREFIX))
+        {
+            // The row goes as the reactions change.
+            g_autofree char *name = g_strdup (target + strlen (FEED_REACT_PREFIX));
+
+            feed_select_post (f, row->post);
+            send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_REACT, name);
+        }
         else if (target != NULL)
         {
             // The owner may go to another channel: the rows are made again, the row is gone.
             if (send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_LINK, (void *) target) != MSG_HANDLED)
                 browser_open (target);
         }
-        else if (row->post != NULL)
+        else if (post != NULL)
         {
+            const gboolean reply = feed_reply_hit (f, event->x, event->y);
+
             (void) feed_clear_drag (f);
-            feed_select_post (f, row->post);
-            if (event->count == GPM_DOUBLE || feed_reply_hit (f, event->x, event->y))
-                send_message (w->owner, f, MSG_NOTIFY, 0, (void *) row->post);
+            feed_select_post (f, post);
+            if (twice || reply)
+                send_message (w->owner, f, MSG_NOTIFY, 0, (void *) post);
         }
     }
     else if (msg == MSG_MOUSE_SCROLL_UP)
@@ -772,8 +949,20 @@ feed_show_post (WFeed *f, const char *id)
     if (first < 0)
         return FALSE;
 
-    g_free (f->selected_id);
-    f->selected_id = g_strdup (id);
+    {
+        const post_t *post = ((const row_t *) g_ptr_array_index (f->rows, first))->post;
+        const int before = first;
+
+        g_free (f->selected_id);
+        f->selected_id = g_strdup (id);
+        feed_update_quick (f);
+        first = feed_first_row (f, post);
+        f->top = CLAMP (f->top + first - before, 0, feed_max_top (f));
+        last += first - before;
+        while (last + 1 < (int) f->rows->len
+               && ((const row_t *) g_ptr_array_index (f->rows, last + 1))->post == post)
+            last++;
+    }
     if (first < f->top || last >= f->top + lines)
         f->top = CLAMP (first - lines / 3, 0, feed_max_top (f));
     widget_draw (WIDGET (f));
@@ -783,12 +972,18 @@ feed_show_post (WFeed *f, const char *id)
 /* --------------------------------------------------------------------------------------------- */
 
 void
-feed_select_at (WFeed *f, int y)
+feed_select_at (WFeed *f, int x, int y)
 {
+    // The next click here may be the second one of a double.
+    f->click_x = x;
+    f->click_y = y;
+    f->click_on = CLICK_NOTHING;
     if (y >= 0 && y < WIDGET (f)->rect.lines && f->top + y < (int) f->rows->len)
     {
         const row_t *row = g_ptr_array_index (f->rows, f->top + y);
 
+        if (row->post != NULL && row->post->id != NULL)
+            f->click_on = CLICK_TEXT;
         feed_select_post (f, row->post);
     }
 }
@@ -897,9 +1092,13 @@ void
 feed_changed (WFeed *f)
 {
     const gboolean bottom = f->top >= feed_max_top (f);
+    const feed_anchor_t anchor = feed_anchor (f);
 
     feed_layout (f);
-    f->top = bottom ? feed_max_top (f) : MIN (f->top, feed_max_top (f));
+    if (bottom)
+        f->top = feed_max_top (f);
+    else
+        feed_to_anchor (f, &anchor);
     (void) feed_jump_new (f);
     widget_draw (WIDGET (f));
 }
@@ -909,35 +1108,9 @@ feed_changed (WFeed *f)
 void
 feed_history_changed (WFeed *f)
 {
-    const post_t *anchor = NULL;
-    int offset = 0;
-    int text_row = 0;
-    int i;
-
-    for (i = f->top; i < (int) f->rows->len; i++)
-    {
-        const row_t *row = g_ptr_array_index (f->rows, i);
-
-        if (row->post != NULL)
-        {
-            anchor = row->post;
-            offset = i - f->top;
-            text_row = row->text_row;
-            break;
-        }
-    }
+    const feed_anchor_t anchor = feed_anchor (f);
 
     feed_layout (f);
-    for (i = 0; anchor != NULL && i < (int) f->rows->len; i++)
-    {
-        const row_t *row = g_ptr_array_index (f->rows, i);
-
-        if (row->post == anchor && row->text_row == text_row)
-        {
-            f->top = i - offset;
-            break;
-        }
-    }
-    f->top = CLAMP (f->top, 0, feed_max_top (f));
+    feed_to_anchor (f, &anchor);
     widget_draw (WIDGET (f));
 }

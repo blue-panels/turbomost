@@ -1016,6 +1016,7 @@ chat_run (void)
     g_ptr_array_free (chat.channels, TRUE);
     g_clear_pointer (&chat.demo_threads, g_ptr_array_unref);
     g_free (chat.thread_id);
+    g_free (chat.click_post);
     g_free (chat.edit_id);
     g_free (chat.edit_draft);
     g_free (chat.saving_id);

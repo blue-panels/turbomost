@@ -113,6 +113,9 @@ typedef struct
     WFeed *thread_feed;
     gboolean thread_active;
     gboolean split_thread;
+    char *click_post;   // the message of a click on the feed beside a thread, NULL for none
+    gint64 click_time;
+    int click_x, click_y;
     WTextArea *area;
     WFeed *preview;
     WButton *emoji_button;

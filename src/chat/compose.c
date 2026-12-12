@@ -3,6 +3,7 @@
 #include <config.h>
 
 #include "src/chat/private.h"
+#include "src/emoji-names.h"
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -354,12 +355,84 @@ chat_pick_emoji (void)
     if (chat.showing_md)
         chat_toggle_md ();
     widget_select (WIDGET (chat.area));
-    symbol = emoji_picker_run (&WIDGET (chat.area)->rect);
+    symbol = emoji_picker_run (&WIDGET (chat.area)->rect, NULL);
     if (symbol != NULL)
     {
         g_autoptr (GString) text = g_string_new (symbol);
 
         send_message (chat.area, NULL, MSG_PASTE, 0, text);
+    }
+    widget_draw (WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A reaction to the message selected: the one named is added or taken away, for "" one is chosen */
+void
+chat_react (WFeed *feed, const char *name)
+{
+    const post_t *post = feed_selected_post (feed);
+    channel_t *channel = chat.channel;
+    const char *chosen = name;
+    g_autofree char *id = NULL;
+    post_t *found;
+    gboolean added;
+
+    if (post == NULL && feed_select_last_visible (feed))
+        post = feed_selected_post (feed);
+    if (post == NULL || post->id == NULL || post->delivery != POST_DELIVERED)
+    {
+        message (0, _ ("React"), "%s", _ ("Select a message first."));
+        return;
+    }
+    id = g_strdup (post->id);
+    if (*name == '\0' && emoji_picker_run (&WIDGET (chat.area)->rect, &chosen) == NULL)
+    {
+        widget_draw (WIDGET (chat.dlg));
+        return;
+    }
+
+    // The network goes on while the emoji is chosen.
+    found = chat.channel == channel ? chat_find_post (id) : NULL;
+    if (found == NULL || found->deleted)
+    {
+        widget_draw (WIDGET (chat.dlg));
+        return;
+    }
+    // The one there already may have another name of the same emoji: thumbsup is +1.
+    {
+        const char *same = NULL;
+
+        for (guint i = 0; found->reactions != NULL && i < found->reactions->len; i++)
+        {
+            const char *other = ((const post_reaction_t *) g_ptr_array_index (found->reactions, i))->name;
+
+            if (strcmp (other, chosen) == 0)
+            {
+                same = other;
+                break;
+            }
+            if (same == NULL && emoji_by_name (other) != NULL
+                && g_strcmp0 (emoji_by_name (other), emoji_by_name (chosen)) == 0)
+                same = other;
+        }
+        if (same != NULL)
+            chosen = same;
+    }
+    added = *name == '\0' || !post_has_own_reaction (found, chosen);
+
+    {
+        // The name may be of a reaction that goes.
+        g_autofree char *reaction = g_strdup (chosen);
+
+        if (chat.session == NULL)
+        {
+            (void) post_react (found, reaction, g_get_user_name (), TRUE, added);
+            feed_changed (chat.feed);
+            feed_changed (chat.thread_feed);
+        }
+        else if (!mm_session_react (chat.session, channel, id, reaction, added))
+            message (D_ERROR, _ ("React"), "%s", _ ("There is no connection."));
     }
     widget_draw (WIDGET (chat.dlg));
 }

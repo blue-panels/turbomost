@@ -530,6 +530,8 @@ def exercise(executable, skins, cols, rows):
                 row = next(y for y, line in enumerate(chat.screen.display) if label in line)
                 col = chat.cell_column(row, label)
                 chat.click(col + 1, row + 1)
+                # The message selected has a row more, which may move the rest.
+                chat.expect("feed", "\u2705")
             chat.until(lambda: opened.read_text().splitlines() == ["https://a.io", bare],
                        "Bare URL or scheme filtering did not work")
 
@@ -1011,6 +1013,151 @@ def exercise_alert(executable, skins):
             chat.header("# dev")
             chat.send("\x1b[18~last-label")
             shown("zone = last-label")
+            chat.finish()
+        finally:
+            chat.close()
+
+
+def exercise_react(executable, skins):
+    """Reactions put and taken away: with a click, with the + and with Alt-R."""
+    with tempfile.TemporaryDirectory() as home:
+        clip = Path(home) / "turbomost" / "clipboard"
+        chat = Chat(executable, skins, 120, 40, home)
+
+        def shown(text, present=True):
+            # A wide character has an empty cell after it in some versions of pyte.
+            chat.until(lambda: (text in "\n".join(chat.screen.display)) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def place(text):
+            y = next(y for y, line in enumerate(chat.screen.display) if text in line)
+            cells = [chat.screen.buffer[y][x].data for x in range(chat.screen.columns)]
+            x = next(x for x in range(len(cells)) if "".join(cells[x:]).startswith(text))
+            return x + 1, y + 1
+
+        def click(text):
+            chat.click(*place(text))
+            time.sleep(0.6)  # the next one is no second click of a double one
+
+        try:
+            chat.header("# general")
+            chat.click(6, 5)
+            chat.header("# dev")
+            shown("[😕 2]  👍 1")
+            offers = "👍  ✅  😄  🎉  ❤  +"
+            shown(offers, False)
+
+            def offer(symbol):
+                """Click one of the offers, which are at the right."""
+                x, y = place(offers)
+                cells = [chat.screen.buffer[y - 1][i].data for i in range(x - 1, chat.screen.columns)]
+                chat.click(x + cells.index(symbol), y)
+                time.sleep(0.6)
+
+            # The message selected offers the usual ones at its right, and what it has stays.
+            click("Кто сломал")
+            shown(offers)
+            assert place(offers)[1] == place("😕 2")[1] and place("❤")[0] > 110
+            # The own one goes, that of another is joined.
+            click("[😕 2]")
+            shown("😕 1  👍 1 ")
+            click("👍 1")
+            shown("😕 1  [👍 2]")
+            offer("🎉")
+            shown("😕 1  [👍 2]  [🎉 1]")
+            # The offers are the same ones whatever is there, and one of them given goes with a click.
+            shown(offers)
+            offer("👍")
+            shown("😕 1  👍 1  [🎉 1]")
+            offer("👍")
+            shown("😕 1  [👍 2]  [🎉 1]")
+            # Two quick clicks on one are one, and open no thread.
+            x, y = place("🎉 1")
+            chat.click(x, y)
+            chat.click(x, y)
+            shown("🎉 1", False)
+            time.sleep(0.6)
+            assert "Thread | Esc" not in "\n".join(chat.screen.display)
+            assert "🎉 1" not in "\n".join(chat.screen.display)
+            offer("🎉")
+            shown("[🎉 1]")
+            # The + has the rest; thumbs up that is there already stays one.
+            offer("+")
+            shown("Emoji · Search")
+            chat.send("rocket\r")
+            shown("[🎉 1]  [🚀 1]")
+            chat.send("\x1br")
+            shown("Emoji · Search")
+            chat.send("thumbs up\r")
+            shown("Emoji · Search", False)
+            shown("😕 1  [👍 2]  [🎉 1]  [🚀 1]")
+            # Esc chooses none.
+            chat.send("\x1br")
+            shown("Emoji · Search")
+            chat.send("\x1b")
+            shown("Emoji · Search", False)
+            # Another message: the offers go to the last line of it, and no line moves.
+            chat.click(4, 4)
+            chat.header("# general")
+            shown("boris")
+            rows = [line[26:] for line in chat.screen.display[:32]]
+            click("Длинное")
+            shown("👍  ✅  😄  🎉  ❤  +")
+            assert "\n".join(chat.screen.display).count("🎉") == 1
+            y = place("👍  ✅")[1] - 1
+            assert "разрывая слова." in chat.screen.display[y], chat.screen.display[y]
+            for i in range(32):
+                text = lambda line: line.split("👍  ✅")[0].rstrip("│█^v ")
+                assert text(chat.screen.display[i][26:]) == text(rows[i]), (i, rows[i])
+            # One click gives it, and the second click of a double one gives nothing.
+            offer("🎉")
+            shown("[🎉 1]")
+            click("[🎉 1]")
+            shown("[🎉 1]", False)
+            click("Всем привет")
+            x, y = place("ninja: build")
+            chat.click(x, y)
+            chat.click(x, y)
+            shown("Thread | Esc")
+            shown(" 1]", False)
+            chat.send("\x1b")
+            shown("Thread | Esc", False)
+            # Two clicks on an empty line are for no message.
+            click("Всем привет")
+            y = place("boris  ")[1] - 1
+            chat.click(80, y)
+            chat.click(80, y)
+            time.sleep(0.6)
+            chat.read(0.1)
+            assert "Thread | Esc" not in "\n".join(chat.screen.display)
+            # The line of the search is over the offers: a click on it gives none.
+            click("日本語")
+            x, y = place(offers)
+            chat.send("\x1b[18~")
+            shown(offers, False)
+            chat.click(x, y)
+            time.sleep(0.6)
+            chat.send("\x1b")
+            shown(offers)
+            assert "👍 1" not in "\n".join(chat.screen.display)
+            # With no place at the right of any line they have a line of their own.
+            chat.click(60, 37)
+            chat.send("short\r")
+            shown("short")
+            chat.send("x" * 90 + "\r")
+            shown("x" * 90)
+            click("x" * 90)
+            chat.until(lambda: place("👍  ✅")[1] == place("x" * 90)[1] + 1,
+                       "The offers have no line of their own")
+            click("short")
+            chat.until(lambda: place("👍  ✅")[1] == place("short")[1], "The offers are not at the line")
+            chat.click(6, 5)
+            chat.header("# dev")
+            # The + is no text of the message.
+            x, y = place("😕 1")
+            chat.send(f"\x1b[<0;{x};{y}M\x1b[<32;{x + 30};{y}M\x1b[<0;{x + 30};{y}m")
+            chat.until(lambda: clip.exists() and "👍 2" in clip.read_text(encoding="utf-8"), "Not copied")
+            assert not set("+✅😄❤") & set(clip.read_text(encoding="utf-8")), clip.read_text(encoding="utf-8")
             chat.finish()
         finally:
             chat.close()
@@ -1576,7 +1723,7 @@ def exercise_files(executable, skins):
             # Bright yellow is "brown" and bold for an old pyte, "brightbrown" for a new one.
             assert chat.screen.buffer[line_y][line_x].fg in ("brown", "yellow", "brightbrown")
             # The reactions under a message, and a message quoted by its link
-            shown("😕 2  👍 1")
+            shown("[😕 2]  👍 1")
             shown("│ boris")
             shown("│ make -j8")
             shown("│ ~general")
@@ -2044,6 +2191,8 @@ if __name__ == "__main__":
         exercise_learn(program, sys.argv[2])
     elif sys.argv[3] == "--alert":
         exercise_alert(program, sys.argv[2])
+    elif sys.argv[3] == "--react":
+        exercise_react(program, sys.argv[2])
     elif sys.argv[3] == "--notify":
         exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":

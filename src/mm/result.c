@@ -270,6 +270,19 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         session->notify (MM_LOCATED, NULL, session->notify_data);
         return TRUE;
     }
+    case MM_REACT:
+    case MM_UNREACT:
+    {
+        post_t *post = mm_find_post (job->channel, job->post_id, NULL);
+
+        if (object == NULL)
+            return FALSE;
+        // A copy of the message older than this does not take it away.
+        if (post != NULL)
+            post->update_ms = MAX (post->update_ms, mm_json_integer (object, "create_at"));
+        mm_react_done (session, job, TRUE);
+        return TRUE;
+    }
     case MM_LEAVE:
         mm_drop_channel (session, job->channel);
         return TRUE;

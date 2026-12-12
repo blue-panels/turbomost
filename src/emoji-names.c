@@ -19,7 +19,7 @@ static const struct
     { "laughing", "😆" }, { "satisfied", "😆" }, { "sweat_smile", "😅" }, { "joy", "😂" },
     { "rofl", "🤣" }, { "rolling_on_the_floor_laughing", "🤣" }, { "slightly_smiling_face", "🙂" },
     { "upside_down_face", "🙃" }, { "wink", "😉" }, { "blush", "😊" }, { "innocent", "😇" },
-    { "heart_eyes", "😍" }, { "star_struck", "🤩" }, { "kissing_heart", "😘" }, { "yum", "😋" },
+    { "heart_eyes", "😍" }, { "star_struck", "🤩" }, { "star-struck", "🤩" }, { "kissing_closed_eyes", "😚" }, { "kissing_heart", "😘" }, { "yum", "😋" },
     { "stuck_out_tongue", "😛" }, { "stuck_out_tongue_winking_eye", "😜" }, { "zany_face", "🤪" },
     { "thinking_face", "🤔" }, { "thinking", "🤔" }, { "shushing_face", "🤫" },
     { "neutral_face", "😐" }, { "expressionless", "😑" }, { "no_mouth", "😶" }, { "smirk", "😏" },

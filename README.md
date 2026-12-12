@@ -69,6 +69,7 @@ F1 lists the keys and F2 opens the menu with every command. The main keys:
 | F8 | delete your message |
 | F7 / Shift-F7 | search the channel / search all channels |
 | Alt-N | go to the next unread channel |
+| Alt-R | react to a message with an emoji |
 | Alt-P | pin or unpin a channel |
 | Ctrl-Insert | copy a message |
 | Ctrl-V | paste an image, files or text |

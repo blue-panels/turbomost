@@ -454,7 +454,7 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
                 && !(chat.thread_active && feed_reply_hit (chat.feed, x - other->x, y - other->y))
                 && feed_link_at (inactive, x - other->x, y - other->y) == NULL)
             {
-                feed_select_at (inactive, y - other->y);
+                feed_select_at (inactive, x - other->x, y - other->y);
                 chat_save_draft ();
                 chat_focus_composer (!chat.thread_active);
                 return;

@@ -449,15 +449,21 @@ test_last_post (const char *dir, const char *token)
 }
 
 static void
-react (const char *event, const char *user, const char *name)
+react_to (const char *post, const char *event, const char *user, const char *name)
 {
-    g_autofree char *reaction = g_strdup_printf ("{\"user_id\":\"%s\",\"post_id\":\"q1\",\"emoji_name\":\"%s\","
-                                                 "\"create_at\":1700000005000}", user, name);
+    g_autofree char *reaction = g_strdup_printf ("{\"user_id\":\"%s\",\"post_id\":\"%s\",\"emoji_name\":\"%s\","
+                                                 "\"create_at\":1700000005000}", user, post, name);
     g_autofree char *escaped = g_strescape (reaction, NULL);
     g_autofree char *text = g_strdup_printf ("{\"event\":\"%s\",\"data\":{\"reaction\":\"%s\"},"
                                              "\"broadcast\":{\"channel_id\":\"general\"}}", event, escaped);
 
     ws_notify (WS_TEXT, text, ws_data);
+}
+
+static void
+react (const char *event, const char *user, const char *name)
+{
+    react_to ("q1", event, user, name);
 }
 
 static void
@@ -471,7 +477,7 @@ test_quotes_reactions (const char *dir, const char *token)
         "\"embeds\":[{\"type\":\"opengraph\",\"data\":{}},{\"type\":\"permalink\",\"data\":{"
         "\"post\":{\"id\":\"p0\",\"user_id\":\"bob\",\"create_at\":1700000000000,\"message\":\"original\"},"
         "\"channel_display_name\":\"Town\"}}],"
-        "\"reactions\":[{\"user_id\":\"me\",\"emoji_name\":\"+1\"},{\"user_id\":\"bob\",\"emoji_name\":\"smile\"}]}}";
+        "\"reactions\":[{\"user_id\":\"me\",\"emoji_name\":\"+1\"},{\"user_id\":\"me\",\"emoji_name\":\"+1\"},{\"user_id\":\"bob\",\"emoji_name\":\"smile\"}]}}";
     g_autofree char *escaped = g_strescape (post, NULL);
     g_autofree char *posted = g_strdup_printf ("{\"event\":\"posted\",\"data\":{\"post\":\"%s\"},"
                                                "\"broadcast\":{\"channel_id\":\"general\"}}", escaped);
@@ -790,6 +796,77 @@ ws_posted (const char *id, const char *user, gint64 time_ms)
         id, user, time_ms);
 
     ws_notify (WS_TEXT, event, ws_data);
+}
+
+/* Reactions of the user: shown at once, asked of the server, taken back when it refuses */
+static void
+test_own_reactions (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const post_t *post;
+    const char *body;
+    gsize len;
+
+    ws_posted ("r1", "bob", G_GINT64_CONSTANT (1700000001000));
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "r1");
+    g_assert_null (post->reactions);
+    g_assert_false (mm_session_react (session, general, "nothing", "+1", TRUE));
+
+    g_assert_true (mm_session_react (session, general, "r1", "+1", TRUE));
+    g_assert_true (post_has_own_reaction (post, "+1"));
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"emoji_name\":\"+1\""));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"user_id\":\"me\""));
+    respond ("POST", "/reactions", 201, "{\"user_id\":\"me\",\"post_id\":\"r1\",\"emoji_name\":\"+1\"}");
+    g_assert_cmpuint (post->reactions->len, ==, 1);
+    // The same once more is nothing to ask for.
+    g_assert_true (mm_session_react (session, general, "r1", "+1", TRUE));
+    g_assert_null (worker->request);
+
+    // Refused: it is there again.
+    memset (events, 0, sizeof (events));
+    g_assert_true (mm_session_react (session, general, "r1", "+1", FALSE));
+    g_assert_null (post->reactions);
+    respond ("DELETE", "/users/me/posts/r1/reactions/%2B1", 403, "{}");
+    g_assert_true (post_has_own_reaction (post, "+1"));
+    g_assert_cmpuint (events[MM_REACT_FAILED], ==, 1);
+    g_assert_true (mm_session_ready (session));
+
+    // What was asked for last stays, whatever comes of the one before.
+    g_assert_true (mm_session_react (session, general, "r1", "eyes", TRUE));
+    g_assert_true (mm_session_react (session, general, "r1", "eyes", FALSE));
+    respond ("POST", "/reactions", 500, "{}");
+    g_assert_false (post_has_own_reaction (post, "eyes"));
+    respond ("DELETE", "/users/me/posts/r1/reactions/eyes", 200, "{\"status\":\"OK\"}");
+    g_assert_false (post_has_own_reaction (post, "eyes"));
+    g_assert_cmpuint (post->reactions->len, ==, 1);
+
+    // Both refused: it was never there.
+    memset (events, 0, sizeof (events));
+    g_assert_true (mm_session_react (session, general, "r1", "eyes", TRUE));
+    g_assert_true (mm_session_react (session, general, "r1", "eyes", FALSE));
+    respond ("POST", "/reactions", 500, "{}");
+    respond ("DELETE", "/users/me/posts/r1/reactions/eyes", 500, "{}");
+    g_assert_false (post_has_own_reaction (post, "eyes"));
+    g_assert_cmpuint (events[MM_REACT_FAILED], ==, 0);
+
+    // What the server tells of a request does not undo the one after it, and a copy of the message
+    // that has not the reaction yet does not take it away.
+    g_assert_true (mm_session_react (session, general, "r1", "eyes", TRUE));
+    ws_posted ("r1", "bob", G_GINT64_CONSTANT (1700000001000));
+    g_assert_true (post_has_own_reaction (post, "eyes"));
+    g_assert_true (mm_session_react (session, general, "r1", "eyes", FALSE));
+    react_to ("r1", "reaction_added", "me", "eyes");
+    g_assert_false (post_has_own_reaction (post, "eyes"));
+    respond ("POST", "/reactions", 201, "{\"create_at\":1700000002000}");
+    g_assert_false (post_has_own_reaction (post, "eyes"));
+    // It stays if it cannot be taken away.
+    respond ("DELETE", "/users/me/posts/r1/reactions/eyes", 403, "{}");
+    g_assert_true (post_has_own_reaction (post, "eyes"));
+    g_assert_cmpuint (events[MM_REACT_FAILED], ==, 1);
+    mm_session_free (session);
 }
 
 static void
@@ -1333,6 +1410,7 @@ main (void)
     test_members (dir, token);
     test_last_post (dir, token);
     test_quotes_reactions (dir, token);
+    test_own_reactions (dir, token);
     test_attachments (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);

@@ -24,20 +24,57 @@ enum
 static const struct
 {
     const char *symbol;
-    const char *name;
+    const char *name;    // what is typed to find it
+    const char *server;  // what Mattermost calls it
 } emojis[] = {
-    { "🙂", "smile" }, { "😂", "laugh" }, { "😀", "grinning" }, { "😁", "grin" },
-    { "😆", "squinting laugh" }, { "😅", "sweat smile" }, { "🤣", "rolling laugh" }, { "🙃", "upside down" },
-    { "😉", "wink" }, { "😊", "blush" }, { "😇", "halo" }, { "😚", "love" },
-    { "😍", "heart eyes" }, { "🤩", "star struck" }, { "😘", "kiss" }, { "😋", "yum" },
-    { "😛", "tongue" }, { "😜", "wink tongue" }, { "🤪", "zany" }, { "🤔", "thinking" },
-    { "🤫", "quiet" }, { "😐", "neutral" }, { "🙄", "eye roll" }, { "😬", "grimace" },
-    { "😔", "sad" }, { "😢", "cry" }, { "😭", "sob" }, { "😮", "surprise" },
-    { "😴", "sleep" }, { "😎", "cool" }, { "🤯", "mind blown" }, { "🎈", "balloon" },
-    { "💗", "heart" }, { "👍", "thumbs up" }, { "👎", "thumbs down" }, { "👏", "clap" },
-    { "🙏", "thanks" }, { "🎉", "party" }, { "🔥", "fire" }, { "✅", "check" },
-    { "👀", "eyes" }, { "🚀", "rocket" }, { "💡", "idea" }, { "✨", "sparkles" },
-    { "💯", "hundred" }, { "💖", "sparkling heart" }, { "😌", "relief" }, { "🤝", "handshake" },
+    { "🙂", "smile", "slightly_smiling_face" },
+    { "😂", "laugh", "joy" },
+    { "😀", "grinning", "grinning" },
+    { "😁", "grin", "grin" },
+    { "😆", "squinting laugh", "laughing" },
+    { "😅", "sweat smile", "sweat_smile" },
+    { "🤣", "rolling laugh", "rolling_on_the_floor_laughing" },
+    { "🙃", "upside down", "upside_down_face" },
+    { "😉", "wink", "wink" },
+    { "😊", "blush", "blush" },
+    { "😇", "halo", "innocent" },
+    { "😚", "love", "kissing_closed_eyes" },
+    { "😍", "heart eyes", "heart_eyes" },
+    { "🤩", "star struck", "star-struck" },
+    { "😘", "kiss", "kissing_heart" },
+    { "😋", "yum", "yum" },
+    { "😛", "tongue", "stuck_out_tongue" },
+    { "😜", "wink tongue", "stuck_out_tongue_winking_eye" },
+    { "🤪", "zany", "zany_face" },
+    { "🤔", "thinking", "thinking_face" },
+    { "🤫", "quiet", "shushing_face" },
+    { "😐", "neutral", "neutral_face" },
+    { "🙄", "eye roll", "face_with_rolling_eyes" },
+    { "😬", "grimace", "grimacing" },
+    { "😔", "sad", "pensive" },
+    { "😢", "cry", "cry" },
+    { "😭", "sob", "sob" },
+    { "😮", "surprise", "open_mouth" },
+    { "😴", "sleep", "sleeping" },
+    { "😎", "cool", "sunglasses" },
+    { "🤯", "mind blown", "exploding_head" },
+    { "🎈", "balloon", "balloon" },
+    { "💗", "heart", "heartpulse" },
+    { "👍", "thumbs up", "+1" },
+    { "👎", "thumbs down", "-1" },
+    { "👏", "clap", "clap" },
+    { "🙏", "thanks", "pray" },
+    { "🎉", "party", "tada" },
+    { "🔥", "fire", "fire" },
+    { "✅", "check", "white_check_mark" },
+    { "👀", "eyes", "eyes" },
+    { "🚀", "rocket", "rocket" },
+    { "💡", "idea", "bulb" },
+    { "✨", "sparkles", "sparkles" },
+    { "💯", "hundred", "100" },
+    { "💖", "sparkling heart", "sparkling_heart" },
+    { "😌", "relief", "relieved" },
+    { "🤝", "handshake", "handshake" },
 };
 
 typedef struct
@@ -261,7 +298,7 @@ emoji_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 }
 
 const char *
-emoji_picker_run (const WRect *composer)
+emoji_picker_run (const WRect *composer, const char **name)
 {
     const int lines = MIN (EMOJI_DIALOG_LINES, LINES);
     const int cols = MIN (EMOJI_DIALOG_WIDTH, COLS);
@@ -292,5 +329,9 @@ emoji_picker_run (const WRect *composer)
     result = dlg_run (dialog) - B_USER;
     widget_destroy (WIDGET (dialog));
     g_free (picker.query);
-    return result >= 0 && (guint) result < G_N_ELEMENTS (emojis) ? emojis[result].symbol : NULL;
+    if (result < 0 || (guint) result >= G_N_ELEMENTS (emojis))
+        return NULL;
+    if (name != NULL)
+        *name = emojis[result].server;
+    return emojis[result].symbol;
 }

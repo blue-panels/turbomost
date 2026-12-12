@@ -36,6 +36,7 @@ typedef struct
 {
     char *name;     // of the emoji, as Mattermost calls it: "+1", "smile"
     char *user_id;
+    gboolean own;   // of the user of this program
 } post_reaction_t;
 
 /* What a bot or a webhook shows under its message, or in place of it; NULL for what is not there */
@@ -84,6 +85,10 @@ void post_attachment_free (gpointer attachment);
 
 /* The name of the user a post is of; the one a webhook took stays. FALSE if nothing changed */
 gboolean post_set_author (post_t *post, const char *name);
+/* Add or take away the reaction of a person. FALSE if it is so already */
+gboolean post_react (post_t *post, const char *name, const char *user_id, gboolean own, gboolean added);
+/* Whether the user of this program has reacted so */
+gboolean post_has_own_reaction (const post_t *post, const char *name);
 /* All that a post says: its text and that of the attachments */
 char *post_whole_text (const post_t *post);
 

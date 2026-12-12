@@ -9,6 +9,7 @@ static const char *
 mm_job_method (const mm_job_t *job)
 {
     return job->operation == MM_EDIT ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+            || job->operation == MM_UNREACT
         ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
 }
@@ -20,6 +21,7 @@ static gboolean
 mm_job_is_read (const mm_job_t *job)
 {
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
+        && job->operation != MM_REACT && job->operation != MM_UNREACT
         && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
         && job->operation != MM_DIRECT && job->operation != MM_LEAVE;
 }
@@ -46,6 +48,7 @@ static gboolean
 mm_job_may_be_denied (const mm_job_t *job)
 {
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
+        || job->operation == MM_REACT || job->operation == MM_UNREACT
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
         || job->operation == MM_LOCATE
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
@@ -82,6 +85,7 @@ mm_job_free (mm_job_t *job)
     g_free (job->body);
     g_free (job->team_id);
     g_free (job->post_id);
+    g_free (job->reaction);
     g_free (job->channel_id);
     g_free (job->notice);
     g_free (job->edit_base);
@@ -158,6 +162,8 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         session->located[1] = g_strdup (job->post_id);
         session->notify (MM_LOCATED, NULL, session->notify_data);
     }
+    if (job->operation == MM_REACT || job->operation == MM_UNREACT)
+        mm_react_done (session, job, FALSE);
     if (job->operation == MM_EDIT)
         session->notify (MM_EDIT_FAILED, job->channel, session->notify_data);
     if (job->pending != NULL && job->pending->delivery != POST_DELIVERED)
@@ -341,6 +347,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
                     : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
+                    : job != NULL && job->reaction != NULL ? "Reaction failed."
                     : job != NULL && job->operation == MM_SEARCH ? "Search failed."
                     : job != NULL && mm_job_is_of_channel (job) ? "Channel request failed."
                     : "Mattermost request failed.");
@@ -411,6 +418,18 @@ mm_start_next (mm_session_t *session)
                 job->channel->loading = FALSE;
             mm_job_free (job);
             continue;
+        }
+        if (job->reaction != NULL)
+        {
+            const post_t *post = mm_find_post (job->channel, job->post_id, NULL);
+
+            // Gone while the request waited
+            if (job->channel->gone || post == NULL || post->deleted)
+            {
+                mm_react_done (session, job, FALSE);
+                mm_job_free (job);
+                continue;
+            }
         }
         request = mm_api_request_new (session->host, session->token_file,
                                       mm_job_method (job),
@@ -506,6 +525,7 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->teams = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->full_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->asked = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_asked_free);
     session->notify = notify;
     session->notify_data = data;
     session->status = "Connecting to Mattermost...";
@@ -537,6 +557,7 @@ mm_session_free (mm_session_t *session)
     g_hash_table_unref (session->teams);
     g_hash_table_unref (session->users);
     g_hash_table_unref (session->full_names);
+    g_hash_table_unref (session->asked);
     g_free (session->token_file);
     g_free (session->host);
     g_free (session->me);

@@ -233,7 +233,7 @@ chat_copy (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static post_t *
+post_t *
 chat_find_post (const char *id)
 {
     for (guint i = 0; chat.channel != NULL && i < chat.channel->posts->len; i++)
@@ -528,6 +528,12 @@ chat_execute (long command)
         chat_pick_emoji ();
         return MSG_HANDLED;
 
+    case CK_ChatReact:
+        if (chat.showing_md || !widget_get_state (WIDGET (feed), WST_VISIBLE))
+            return MSG_NOT_HANDLED;
+        chat_react (feed, "");
+        return MSG_HANDLED;
+
     case CK_ChatPreview:
         chat_toggle_md ();
         return MSG_HANDLED;
@@ -643,7 +649,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             const char *notice = chat.notice;
 
             chat.notice = NULL;
-            message (D_ERROR, _ ("Channel"), "%s", notice);
+            message (D_ERROR, chat.notice_title, "%s", notice);
         }
         if (path != NULL)
             chat_view_file (path);
@@ -714,6 +720,12 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             && parm == FEED_NOTIFY_FILE)
         {
             chat_open_file (data);
+            return MSG_HANDLED;
+        }
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
+            && parm == FEED_NOTIFY_REACT)
+        {
+            chat_react ((WFeed *) sender, data);
             return MSG_HANDLED;
         }
         // What the mouse selects is copied at once, as a terminal does.

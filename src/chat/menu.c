@@ -23,6 +23,7 @@ static const item_t file_items[] = {
 static const item_t message_items[] = {
     { N_ ("&Reply"), CK_ChatReply },
     { N_ ("Open &thread"), CK_ChatThread },
+    { N_ ("React &with emoji..."), CK_ChatReact },
     { N_ ("&Edit"), CK_Edit },
     { N_ ("&Copy text"), CK_Copy },
     { N_ ("&Open attachment"), CK_ChatOpenFile },

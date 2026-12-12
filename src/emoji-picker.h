@@ -5,6 +5,7 @@
 
 #include "lib/widget/rect.h"
 
-const char *emoji_picker_run (const WRect *composer);
+/* The emoji chosen, NULL for none; what Mattermost calls it in @name, which may be NULL */
+const char *emoji_picker_run (const WRect *composer, const char **name);
 
 #endif

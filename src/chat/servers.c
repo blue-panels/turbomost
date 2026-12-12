@@ -143,9 +143,10 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         if (chat.goto_id != NULL && feed_show_post (chat.thread_feed, chat.goto_id))
             g_clear_pointer (&chat.goto_id, g_free);
     }
-    if (event == MM_CHANNEL_FAILED)
+    if (event == MM_CHANNEL_FAILED || event == MM_REACT_FAILED)
     {
         // Not from here, as with the files below.
+        chat.notice_title = event == MM_REACT_FAILED ? _ ("React") : _ ("Channel");
         chat.notice = _ ("The server did not allow it, or there is no connection.");
         widget_idle (WIDGET (chat.dlg), TRUE);
     }

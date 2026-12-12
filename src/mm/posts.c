@@ -41,6 +41,50 @@ mm_sync_channel (mm_session_t *session, channel_t *channel)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* The length keeps one ID and name apart from another that reads the same together. */
+static char *
+mm_asked_key (const char *post_id, const char *name)
+{
+    return g_strdup_printf ("%zu %s %s", strlen (post_id), post_id, name);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+static mm_asked_t *
+mm_asked_reaction (const mm_session_t *session, const char *post_id, const char *name)
+{
+    g_autofree char *key = mm_asked_key (post_id, name);
+
+    return g_hash_table_lookup (session->asked, key);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* The reactions as the server has them: the own ones are marked, and those asked for and not
+   answered yet are shown as they are wanted. */
+static void
+mm_take_reactions (mm_session_t *session, post_t *post)
+{
+    GHashTableIter iter;
+    gpointer value;
+
+    for (guint i = 0; post->reactions != NULL && i < post->reactions->len; i++)
+    {
+        post_reaction_t *each = g_ptr_array_index (post->reactions, i);
+
+        each->own = g_strcmp0 (each->user_id, session->me) == 0;
+    }
+    g_hash_table_iter_init (&iter, session->asked);
+    while (g_hash_table_iter_next (&iter, NULL, &value))
+    {
+        mm_asked_t *asked = value;
+
+        if (g_strcmp0 (asked->post_id, post->id) != 0)
+            continue;
+        asked->confirmed = post_has_own_reaction (post, asked->name);
+        (void) post_react (post, asked->name, session->me, TRUE, asked->wanted);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
 void
 mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
 {
@@ -82,6 +126,7 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         else
             g_hash_table_add (ids, post->user_id);
         mm_name_quote (session, post->quote, ids);
+        mm_take_reactions (session, post);
         // Live events may have cached posts on either side of this one.
         while (insert < channel->posts->len
                && ((const post_t *) g_ptr_array_index (channel->posts, insert))->time_ms < post->time_ms)
@@ -188,6 +233,7 @@ mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean ad
     g_autoptr (JsonParser) parser = json_parser_new ();
     JsonObject *reaction;
     const char *post_id, *user_id, *name, *channel_id;
+    mm_asked_t *asked;
     channel_t *channel;
     post_t *post;
 
@@ -204,27 +250,12 @@ mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean ad
     if (post == NULL || user_id == NULL || name == NULL || *name == '\0')
         return;
 
-    for (guint i = 0; post->reactions != NULL && i < post->reactions->len; i++)
-    {
-        const post_reaction_t *each = g_ptr_array_index (post->reactions, i);
-
-        // A reaction is there once, whatever comes twice.
-        if (strcmp (each->name, name) == 0 && strcmp (each->user_id, user_id) == 0)
-        {
-            if (added)
-                return;
-            g_ptr_array_remove_index (post->reactions, i);
-            break;
-        }
-    }
-    if (added)
-    {
-        if (post->reactions == NULL)
-            post->reactions = g_ptr_array_new_with_free_func (post_reaction_free);
-        g_ptr_array_add (post->reactions, post_reaction_new (name, user_id));
-    }
-    if (post->reactions != NULL && post->reactions->len == 0)
-        g_clear_pointer (&post->reactions, g_ptr_array_unref);
+    // What the user asked for since stays on the screen, whatever the server tells of before it.
+    asked = g_strcmp0 (user_id, session->me) == 0 ? mm_asked_reaction (session, post_id, name) : NULL;
+    if (asked != NULL)
+        asked->confirmed = added;
+    else
+        (void) post_react (post, name, user_id, g_strcmp0 (user_id, session->me) == 0, added);
     // The server changes the time of the post with it: a copy older than the reaction does not
     // take it away again.
     post->update_ms = MAX (post->update_ms, MAX (mm_json_integer (reaction, "create_at"),
@@ -242,6 +273,9 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
                                      ? post->pending_id : NULL);
     const char *author = g_hash_table_lookup (session->users, post->user_id);
 
+    // An older copy has nothing to tell of the reactions asked for.
+    if (existing == NULL || post->update_ms >= existing->update_ms)
+        mm_take_reactions (session, post);
     if (existing != NULL)
     {
         const gboolean pending = existing->id == NULL;
@@ -404,6 +438,98 @@ mm_session_edit (mm_session_t *session, channel_t *channel, const char *post_id,
     job->channel = channel;
     mm_start_next (session);
     return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_react (mm_session_t *session, channel_t *channel, const char *post_id, const char *name,
+                  gboolean added)
+{
+    g_autofree char *post_part = NULL;
+    mm_asked_t *asked;
+    post_t *post;
+    mm_job_t *job;
+
+    if (channel == NULL || post_id == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    post = mm_find_post (channel, post_id, NULL);
+    if (post == NULL || post->deleted || post->delivery != POST_DELIVERED)
+        return FALSE;
+    // Shown at once; mm_react_done () takes it back if the server does not agree.
+    if (!post_react (post, name, session->me, TRUE, added))
+        return TRUE;
+
+    asked = mm_asked_reaction (session, post_id, name);
+    if (asked == NULL)
+    {
+        asked = g_new0 (mm_asked_t, 1);
+        asked->post_id = g_strdup (post_id);
+        asked->name = g_strdup (name);
+        asked->confirmed = !added;
+        g_hash_table_insert (session->asked, mm_asked_key (post_id, name), asked);
+    }
+    asked->wanted = added;
+    asked->jobs++;
+
+    post_part = mm_url_part (post_id);
+    if (added)
+        job = mm_queue (session, MM_REACT, g_strdup ("/reactions"),
+                        mm_json_reaction_body (session->me, post_id, name), FALSE);
+    else
+    {
+        g_autofree char *me = mm_url_part (session->me);
+        g_autofree char *name_part = mm_url_part (name);
+
+        job = mm_queue (session, MM_UNREACT,
+                        g_strdup_printf ("/users/%s/posts/%s/reactions/%s", me, post_part, name_part),
+                        NULL, FALSE);
+    }
+    job->post_id = g_strdup (post_id);
+    job->reaction = g_strdup (name);
+    job->channel = channel;
+    session->notify (MM_POST, channel, session->notify_data);
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_asked_free (gpointer data)
+{
+    mm_asked_t *asked = data;
+
+    g_free (asked->post_id);
+    g_free (asked->name);
+    g_free (asked);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* A reaction was answered. With no other request for it left the message has what the server has. */
+void
+mm_react_done (mm_session_t *session, const mm_job_t *job, gboolean ok)
+{
+    mm_asked_t *asked = mm_asked_reaction (session, job->post_id, job->reaction);
+    post_t *post = mm_find_post (job->channel, job->post_id, NULL);
+    gboolean refused;
+
+    if (asked == NULL)
+        return;
+    if (ok)
+        asked->confirmed = job->operation == MM_REACT;
+    if (--asked->jobs != 0)
+        return;
+    refused = asked->confirmed != asked->wanted;
+    if (post != NULL)
+        (void) post_react (post, asked->name, session->me, TRUE, asked->confirmed);
+    {
+        g_autofree char *key = mm_asked_key (job->post_id, job->reaction);
+
+        g_hash_table_remove (session->asked, key);
+    }
+    session->notify (MM_POST, job->channel, session->notify_data);
+    // Of a message that is gone there is nothing to tell.
+    if (refused && post != NULL && !post->deleted && !job->channel->gone)
+        session->notify (MM_REACT_FAILED, job->channel, session->notify_data);
 }
 
 /* --------------------------------------------------------------------------------------------- */

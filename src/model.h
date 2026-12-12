@@ -26,6 +26,7 @@ typedef struct
     char *user_id;
     char *author;   // the name, the ID until it is known
     gint64 time_ms;
+    gboolean named;  // by a webhook, which took this name
     char *text;
     char *channel;  // where it is, NULL if not known
 } post_quote_t;
@@ -36,6 +37,17 @@ typedef struct
     char *name;     // of the emoji, as Mattermost calls it: "+1", "smile"
     char *user_id;
 } post_reaction_t;
+
+/* What a bot or a webhook shows under its message, or in place of it; NULL for what is not there */
+typedef struct
+{
+    char *color;    // of its bar: #RRGGBB, or good, warning and danger
+    char *pretext;  // Markdown over it
+    char *title;
+    char *link;     // of the title
+    char *text;     // Markdown, the fields after it
+    char *footer;
+} post_attachment_t;
 
 typedef struct
 {
@@ -50,7 +62,11 @@ typedef struct
     gboolean deleted;
     gint64 time_ms;
     char *author;
+    gboolean webhook;  // sent by a webhook of the user
+    gboolean named;    // the author is the name the webhook took, not the one of the user
+    gboolean bot;
     char *text;
+    GPtrArray *attachments;  // post_attachment_t, NULL for none
     GPtrArray *files;  // post_file_t, NULL for none
     post_quote_t *quote;   // NULL for none
     GPtrArray *reactions;  // post_reaction_t in the order they came, NULL for none
@@ -63,6 +79,13 @@ void post_file_free (gpointer file);
 void post_quote_free (post_quote_t *quote);
 post_reaction_t *post_reaction_new (const char *name, const char *user_id);
 void post_reaction_free (gpointer reaction);
+
+void post_attachment_free (gpointer attachment);
+
+/* The name of the user a post is of; the one a webhook took stays. FALSE if nothing changed */
+gboolean post_set_author (post_t *post, const char *name);
+/* All that a post says: its text and that of the attachments */
+char *post_whole_text (const post_t *post);
 
 post_t *post_new (gint64 time_ms, const char *author, const char *text);
 void post_free (gpointer post);

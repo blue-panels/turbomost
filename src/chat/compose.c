@@ -72,7 +72,8 @@ chat_own_post (const post_t *post)
 static gboolean
 chat_can_edit (const post_t *post)
 {
-    return chat_own_post (post)
+    // What one's webhook says is not written here.
+    return chat_own_post (post) && !post->webhook
         && g_strcmp0 (post->root_id, chat.thread_active ? chat.thread_id : NULL) == 0;
 }
 

@@ -158,6 +158,8 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
                 job->pending->id = g_steal_pointer (&post->id);
                 g_free (job->pending->text);
                 job->pending->text = g_steal_pointer (&post->text);
+                g_clear_pointer (&job->pending->attachments, g_ptr_array_unref);
+                job->pending->attachments = g_steal_pointer (&post->attachments);
                 if (post->files != NULL)
                 {
                     g_clear_pointer (&job->pending->files, g_ptr_array_unref);

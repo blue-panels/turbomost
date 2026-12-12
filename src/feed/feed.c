@@ -89,17 +89,21 @@ feed_build_rows (WFeed *f)
         if (new_day)
             feed_row (f, ROW_DAY, g_strdup (day), NULL);
         if (new_day || first_new || prev == NULL || strcmp (prev->author, p->author) != 0
+            || prev->bot != p->bot
             || p->time_ms - prev->time_ms > 300000)
         {
             if (!new_day && !first_new)
                 feed_row (f, ROW_BLANK, NULL, NULL);
-            row_t *heading = feed_row (f, ROW_HEAD, model_label (p->author), g_date_time_format (t, "%H:%M"));
+            g_autofree char *name = model_label (p->author);
+            row_t *heading = feed_row (f, ROW_HEAD, g_strconcat (name, p->bot ? _ (" [bot]") : "", (char *) NULL),
+                                       g_date_time_format (t, "%H:%M"));
 
             heading->post = p;
             heading->text_row = -1;
         }
-        if (*p->text != '\0' || p->files == NULL)
+        if (*p->text != '\0' || (p->files == NULL && p->attachments == NULL))
             feed_post_text (f, p, width, &text_row);
+        feed_post_attachments (f, p, width, &text_row);
         feed_post_files (f, p, width, &text_row);
         if (p->quote != NULL)
             feed_post_quote (f, p, width, &text_row);
@@ -135,7 +139,7 @@ feed_build_rows (WFeed *f)
 /* --------------------------------------------------------------------------------------------- */
 
 /* The rows for the width; the text selected stays where it is while the width does */
-static void
+void
 feed_layout (WFeed *f)
 {
     const int width = WIDGET (f)->rect.cols;
@@ -171,14 +175,16 @@ feed_draw_text (const WFeed *f, const row_t *row, int width, gboolean hovered)
         const guint8 style = row->styles[p - row->text];
         const char *end = p + 1;
 
-        while (*end != '\0' && row->styles[end - row->text] == style)
+        const gboolean bar = p == row->text && row->bar_color >= 0;
+
+        while (*end != '\0' && row->styles[end - row->text] == style && (!bar || end - p < row->lead))
             end++;
         g_autofree char *run = g_strndup (p, (gsize) (end - p));
         const int cells = str_term_width1 (run);
 
         if (width <= 0)
             break;
-        tty_setcolor (hovered && style == FEED_REPLY ? f->reply_hover_color : f->markdown_colors[style]);
+        tty_setcolor (bar ? row->bar_color : hovered && style == FEED_REPLY ? f->reply_hover_color : f->markdown_colors[style]);
         tty_print_string (cells <= width ? run : str_term_trim (run, width));
         width -= cells;
         p = end;
@@ -457,6 +463,7 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         fuzzy_free (f->fuzzy);
         g_free (f->search_selected);
         g_ptr_array_free (f->rows, TRUE);
+        g_hash_table_destroy (f->opened);
         g_free (f->root_id);
         g_free (f->selected_id);
         g_free (f->selected_char);
@@ -591,6 +598,8 @@ feed_mouse_callback (Widget *w, mouse_msg_t msg, mouse_event_t *event)
             send_message (w->owner, f, MSG_NOTIFY, FEED_NOTIFY_FILE,
                           (void *) (target + strlen (FEED_FILE_PREFIX)));
         }
+        else if (target != NULL && g_str_has_prefix (target, FEED_MORE_PREFIX))
+            feed_toggle_post (f, row->post);
         else if (target != NULL)
         {
             // The owner may go to another channel: the rows are made again, the row is gone.
@@ -678,6 +687,7 @@ feed_new (int y, int x, int lines, int cols)
     WIDGET (f)->options |= WOP_SELECTABLE;
     WIDGET (f)->keymap = feed_map;
     f->rows = g_ptr_array_new_with_free_func (row_free);
+    f->opened = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     f->markdown_inline = g_regex_new ("\\\\([[:punct:]])|\x60([^\x60]+)\x60"
                                      "|\\*\\*([^*]+)\\*\\*|__([^_]+)__"
                                      "|(?<![\\w*])\\*([^*]+)\\*(?![\\w*])"

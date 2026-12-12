@@ -606,6 +606,101 @@ test_unseen (const char *dir, const char *token)
 }
 
 static void
+post_event (const char *event, const char *post)
+{
+    g_autofree char *escaped = g_strescape (post, NULL);
+    g_autofree char *text = g_strdup_printf ("{\"event\":\"%s\",\"data\":{\"post\":\"%s\"},"
+                                             "\"broadcast\":{\"channel_id\":\"general\"}}", event, escaped);
+
+    ws_notify (WS_TEXT, text, ws_data);
+}
+
+/* What a webhook sends is in the properties of the message, its name too. */
+static void
+test_attachments (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const post_t *post;
+    const post_attachment_t *a;
+    g_autofree char *whole = NULL;
+
+    post_event ("posted",
+                "{\"id\":\"w1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000001000,"
+                "\"message\":\"\",\"props\":{\"from_webhook\":\"true\",\"override_username\":\"Grafana\","
+                "\"attachments\":[null,{},{\"color\":\"#D63232\",\"title\":\"[FIRING:1]\","
+                "\"title_link\":\"https://g.example/1\",\"text\":\"Value: 1\",\"footer\":\"v13\","
+                "\"fallback\":\"not shown\",\"fields\":[{},{\"title\":\"cloud\",\"value\":\"yazure\"},"
+                "{\"title\":\"count\",\"value\":3,\"short\":true},null]},"
+                "{\"fallback\":\"plain\",\"title\":null,\"fields\":null}]}}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "w1");
+    // The name of the user the webhook belongs to does not come back.
+    g_assert_cmpstr (post->author, ==, "Grafana");
+    g_assert_true (post->bot);
+    g_assert_cmpuint (post->attachments->len, ==, 2);
+    a = g_ptr_array_index (post->attachments, 0);
+    g_assert_cmpstr (a->color, ==, "#D63232");
+    g_assert_cmpstr (a->link, ==, "https://g.example/1");
+    g_assert_cmpstr (a->text, ==, "Value: 1\n\n**cloud:** yazure\n**count:** 3");
+    a = g_ptr_array_index (post->attachments, 1);
+    g_assert_cmpstr (a->text, ==, "plain");
+    whole = post_whole_text (post);
+    g_assert_cmpstr (whole, ==, "[FIRING:1]\nValue: 1\n\n**cloud:** yazure\n**count:** 3\nv13\nplain");
+
+    // An alert that is over is the same message edited.
+    post_event ("post_edited",
+                "{\"id\":\"w1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000001000,"
+                "\"update_at\":1700000002000,\"message\":\"\",\"props\":{\"from_webhook\":\"true\","
+                "\"override_username\":\"Grafana\",\"attachments\":[{\"color\":\"good\",\"text\":\"Resolved\"}]}}");
+    g_assert_cmpuint (post->attachments->len, ==, 1);
+    a = g_ptr_array_index (post->attachments, 0);
+    g_assert_cmpstr (a->text, ==, "Resolved");
+    g_assert_cmpstr (post->author, ==, "Grafana");
+
+    // An edit may come under another name, or under that of the user.
+    post_event ("post_edited",
+                "{\"id\":\"w1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000001000,"
+                "\"update_at\":1700000002100,\"message\":\"\",\"props\":{\"from_webhook\":\"true\","
+                "\"override_username\":\"Alertmanager\",\"attachments\":[{\"text\":\"    code\\n    more\"}]}}");
+    g_assert_cmpstr (post->author, ==, "Alertmanager");
+    a = g_ptr_array_index (post->attachments, 0);
+    // The spaces of code stay.
+    g_assert_cmpstr (a->text, ==, "    code\n    more");
+    post_event ("post_edited",
+                "{\"id\":\"w1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000001000,"
+                "\"update_at\":1700000002200,\"message\":\"plain\",\"props\":{}}");
+    g_assert_cmpstr (post->author, ==, "robert");
+    g_assert_false (post->bot);
+    g_assert_null (post->attachments);
+
+    // One's own webhook brings news, which are not one's own words.
+    general->unread = 0;
+    post_event ("posted",
+                "{\"id\":\"w3\",\"channel_id\":\"general\",\"user_id\":\"me\",\"create_at\":1700000002500,"
+                "\"message\":\"built\",\"props\":{\"from_webhook\":\"true\",\"override_username\":\"C\\u001bI\"}}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "w3");
+    g_assert_null (strchr (post->author, '\033'));
+    g_assert_cmpuint (general->unread, ==, 1);
+    // The same for one that took no name
+    post_event ("posted",
+                "{\"id\":\"w4\",\"channel_id\":\"general\",\"user_id\":\"me\",\"create_at\":1700000002600,"
+                "\"message\":\"built\",\"props\":{\"from_webhook\":\"true\"}}");
+    g_assert_cmpuint (general->unread, ==, 2);
+
+    // A bot has an account: its name is the one of the user.
+    post_event ("posted",
+                "{\"id\":\"w2\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000003000,"
+                "\"message\":\"hi\",\"props\":{\"from_bot\":\"true\",\"attachments\":\"none\"}}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->author, ==, "robert");
+    g_assert_true (post->bot);
+    g_assert_null (post->attachments);
+    mm_session_free (session);
+}
+
+static void
 test_notice (void)
 {
     g_autofree char *text = g_strnfill (298, 'x');
@@ -1238,6 +1333,7 @@ main (void)
     test_members (dir, token);
     test_last_post (dir, token);
     test_quotes_reactions (dir, token);
+    test_attachments (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);
     test_notify (dir, token);

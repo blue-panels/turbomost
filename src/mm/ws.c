@@ -217,9 +217,11 @@ mm_ws_message (mm_session_t *session, const char *payload)
         {
             const char *sender = mm_json_string (data, "sender_name");
             g_autofree char *author = sender != NULL ? model_label (sender) : NULL;
-            g_autofree char *first = mm_notice_body (author, post->text);
+            g_autofree char *whole = post_whole_text (post);
+            g_autofree char *first = mm_notice_body (post->named ? post->author : author, whole);
 
-            mm_fetch_channel (session, id, FALSE, g_strcmp0 (post->user_id, session->me) != 0, first);
+            mm_fetch_channel (session, id, FALSE,
+                              post->webhook || g_strcmp0 (post->user_id, session->me) != 0, first);
             post_free (post);
         }
         mm_start_next (session);
@@ -231,8 +233,9 @@ mm_ws_message (mm_session_t *session, const char *payload)
         post->edit_ms = post->update_ms;
     if (channel->sync_epoch == session->ws_epoch)
         channel->since_ms = MAX (channel->since_ms, post->update_ms);
-    const gboolean incoming = g_strcmp0 (post->user_id, session->me) != 0;
-    g_autofree char *text = g_strdup (post->text);
+    // What one's own webhook says is news too.
+    const gboolean incoming = post->webhook || g_strcmp0 (post->user_id, session->me) != 0;
+    g_autofree char *text = post_whole_text (post);
     g_autofree char *notice = mm_post_notice (session, channel, post);
     g_autofree char *post_id = g_strdup (post->id);
     g_autofree char *root_id = g_strdup (post->root_id);

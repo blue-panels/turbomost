@@ -932,6 +932,90 @@ def exercise_learn(executable, skins):
             chat.close()
 
 
+def exercise_alert(executable, skins):
+    """A message of a webhook, all of it in an attachment."""
+    with tempfile.TemporaryDirectory() as home:
+        opened = Path(home) / "opened"
+        launcher = Path(home) / "bin" / "xdg-open"
+        launcher.parent.mkdir()
+        launcher.write_text('#!/bin/sh\necho "$@" >> "$HOME/opened"\n', encoding="utf-8")
+        launcher.chmod(0o700)
+        clip = Path(home) / "turbomost" / "clipboard"
+        chat = Chat(executable, skins, 120, 40, home)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in "\n".join(chat.screen.display)) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        try:
+            chat.header("# general")
+            chat.click(6, 5)
+            chat.header("# dev")
+            # The alert of a webhook: its name, the bar in its color, the long text cut short
+            place = lambda text: next((chat.cell_column(y, text) + 1, y + 1)
+                                      for y, line in enumerate(chat.screen.display) if text in line)
+            shown("Grafana [bot]")
+            shown("... 3 more lines (show more)")
+            shown("\u258c Grafana v13.1.0")
+            shown("last-label", False)
+            bar_x, bar_y = place("\u258c Grafana v13.1.0")
+            assert chat.screen.buffer[bar_y - 1][bar_x - 1].fg not in ("default", "white"), \
+                chat.screen.buffer[bar_y - 1][bar_x - 1]
+            chat.click(*place("(show more)"))
+            shown("zone = last-label")
+            shown("more lines", False)
+            chat.click(*place("Show less"))
+            shown("last-label", False)
+            # The title opens its page.
+            chat.click(*place("CosmosDB"))
+            chat.until(lambda: opened.exists() and "grafana.example.com/alert/1" in opened.read_text(),
+                       "The title of the alert did not open its page")
+            # A link that could pass for a button of the feed is none.
+            x, y = place("Runbook")
+            assert not chat.screen.buffer[y - 1][x - 1].underscore
+            assert chat.screen.buffer[place("CosmosDB")[1] - 1][place("CosmosDB")[0] - 1].underscore
+            # The search finds a line that is not shown, and shows it.
+            chat.send("\x1b[18~last-label")
+            shown("zone = last-label")
+            chat.send("\x1b")
+            shown("/last-label", False)
+            chat.click(*place("Show less"))
+            shown("last-label", False)
+            # A copy has the whole of it, the mouse takes no button.
+            time.sleep(0.6)  # the next click is no second one of a double click
+            chat.click(*place("cloud = yazure"))
+            chat.send("\x1b[2;5~")
+            chat.until(lambda: clip.exists() and "last-label" in clip.read_text(encoding="utf-8"),
+                       "The message copied has no attachment")
+            x, y = place("resource = cosmongo")
+            end_x, end_y = place("Grafana v13.1.0")
+            chat.send(f"\x1b[<0;{x};{y}M\x1b[<32;{end_x + 14};{end_y}M\x1b[<0;{end_x + 14};{end_y}m")
+            chat.until(lambda: "more lines" not in clip.read_text(encoding="utf-8")
+                       and clip.read_text(encoding="utf-8").startswith("resource = cosmongo\n")
+                       and clip.read_text(encoding="utf-8").endswith("Grafana v13.1.0"),
+                       "The text selected is not the one of the alert")
+            # The text selected is not at the same place of a message that opens.
+            chat.click(*place("(show more)"))
+            shown("last-label")
+            x, y = place("last-label")
+            assert chat.screen.buffer[y - 1][x - 1].bg == chat.screen.buffer[y - 1][x + 30].bg
+            chat.finish()
+        finally:
+            chat.close()
+
+        # In a feed shorter than the message the search goes to the line found.
+        chat = Chat(executable, skins, 80, 16, home)
+        try:
+            chat.header("# general")
+            chat.click(6, 5)
+            chat.header("# dev")
+            chat.send("\x1b[18~last-label")
+            shown("zone = last-label")
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_menu(executable, skins):
     with tempfile.TemporaryDirectory() as home:
         data = Path(home) / "turbomost"
@@ -1942,6 +2026,8 @@ if __name__ == "__main__":
         exercise_servers(program, sys.argv[2])
     elif sys.argv[3] == "--learn":
         exercise_learn(program, sys.argv[2])
+    elif sys.argv[3] == "--alert":
+        exercise_alert(program, sys.argv[2])
     elif sys.argv[3] == "--notify":
         exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":

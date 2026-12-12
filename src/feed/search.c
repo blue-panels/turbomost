@@ -10,9 +10,12 @@ void
 feed_draw_matches (const WFeed *f, const row_t *row, int y, int width)
 {
     const char *start, *end = row->text;
+    g_autofree char *whole = NULL;
 
-    if (f->search == NULL || f->search->len == 0 || row->post == NULL
-        || fuzzy_match (f->fuzzy, row->post->text) == FUZZY_NONE)
+    if (f->search == NULL || f->search->len == 0 || row->post == NULL)
+        return;
+    whole = post_whole_text (row->post);
+    if (fuzzy_match (f->fuzzy, whole) == FUZZY_NONE)
         return;
 
     tty_setcolor (f->found_color);
@@ -69,7 +72,9 @@ feed_search_matches (const WFeed *f)
         if (post == NULL || post == previous || post->id == NULL)
             continue;
         previous = post;
-        switch (fuzzy_match (f->fuzzy, post->text))
+        g_autofree char *whole = post_whole_text (post);
+
+        switch (fuzzy_match (f->fuzzy, whole))
         {
         case FUZZY_EXACT:
             g_ptr_array_add (matches, (void *) post);
@@ -82,6 +87,31 @@ feed_search_matches (const WFeed *f)
         }
     }
     return matches;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The row of a match in a post longer than the feed, which is shown from its beginning */
+static void
+feed_search_show_row (WFeed *f, const post_t *post)
+{
+    const int lines = MAX (1, WIDGET (f)->rect.lines - 1);  // the last one has the search
+    int found = -1;
+
+    // The text itself, or else the first that is like it
+    for (int i = 0; i < (int) f->rows->len; i++)
+    {
+        const row_t *row = g_ptr_array_index (f->rows, i);
+        const fuzzy_match_t match = row->post == post && row->kind == ROW_TEXT
+            ? fuzzy_match (f->fuzzy, row->text) : FUZZY_NONE;
+
+        if (match == FUZZY_EXACT || (match != FUZZY_NONE && found < 0))
+            found = i;
+        if (match == FUZZY_EXACT)
+            break;
+    }
+    if (found >= 0 && (found < f->top || found >= f->top + lines))
+        f->top = CLAMP (found - lines / 3, 0, feed_max_top (f));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -110,8 +140,17 @@ feed_search_go (WFeed *f, int step)
     {
         const post_t *post = g_ptr_array_index (matches, index);
 
-        f->search_exact = fuzzy_match (f->fuzzy, post->text) == FUZZY_EXACT;
+        g_autofree char *whole = post_whole_text (post);
+
+        f->search_exact = fuzzy_match (f->fuzzy, whole) == FUZZY_EXACT;
+        // What is found may be in the lines not shown.
+        if (post->attachments != NULL && g_hash_table_add (f->opened, g_strdup (post->id)))
+        {
+            f->dragged = FALSE;
+            feed_layout (f);
+        }
         (void) feed_show_post (f, post->id);
+        feed_search_show_row (f, post);
     }
     widget_draw (WIDGET (f));
 }

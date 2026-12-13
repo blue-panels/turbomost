@@ -100,6 +100,12 @@ mm_remember_person (mm_session_t *session, const char *id, JsonObject *object)
 {
     g_hash_table_replace (session->users, g_strdup (id), mm_display_name (object));
     g_hash_table_replace (session->full_names, g_strdup (id), mm_whole_name (object));
+    {
+        JsonNode *bot = json_object_get_member (object, "is_bot");
+
+        if (bot != NULL && json_node_get_value_type (bot) == G_TYPE_BOOLEAN && json_node_get_boolean (bot))
+            g_hash_table_add (session->bots, g_strdup (id));
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */

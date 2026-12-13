@@ -50,8 +50,8 @@ def bold(cell):
 class Chat:
     # Whether the terminal draws pictures, as kitty does
     graphics = False
-    # Whether the demo has threads that the user follows
-    threads = False
+    # What the demo has more: threads that the user follows, or who is here
+    demo = ""
 
     def __init__(self, executable, skins, cols, rows, home, *options):
         self.master, self.slave = pty.openpty()
@@ -89,7 +89,7 @@ class Chat:
                 # The tests of the window take the Markdown of the feed of C; --markdown the other.
                 **{name: os.environ[name] for name in ("TURBOMOST_MARKDOWN", "TURBOMOST_LUA_MARKDOWN")
                    if name in os.environ},
-                **({"TURBOMOST_DEMO": "threads"} if self.threads else {}),
+                "TURBOMOST_DEMO": self.demo,
                 "ASAN_OPTIONS": os.environ.get("ASAN_OPTIONS", "detect_leaks=1"),
                 "UBSAN_OPTIONS": os.environ.get("UBSAN_OPTIONS", "halt_on_error=1"),
             },
@@ -208,7 +208,7 @@ def exercise(executable, skins, cols, rows):
             chat.until(lambda: "turbomost" in chat.screen.display[0], "Startup")
             # A message of anna is not read: ❶ in the title of the window, and in yellow before the
             # channel in the tree, which has the gap of it before another.
-            chat.until(lambda: chat.screen.title == "\u2776 turbomost", "The title did not count messages not read")
+            chat.until(lambda: chat.screen.title == "(1) turbomost", "The title did not count messages not read")
             anna_y = next(y for y, line in enumerate(chat.screen.display) if "\u2776 @ anna" in line)
             dev_y = next(y for y, line in enumerate(chat.screen.display) if "# dev" in line)
             mark_x = chat.screen.display[anna_y].index("\u2776")
@@ -216,10 +216,10 @@ def exercise(executable, skins, cols, rows):
             assert chat.screen.display[dev_y].index("# dev") == chat.screen.display[anna_y].index("@ anna")
             assert chat.screen.buffer[anna_y][mark_x].fg != chat.screen.buffer[anna_y][anna_x].fg
             assert "[1]" not in chat.screen.display[anna_y]
-            # # dev has 7 not read, none written to the user: a yellow dot, and no count in the title.
-            assert "\u25cf # dev" in chat.screen.display[dev_y]
-            dot_x = chat.screen.display[dev_y].index("\u25cf")
-            assert chat.screen.buffer[dev_y][dot_x].fg == chat.screen.buffer[anna_y][mark_x].fg
+            # # dev has 7 not read, none written to the user: a light 7 in grey, and no count in the title.
+            assert "\u2466 # dev" in chat.screen.display[dev_y]
+            dot_x = chat.screen.display[dev_y].index("\u2466")
+            assert chat.screen.buffer[dev_y][dot_x].fg != chat.screen.buffer[anna_y][mark_x].fg
             if cols == 120:
                 # Where the terminal speaks the keys of kitty, it is asked to tell of the focus.
                 assert b"\x1b[?1004h" in chat.output
@@ -1288,7 +1288,63 @@ def exercise_commands(executable, skins):
 
 
 class ThreadsChat(Chat):
-    threads = True
+    demo = "threads"
+
+
+class PresenceChat(Chat):
+    demo = "presence"
+
+
+def exercise_presence(executable, skins):
+    """Who is here, in the tree, the title and the members, and who is typing."""
+    with tempfile.TemporaryDirectory() as home:
+        chat = PresenceChat(executable, skins, 120, 40, home)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in "\n".join(chat.screen.display)) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        try:
+            chat.header("# general")
+            # In the tree the sign of the status is at the right edge, in a color of its own.
+            shown("\u2776 @ anna")
+            y = next(y for y, line in enumerate(chat.screen.display) if "@ anna" in line)
+            assert chat.screen.display[y][:23].rstrip().endswith("\u25cf"), chat.screen.display[y]
+            assert "~" not in chat.screen.display[y][:23]
+            x = chat.screen.display[y].index("\u25cf")
+            assert chat.screen.buffer[y][x].fg != chat.screen.buffer[y][x - 15].fg
+            # The members: those who are here first
+            chat.send("\x1bm")
+            shown("Борис Петров (Боб)")
+            rows = [line[24:] for line in chat.screen.display]
+            boris = next(line for line in rows if "boris" in line and "Борис" in line)
+            anna = next(line for line in rows if "anna" in line and "Анна" in line)
+            # Both are round, here and away told by the color.
+            assert "\u25cf" in boris and "\u25cf" in anna
+            assert rows.index(boris) < rows.index(anna)
+            by, ay = rows.index(boris), rows.index(anna)
+            assert (chat.screen.buffer[by][24 + boris.index("\u25cf")].fg
+                    != chat.screen.buffer[ay][24 + anna.index("\u25cf")].fg)
+            # The own status has no server here.
+            chat.click(chat.cell_column(0, "Options") + 1, 1)
+            shown("My status...")
+            chat.send("m")
+            shown("There is no connection in the demo.")
+            chat.send("\r")
+            shown("There is no connection", False)
+            # The title tells it in words, and the frame under the feed who is typing.
+            chat.click(4, 7)
+            chat.header("@ anna \u25cf away")
+            shown("[ Messages ]")
+            y = next(y for y, line in enumerate(chat.screen.display) if "anna is typing..." in line)
+            assert chat.screen.display[y].startswith("\u2502") and chat.screen.display[y].endswith("\u256f")
+            assert "Compose" in chat.screen.display[y + 1]
+            chat.click(4, 4)
+            chat.header("# general")
+            shown("is typing", False)
+            chat.finish()
+        finally:
+            chat.close()
 
 
 def exercise_threads(executable, skins):
@@ -2424,6 +2480,8 @@ if __name__ == "__main__":
         exercise_threads(program, sys.argv[2])
     elif sys.argv[3] == "--commands":
         exercise_commands(program, sys.argv[2])
+    elif sys.argv[3] == "--presence":
+        exercise_presence(program, sys.argv[2])
     elif sys.argv[3] == "--notify":
         exercise_notify(program, sys.argv[2])
     elif sys.argv[3] == "--login":

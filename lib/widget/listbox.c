@@ -126,10 +126,13 @@ static void
 listbox_draw_marked (const char *text, int cols, const WLEntry *e, int normalc)
 {
     char *fitted = g_strdup (str_fit_to_term (text, cols, J_LEFT_FIT));
-    const listbox_mark_t *last = &g_array_index (e->marks, listbox_mark_t, e->marks->len - 1);
+    size_t end = 0;
     size_t done = 0;
 
-    if ((size_t) last->end > strlen (fitted) || strncmp (fitted, text, (size_t) last->end) != 0)
+    // The marks may come in any order: the one that goes furthest tells.
+    for (guint i = 0; i < e->marks->len; i++)
+        end = MAX (end, (size_t) g_array_index (e->marks, listbox_mark_t, i).end);
+    if (end > strlen (fitted) || strncmp (fitted, text, end) != 0)
     {
         tty_print_string (fitted);
         g_free (fitted);
@@ -874,9 +877,16 @@ listbox_add_mark (WListbox *l, int pos, int first, int end, int color)
 
     if (le == NULL)
         return;
+    GArray *marks;
+    guint at;
+
     if (LENTRY (le->data)->marks == NULL)
         LENTRY (le->data)->marks = g_array_new (FALSE, FALSE, sizeof (listbox_mark_t));
-    g_array_append_val (LENTRY (le->data)->marks, mark);
+    // In their order in the text, whatever the order they come in
+    marks = LENTRY (le->data)->marks;
+    for (at = 0; at < marks->len && g_array_index (marks, listbox_mark_t, at).first <= first; at++)
+        ;
+    g_array_insert_val (marks, at, mark);
 }
 
 /* --------------------------------------------------------------------------------------------- */

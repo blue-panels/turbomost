@@ -21,6 +21,9 @@ char *mm_json_post_body (const char *channel_id, const char *message, const char
 char *mm_json_uploaded_id (JsonObject *object);
 char *mm_json_edit_body (const char *message);
 char *mm_json_command_body (const char *channel_id, const char *team_id, const char *root_id, const char *command);
+char *mm_json_ids_body (const GPtrArray *ids);
+char *mm_json_status_body (const char *user_id, const char *status);
+char *mm_json_ws_typing (gint64 seq, const char *channel_id, const char *root_id);
 char *mm_json_reaction_body (const char *user_id, const char *post_id, const char *name);
 char *mm_json_view_body (const char *channel_id);
 char *mm_json_search_body (const char *terms);

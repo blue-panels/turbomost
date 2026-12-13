@@ -8,7 +8,7 @@
 static const char *
 mm_job_method (const mm_job_t *job)
 {
-    return job->operation == MM_EDIT || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+    return job->operation == MM_EDIT || job->operation == MM_SET_STATUS || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
             || job->operation == MM_UNREACT || job->operation == MM_UNFOLLOW
         ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
@@ -23,7 +23,8 @@ mm_job_is_read (const mm_job_t *job)
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
         && job->operation != MM_REACT && job->operation != MM_UNREACT
         && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW && job->operation != MM_COMMAND
-        && job->operation != MM_COMMANDS  // a help in typing holds nothing up
+        && job->operation != MM_SET_STATUS
+        && job->operation != MM_COMMANDS && job->operation != MM_STATUSES  // these hold nothing up
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
         && job->operation != MM_DIRECT && job->operation != MM_LEAVE;
 }
@@ -60,6 +61,7 @@ mm_job_may_be_denied (const mm_job_t *job)
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
         || job->operation == MM_REACT || job->operation == MM_UNREACT
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
+        || job->operation == MM_STATUSES || job->operation == MM_SET_STATUS || job->operation == MM_USERS
         || job->operation == MM_LOCATE || job->operation == MM_COMMANDS || job->operation == MM_COMMAND
         || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
@@ -369,6 +371,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
                     : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
+                    : job != NULL && job->operation == MM_SET_STATUS ? "Status change failed."
                     : job != NULL && (job->operation == MM_COMMAND || job->operation == MM_COMMANDS) ? "Command failed."
                     : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
                     : job != NULL && job->reaction != NULL ? "Reaction failed."
@@ -559,6 +562,10 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->full_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->threads_touched = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->threads_read = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->statuses = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->asked_users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->bots = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->typing = mm_typing_new ();
     session->team_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->commands = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_commands_free);
     session->threads = g_ptr_array_new_with_free_func (thread_free);
@@ -598,6 +605,11 @@ mm_session_free (mm_session_t *session)
     g_ptr_array_unref (session->threads);
     g_hash_table_unref (session->commands);
     g_hash_table_unref (session->team_names);
+    g_hash_table_unref (session->statuses);
+    g_hash_table_unref (session->bots);
+    g_hash_table_unref (session->asked_users);
+    g_ptr_array_unref (session->typing);
+    g_free (session->typed_in);
     g_free (session->last_team);
     g_hash_table_unref (session->threads_read);
     g_hash_table_unref (session->threads_touched);

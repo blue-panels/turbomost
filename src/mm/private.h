@@ -33,6 +33,8 @@ typedef enum
     MM_REACT,
     MM_UNREACT,
     MM_VIEW,
+    MM_STATUSES,
+    MM_SET_STATUS,
     MM_COMMANDS,
     MM_COMMAND,
     MM_PERSON,         // one known by the name, to write to
@@ -112,6 +114,15 @@ typedef struct
     guint jobs;          // requests not answered
 } mm_asked_t;
 
+/* One who is typing */
+typedef struct
+{
+    char *channel_id;
+    char *root_id;  // NULL for the channel itself
+    char *user_id;
+    gint64 until;   // by the clock here
+} mm_typing_t;
+
 struct mm_session_t
 {
     char *host;
@@ -143,6 +154,17 @@ struct mm_session_t
     GHashTable *teams;
     GHashTable *users;      // the names of people by their IDs: "First L."
     GHashTable *full_names; // "First Last (email)"
+    GHashTable *statuses;   // person_status_t by the ID
+    gint64 statuses_at;     // when they were asked for, 0 for never
+    gboolean statuses_answered; // the active request is done with
+    guint own_told;         // events and answers of the own status, to know an old one
+    guint presence_gen;     // a break of the connection makes what was on its way old
+    GHashTable *asked_users; // asked for, of those who type
+    GHashTable *bots;       // the IDs of those who are no people
+    GPtrArray *typing;      // mm_typing_t
+    char *typed_in;         // where the others were told last that the user types
+    gint64 typed_at;
+    gint64 ws_seq;
     GHashTable *team_names; // the IDs of the teams by their names in addresses
     char *last_team;        // of the last channel shown that has one
     gint64 commands_at;     // not to be asked for before, after a failure
@@ -221,6 +243,15 @@ gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post,
 /* search.c */
 void mm_found_free (gpointer data);
 void mm_add_found (mm_session_t *session, GPtrArray *posts);
+
+/* status.c */
+gboolean mm_statuses_list (mm_session_t *session, const mm_job_t *job, JsonArray *array);
+gboolean mm_status_set (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+void mm_presence_lost (mm_session_t *session);
+GPtrArray *mm_typing_new (void);
+gboolean mm_typing_over (mm_session_t *session, const char *channel_id, const char *root_id, const char *user_id);
+gboolean mm_ws_presence (mm_session_t *session, const char *event, JsonObject *root, JsonObject *data);
+void mm_typed (mm_session_t *session);
 
 /* commands.c */
 gboolean mm_commands_list (mm_session_t *session, const mm_job_t *job, JsonArray *array);

@@ -23,6 +23,16 @@ ws_worker_new (const char *url, const char *challenge, ws_notify_fn notify, void
     return NULL;
 }
 
+static char *ws_sent;
+
+void
+ws_worker_send (ws_worker_t *worker, const char *text)
+{
+    g_assert_null (worker);
+    g_free (ws_sent);
+    ws_sent = g_strdup (text);
+}
+
 void
 ws_worker_stop (ws_worker_t *worker)
 {
@@ -991,6 +1001,122 @@ test_commands (const char *dir, const char *token)
 }
 
 static void
+typing_event (const char *user, const char *root)
+{
+    g_autofree char *text = g_strdup_printf ("{\"event\":\"typing\",\"data\":{\"user_id\":\"%s\",\"parent_id\":\"%s\"},"
+                                             "\"broadcast\":{\"channel_id\":\"general\"}}", user, root);
+
+    ws_notify (WS_TEXT, text, ws_data);
+}
+
+static guint
+typing_count (mm_session_t *session, const channel_t *channel, const char *root)
+{
+    g_autoptr (GPtrArray) names = mm_session_typing (session, channel, root);
+
+    return names->len;
+}
+
+/* Who is here, the status of the user, and who is typing */
+static void
+test_presence (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const char *body;
+    gsize len;
+
+    g_assert_cmpint (mm_session_person_status (session, "bob"), ==, PERSON_UNKNOWN);
+    (void) mm_session_load_statuses (session, FALSE);
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_cmpmem (body, len, "[\"me\",\"bob\"]", strlen ("[\"me\",\"bob\"]"));
+    memset (events, 0, sizeof (events));
+    respond ("POST", "/users/status/ids", 200,
+             "[{\"user_id\":\"bob\",\"status\":\"away\"},{\"user_id\":\"me\",\"status\":\"online\"},"
+             "{\"user_id\":\"eve\",\"status\":\"dancing\"},{\"status\":\"away\"},null]");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_STATUSES_CHANGED], ==, 1);
+    g_assert_cmpint (mm_session_person_status (session, "bob"), ==, PERSON_AWAY);
+    g_assert_cmpint (mm_session_person_status (session, "eve"), ==, PERSON_UNKNOWN);
+    g_assert_cmpint (mm_session_own_status (session), ==, PERSON_ONLINE);
+    // Not again so soon; a failure stops nothing.
+    (void) mm_session_load_statuses (session, FALSE);
+    g_assert_null (worker->request);
+    (void) mm_session_load_statuses (session, TRUE);
+    respond ("POST", "/users/status/ids", 403, "{}");
+    g_assert_true (mm_session_ready (session));
+    g_assert_cmpint (mm_session_person_status (session, "bob"), ==, PERSON_AWAY);
+
+    // The own one, set here and elsewhere
+    g_assert_true (mm_session_set_status (session, PERSON_DND));
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"status\":\"dnd\""));
+    respond ("PUT", "/users/me/status", 200, "{\"user_id\":\"me\",\"status\":\"dnd\"}");
+    g_assert_cmpint (mm_session_own_status (session), ==, PERSON_DND);
+    ws_notify (WS_TEXT, "{\"event\":\"status_change\",\"data\":{\"user_id\":\"me\",\"status\":\"offline\"}}", ws_data);
+    g_assert_cmpint (mm_session_own_status (session), ==, PERSON_OFFLINE);
+    // An event is newer than the answer on its way; what is asked for meanwhile is asked after it.
+    (void) mm_session_load_statuses (session, TRUE);
+    g_assert_false (mm_session_load_statuses (session, TRUE));
+    ws_notify (WS_TEXT, "{\"event\":\"status_change\",\"data\":{\"user_id\":\"me\",\"status\":\"away\"}}", ws_data);
+    respond ("POST", "/users/status/ids", 200, "[{\"user_id\":\"me\",\"status\":\"dnd\"},"
+             "{\"user_id\":\"bob\",\"status\":\"ooo\"}]");
+    g_assert_cmpint (mm_session_own_status (session), ==, PERSON_AWAY);
+    g_assert_cmpint (mm_session_person_status (session, "bob"), ==, PERSON_AWAY);
+    respond ("POST", "/users/status/ids", 200, "[]");
+    g_assert_null (worker->request);
+    // With the connection lost they are not known, and an answer from before it is too old.
+    (void) mm_session_load_statuses (session, TRUE);
+    ws_reconnect ();
+    g_assert_cmpint (mm_session_own_status (session), ==, PERSON_UNKNOWN);
+    g_assert_true (mm_session_load_statuses (session, FALSE));
+    respond ("POST", "/users/status/ids", 200, "[{\"user_id\":\"bob\",\"status\":\"dnd\"}]");
+    g_assert_cmpint (mm_session_person_status (session, "bob"), ==, PERSON_UNKNOWN);
+    relist ();
+    respond ("POST", "/users/status/ids", 200, "[{\"user_id\":\"bob\",\"status\":\"online\"}]");
+    g_assert_cmpint (mm_session_person_status (session, "bob"), ==, PERSON_ONLINE);
+
+    // Someone types in the channel and then in a thread of it, until the message comes.
+    typing_event ("bob", "");
+    typing_event ("me", "");
+    g_assert_cmpuint (typing_count (session, general, NULL), ==, 1);
+    g_assert_true (mm_session_anyone_typing (session));
+    typing_event ("bob", "root");
+    g_assert_cmpuint (typing_count (session, general, NULL), ==, 1);
+    g_assert_cmpuint (typing_count (session, general, "root"), ==, 1);
+    post_event ("posted", "{\"id\":\"typed\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"root_id\":\"root\","
+                "\"create_at\":1700000001000,\"message\":\"done\"}");
+    g_assert_cmpuint (typing_count (session, general, "root"), ==, 0);
+    g_assert_cmpuint (typing_count (session, general, NULL), ==, 1);
+    post_event ("posted", "{\"id\":\"typed2\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+                "\"create_at\":1700000001500,\"message\":\"done\"}");
+    g_assert_false (mm_session_anyone_typing (session));
+    // A name not known is asked for.
+    typing_event ("eve", "");
+    typing_event ("eve", "");
+    g_assert_cmpuint (typing_count (session, general, NULL), ==, 0);
+    respond ("POST", "/users/ids", 200, "[{\"id\":\"eve\",\"username\":\"eva\",\"is_bot\":true}]");
+    g_assert_cmpuint (typing_count (session, general, NULL), ==, 1);
+
+    // The user types: told once in a while in each place.
+    g_clear_pointer (&ws_sent, g_free);
+    mm_session_send_typing (session, general, NULL);
+    g_assert_nonnull (strstr (ws_sent, "\"action\":\"user_typing\""));
+    g_assert_nonnull (strstr (ws_sent, "\"seq\":2"));
+    g_assert_nonnull (strstr (ws_sent, "\"channel_id\":\"general\""));
+    g_clear_pointer (&ws_sent, g_free);
+    mm_session_send_typing (session, general, NULL);
+    g_assert_null (ws_sent);
+    mm_session_send_typing (session, general, "root");
+    g_assert_nonnull (strstr (ws_sent, "\"parent_id\":\"root\""));
+    // Sent, the message takes back what was not told yet.
+    g_assert_true (mm_session_send (session, general, "text", "root"));
+    g_assert_null (ws_sent);
+    g_clear_pointer (&ws_sent, g_free);
+    mm_session_free (session);
+}
+
+static void
 test_notice (void)
 {
     g_autofree char *text = g_strnfill (298, 'x');
@@ -1698,6 +1824,7 @@ main (void)
     test_attachments (dir, token);
     test_threads (dir, token);
     test_commands (dir, token);
+    test_presence (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);
     test_notify (dir, token);

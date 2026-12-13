@@ -124,9 +124,21 @@ typedef struct
 thread_t *thread_new (const char *id);
 void thread_free (gpointer thread);
 
+/* Whether a person is here, in the order of a list */
+typedef enum
+{
+    PERSON_UNKNOWN,
+    PERSON_ONLINE,
+    PERSON_AWAY,
+    PERSON_DND,
+    PERSON_OFFLINE,
+    PERSON_STATUSES,
+} person_status_t;
+
 /* A person in a channel */
 typedef struct
 {
+    person_status_t status;
     char *id;
     char *name;       // the handle
     char *full_name;  // first and last name and the nickname, "" for none
@@ -151,6 +163,7 @@ typedef struct
     char *handle;
     char *team_id;
     char *team;
+    guint members_from;  // the next member to be asked about, of a great many
     char *peer_id;
     char type;
     gint64 total_posts;

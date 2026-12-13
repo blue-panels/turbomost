@@ -10,12 +10,15 @@
 
 enum
 {
+    MEMBERS_STATUS,
     MEMBERS_NAME,
     MEMBERS_FULL_NAME,
     MEMBERS_COLUMNS,
 };
 
 static GPtrArray *members_rows = NULL;  // member_t: those of the channel, which never change
+static const char *(*members_glyph) (person_status_t status) = NULL;
+static const int *members_colors = NULL;
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -34,7 +37,79 @@ members_get_text (const void *data, int row, int col)
     const member_t *member = g_ptr_array_index (members_rows, row);
 
     (void) data;
+    if (col == MEMBERS_STATUS)
+    {
+        const char *glyph = members_glyph != NULL ? members_glyph (member->status) : NULL;
+
+        return glyph != NULL ? glyph : " ";
+    }
     return col == MEMBERS_NAME ? member->name : member->full_name;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+members_cell_color (void *data, int row, int col)
+{
+    (void) data;
+    // The table asks for the empty rows too.
+    return col == MEMBERS_STATUS && members_colors != NULL && row >= 0 && row < (int) members_rows->len
+        ? members_colors[((const member_t *) g_ptr_array_index (members_rows, row))->status] : -1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gint
+members_order (gconstpointer a, gconstpointer b)
+{
+    const member_t *one = *(const member_t *const *) a;
+    const member_t *other = *(const member_t *const *) b;
+    // One not known of is after the others.
+    const int x = one->status == PERSON_UNKNOWN ? PERSON_STATUSES : (int) one->status;
+    const int y = other->status == PERSON_UNKNOWN ? PERSON_STATUSES : (int) other->status;
+    g_autofree char *first = NULL;
+    g_autofree char *second = NULL;
+
+    if (x != y)
+        return x - y;
+    first = g_utf8_casefold (one->name, -1);
+    second = g_utf8_casefold (other->name, -1);
+    return g_utf8_collate (first, second);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+members_table_set_look (WTable *table, const char *(*glyph) (person_status_t status), const int *colors)
+{
+    members_glyph = glyph;
+    members_colors = colors;
+    table_set_cell_color (table, members_cell_color);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+members_table_sort (WTable *table)
+{
+    const member_t *member = members_table_current (table);
+    const int top = table->top;
+
+    // A search has the numbers of the rows.
+    if (!table->qs_active)
+    {
+        g_ptr_array_sort (members_rows, members_order);
+        for (guint i = 0; member != NULL && i < members_rows->len; i++)
+            if (g_ptr_array_index (members_rows, i) == member)
+            {
+                // At the beginning it stays there: those who came are seen.
+                if (table->current == 0 && top == 0)
+                    break;
+                table_set_current (table, (int) i);
+                break;
+            }
+    }
+    widget_draw (WIDGET (table));
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -43,10 +118,11 @@ WTable *
 members_table_new (void)
 {
     static const table_column_def_t columns[MEMBERS_COLUMNS] = {
+        [MEMBERS_STATUS] = { 1, J_LEFT, TABLE_COL_TEXT },
         [MEMBERS_NAME] = { 20, J_LEFT_FIT, TABLE_COL_TEXT },
         [MEMBERS_FULL_NAME] = { 0, J_LEFT_FIT, TABLE_COL_TEXT },
     };
-    const char *titles[MEMBERS_COLUMNS] = { _ ("Name"), _ ("Full name") };
+    const char *titles[MEMBERS_COLUMNS] = { "", _ ("Name"), _ ("Full name") };
     const table_datasource_t source = { .get_nrows = members_get_nrows,
                                         .get_text = members_get_text };
     WTable *table;

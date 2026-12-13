@@ -123,6 +123,7 @@ struct WFeed
     int top;
     gboolean held;  // above its end for a moment, for a message to stay under the mouse
     WScrollBar *bar;
+    gboolean bar_on_frame;  // the column after the feed, on its frame
     int hover_x, hover_y;
     int click_x, click_y;  // of the click before
     enum { CLICK_NOTHING, CLICK_TEXT, CLICK_LINK, CLICK_REACTION } click_on;

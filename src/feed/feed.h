@@ -31,6 +31,8 @@ typedef struct WFeed WFeed;
 WFeed *feed_new (int y, int x, int lines, int cols);
 /* The bar is not in the feed: its owner adds it to the group after the feed. */
 WScrollBar *feed_scrollbar (WFeed *f);
+/* The bar on the frame right of the feed, as a list has it, and not in the last column of the feed */
+void feed_set_bar_on_frame (WFeed *f, gboolean on_frame);
 /* The time of the last message on the screen that is on the server, 0 for none */
 gint64 feed_seen_until (const WFeed *f);
 const post_t *feed_selected_post (const WFeed *f);

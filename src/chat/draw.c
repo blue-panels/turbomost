@@ -207,6 +207,10 @@ chat_lines (void)
 
     int hint_end = 0;
 
+    // The tables paint the frame under their bar: in the color of the frame they are in
+    TABLE (chat.files)->scrollbar_color = chat_frame_color (channel_active);
+    TABLE (chat.members)->scrollbar_color = chat_frame_color (channel_active);
+
     if (chat_has_frames ())
     {
         chat_frame (WIDGET (chat.list), tree_title, tree_active);
@@ -324,7 +328,8 @@ chat_layout (void)
     const int cols = r->cols - left - 2 * border;
     const gboolean list_visible = list_cols > 0;
     const gboolean split = chat.thread_id != NULL && border != 0 && cols >= 52;
-    const int thread_cols = split ? CLAMP (cols / 3, 24, cols - 26) : cols;
+    const int thread_cols = split
+        ? CLAMP (chat.thread_width > 0 ? chat.thread_width : cols / 3, 24, cols - 26) : cols;
     const int main_cols = split ? cols - thread_cols - 2 : cols;
     const int main_x = r->x + left + border;
     const int thread_x = split ? main_x + main_cols + 2 : main_x;
@@ -375,10 +380,16 @@ chat_layout (void)
     // The statuses stand at its right edge.
     if (list_visible && chat.tree != NULL && list_cols != chat.tree_cols)
         chat_tree_refresh (chat_tree_current ());
+    // Beside the thread the bar of the middle pane is on the frame between them; the thread is at
+    // the edge of the screen, its bar inside, where the mouse finds it.
+    TABLE (chat.files)->scrollbar_on_frame = split;
+    TABLE (chat.members)->scrollbar_on_frame = split;
+    threads_list_set_bar_on_frame (chat.threads, split);
+    feed_set_bar_on_frame (chat.feed, split);
     widget_set_visibility (WIDGET (chat.files), files_visible);
     if (files_visible)
         widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
-                         chat.thread_active ? full_lines : feed_lines, main_cols);
+                         chat.thread_active ? full_lines : feed_lines, main_cols + (split ? 1 : 0));
     widget_set_visibility (WIDGET (chat.threads), threads_visible);
     widget_set_visibility (WIDGET (threads_list_scrollbar (chat.threads)), threads_visible);
     if (threads_visible)
@@ -387,7 +398,7 @@ chat_layout (void)
     widget_set_visibility (WIDGET (chat.members), members_visible);
     if (members_visible)
         widget_set_size (WIDGET (chat.members), r->y + header + border, main_x,
-                         chat.thread_active ? full_lines : feed_lines, main_cols);
+                         chat.thread_active ? full_lines : feed_lines, main_cols + (split ? 1 : 0));
     if (main_visible)
         widget_set_size (WIDGET (chat.feed), r->y + header + border, main_x,
                          chat.thread_active ? full_lines : feed_lines, main_cols);
@@ -502,6 +513,7 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     const WRect *tree = &WIDGET (chat.list)->rect;
     const int tree_edge = tree->x + tree->cols;
     const int tree_width = tree_edge - w->rect.x + border;
+    const WRect *thread = &WIDGET (chat.thread_feed)->rect;
     const int x = w->rect.x + event->x;
     const int y = w->rect.y + event->y;
 
@@ -572,6 +584,17 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
             return;
         }
 
+        // The left frame of the thread beside the channel moves the line between them.
+        if (chat.split_thread && widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE)
+            && x == thread->x - 1
+            && y >= thread->y - 1 && y < w->rect.y + w->rect.lines - chat_has_keybar (&w->rect))
+        {
+            chat.resize = CHAT_RESIZE_THREAD;
+            chat.resize_start = x;
+            chat.resize_size = thread->cols;
+            return;
+        }
+
         if (widget_get_state (WIDGET (chat.list), WST_VISIBLE)
             && x >= tree_edge && x <= tree_edge + border && y > w->rect.y)
         {
@@ -591,6 +614,16 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
             if (lines == area->lines)
                 return;
             chat.composer_lines = lines;
+        }
+        else if (chat.resize == CHAT_RESIZE_THREAD)
+        {
+            // As chat_layout() has it, so that a drag past the end turns back at once
+            const int cols = thread->cols + WIDGET (chat.feed)->rect.cols + 2;
+            const int width = CLAMP (chat.resize_size - (x - chat.resize_start), 24, cols - 26);
+
+            if (width == thread->cols)
+                return;
+            chat.thread_width = width;
         }
         else
         {

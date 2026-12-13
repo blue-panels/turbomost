@@ -25,6 +25,8 @@ typedef struct WThreads WThreads;
 WThreads *threads_list_new (void);
 /* The bar is not in the list: its owner adds it to the group after the list. */
 WScrollBar *threads_list_scrollbar (WThreads *list);
+/* The bar on the frame between two panes, not in the last column of the list */
+void threads_list_set_bar_on_frame (WThreads *list, gboolean on_frame);
 /* Show @rows (threads_row_t), which become the list's; the thread selected stays so */
 void threads_list_set (WThreads *list, GPtrArray *rows);
 /* The ID of the thread selected, NULL for none */

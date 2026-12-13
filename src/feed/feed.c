@@ -414,7 +414,7 @@ feed_draw (WFeed *f)
 
     if (max > 0)
     {
-        const int bar_x = r->x + r->cols - 1;
+        const int bar_x = r->x + r->cols - (f->bar_on_frame ? 0 : 1);
         const WRect bar = { r->y, bar_x, r->lines, 1 };
 
         scrollbar_show (f->bar, &bar, (long) f->rows->len, r->lines, f->top,
@@ -897,6 +897,14 @@ feed_new (int y, int x, int lines, int cols)
     scrollbar_set_client (f->bar, WIDGET (f));
     feed_apply_skin (f);
     return f;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_set_bar_on_frame (WFeed *f, gboolean on_frame)
+{
+    f->bar_on_frame = on_frame;
 }
 
 /* --------------------------------------------------------------------------------------------- */

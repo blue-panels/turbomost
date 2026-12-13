@@ -1266,6 +1266,20 @@ def exercise_commands(executable, skins):
             chat.click(30, y + 1)
             chat.send("\x1bOR")
             shown("Thread | Esc")
+            # Beside the thread the bar of the feed is on its frame, not in its last column.
+            chat.size(120, 22)
+            os.kill(chat.process.pid, signal.SIGWINCH)
+            chat.until(lambda: "\u256e\u256d" in chat.screen.display[1] and "^" in "".join(chat.screen.display),
+                       "No bar after the resize")
+            chat.settle(0.3)
+            # The bar is next to the frame of the thread, with no frame of the feed between them.
+            rows = chat.screen.display[2:20]
+            assert any("^\u2502 \u2500" in line for line in rows), "\n".join(rows)
+            assert not any(("\u2588\u2502\u2502" in line or "^\u2502\u2502" in line) for line in rows)
+            chat.size(120, 40)
+            os.kill(chat.process.pid, signal.SIGWINCH)
+            chat.until(lambda: "Reply" in chat.screen.display[34], "No size back")
+            chat.settle(0.3)
             chat.send("a /")
             chat.settle(0.3)
             assert "Set your status" not in "\n".join(chat.screen.display)
@@ -1282,6 +1296,34 @@ def exercise_commands(executable, skins):
             assert all(line[-1] == was for line, was in zip(chat.screen.display[1:39], edge)
                        if "\U0001fae4" not in line)
             assert any(line[-2] == "v" for line in chat.screen.display[1:34]), "The list has no bar"
+            chat.send("\x1b")
+            shown(":facepalm:", False)
+
+            # The left frame of the thread moves the line between it and the channel.
+            def thread_edge():
+                return chat.screen.display[1].index("╭", 30)
+
+            edge = thread_edge()
+            chat.send(f"\x1b[<0;{edge + 1};10M\x1b[<32;{edge - 9};10M\x1b[<0;{edge - 9};10m")
+            chat.until(lambda: thread_edge() == edge - 10, "Dragging did not move the frame of the thread")
+            # Past the end it stops, and turns back at once.
+            chat.send(f"\x1b[<0;{edge - 9};10M\x1b[<32;{edge + 60};10M\x1b[<32;{edge - 4};10M"
+                      f"\x1b[<0;{edge - 4};10m")
+            chat.until(lambda: thread_edge() == edge - 5, "The frame did not turn back at once")
+
+            # The members beside the thread: the right frame of the pane is in its color all along.
+            chat.send("\x1bm")
+            chat.until(lambda: "Members" in chat.screen.display[1], "No members")
+            frame_x = thread_edge() - 1
+            # The channel written in has a frame of another color than that of the thread.
+            chat.send("\t")
+            chat.until(lambda: chat.screen.buffer[1][frame_x].fg != chat.screen.buffer[1][frame_x + 1].fg,
+                       "The members are not in focus")
+            chat.settle(0.3)
+            color = chat.screen.buffer[1][frame_x].fg
+            column = [chat.screen.buffer[y][frame_x] for y in range(2, 30)]
+            assert all(c.data == "│" and c.fg == color for c in column), \
+                [(c.data, c.fg) for c in column]
             chat.finish()
         finally:
             chat.close()

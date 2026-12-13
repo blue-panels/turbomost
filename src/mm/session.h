@@ -103,6 +103,9 @@ void mm_session_members (mm_session_t *session, channel_t *channel);
 const GPtrArray *mm_session_outsiders (mm_session_t *session, const channel_t *channel, const char *word);
 /* Whether the members of the channel are asked for */
 gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *channel);
+/* The channel not read from @post on, and kept so while it is shown. FALSE if it cannot be asked now;
+   MM_CHANNELS tells of the change. */
+gboolean mm_session_mark_unread (mm_session_t *session, channel_t *channel, const post_t *post);
 /* The slash commands of a channel, command_t by name. NULL until they come, MM_COMMANDS_CAME tells
    of that */
 const GPtrArray *mm_session_commands (mm_session_t *session, const channel_t *channel);

@@ -57,6 +57,7 @@ typedef enum
     MM_LOCATE,         // the channel of a message
     MM_CHANNEL_USERS,  // the members of a channel, a page at a time
     MM_OUTSIDERS,      // the people of the team not in a channel, by a word of their names
+    MM_UNREAD,         // a channel not read from a message on
 } mm_operation_t;
 
 typedef struct
@@ -187,6 +188,7 @@ struct mm_session_t
     char *me_handle;     // which mentions name
     char *located[3];    // the channel, the message and the root of the last one located
     channel_t *selected;
+    channel_t *kept_unread; // shown, and not seen until another one is
     gint64 retry_at;
     gboolean stopped;
     notify_t notify_rule;
@@ -236,6 +238,8 @@ void mm_asked_free (gpointer asked);
 void mm_react_done (mm_session_t *session, const mm_job_t *job, gboolean ok);
 void mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean added);
 void mm_view (mm_session_t *session, channel_t *channel);
+/* Read up to where the answer or the event of the server tells */
+void mm_channel_unread_at (mm_session_t *session, channel_t *channel, JsonObject *object);
 void mm_channel_seen (channel_t *channel);
 void mm_sync_channel (mm_session_t *session, channel_t *channel);
 void mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts);

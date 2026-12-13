@@ -76,6 +76,7 @@ typedef enum
     CHAT_RESIZE_NONE,
     CHAT_RESIZE_COMPOSER,
     CHAT_RESIZE_TREE,
+    CHAT_RESIZE_THREAD,
 } chat_resize_t;
 
 typedef struct
@@ -107,6 +108,7 @@ typedef struct
     int composer_lines;
     int tree_width;
     int tree_cols;     // the rows of the tree are made for
+    int thread_width;  // of the thread beside the channel, 0 for a third
     int resize_start;
     int resize_size;
     chat_resize_t resize;

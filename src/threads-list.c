@@ -23,6 +23,7 @@ struct WThreads
     int current;
     int top;          // the first row shown
     WScrollBar *bar;
+    gboolean bar_on_frame;
     char *selected_char;
     int mark_color, name_color, quiet_color, selection_color;
 };
@@ -136,7 +137,7 @@ threads_draw (WThreads *list)
 
     if ((int) list->rows->len > threads_page (list))
     {
-        const WRect bar = { r->y, r->x + r->cols - 1, r->lines, 1 };
+        const WRect bar = { r->y, r->x + r->cols - (list->bar_on_frame ? 0 : 1), r->lines, 1 };
 
         scrollbar_show (list->bar, &bar, (long) list->rows->len, threads_page (list), list->top,
                         focused ? EDITOR_FRAME_ACTIVE_COLOR : EDITOR_FRAME_COLOR);
@@ -265,6 +266,14 @@ threads_list_new (void)
     list->bar = scrollbar_new (1, 10, 2, SCROLLBAR_VERTICAL);
     scrollbar_set_client (list->bar, WIDGET (list));
     return list;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+threads_list_set_bar_on_frame (WThreads *list, gboolean on_frame)
+{
+    list->bar_on_frame = on_frame;
 }
 
 /* --------------------------------------------------------------------------------------------- */

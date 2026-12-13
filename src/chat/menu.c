@@ -24,6 +24,7 @@ static const item_t message_items[] = {
     { N_ ("&Reply"), CK_ChatReply },
     { N_ ("Open &thread"), CK_ChatThread },
     { N_ ("Follow t&hread or not"), CK_ChatFollow },
+    { N_ ("Mark as u&nread"), CK_ChatMarkUnread },
     { N_ ("React &with emoji..."), CK_ChatReact },
     { N_ ("&Edit"), CK_Edit },
     { N_ ("&Copy text"), CK_Copy },

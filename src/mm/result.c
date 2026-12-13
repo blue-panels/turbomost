@@ -331,6 +331,11 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
     case MM_LEAVE:
         mm_drop_channel (session, job->channel);
         return TRUE;
+    case MM_UNREAD:
+        if (object == NULL)
+            return FALSE;
+        mm_channel_unread_at (session, job->channel, object);
+        return TRUE;
     case MM_VIEW:
         job->channel->unread = job->unread;
         job->channel->mentions = job->mentions;

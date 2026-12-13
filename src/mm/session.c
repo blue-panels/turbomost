@@ -23,7 +23,7 @@ mm_job_is_read (const mm_job_t *job)
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
         && job->operation != MM_REACT && job->operation != MM_UNREACT
         && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW && job->operation != MM_COMMAND
-        && job->operation != MM_SET_STATUS
+        && job->operation != MM_SET_STATUS && job->operation != MM_UNREAD
         && job->operation != MM_COMMANDS && job->operation != MM_STATUSES  // these hold nothing up
         && job->operation != MM_OUTSIDERS
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
@@ -63,6 +63,7 @@ mm_job_may_be_denied (const mm_job_t *job)
         || job->operation == MM_REACT || job->operation == MM_UNREACT
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
         || job->operation == MM_STATUSES || job->operation == MM_SET_STATUS || job->operation == MM_USERS
+        || job->operation == MM_UNREAD
         || job->operation == MM_LOCATE || job->operation == MM_COMMANDS || job->operation == MM_COMMAND
         || job->operation == MM_OUTSIDERS
         || mm_job_is_of_threads (job)
@@ -185,6 +186,14 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
     {
         session->outsiders = g_ptr_array_new_with_free_func (member_free);
         session->notify (MM_OUTSIDERS_CAME, NULL, session->notify_data);
+    }
+    // Not marked: the channel shown is read again.
+    if (job->operation == MM_UNREAD && session->kept_unread == job->channel)
+    {
+        session->kept_unread = NULL;
+        if (session->selected == job->channel && !session->stopped)
+            mm_view (session, job->channel);
+        session->notify (MM_CHANNELS, NULL, session->notify_data);
     }
     if (job->operation == MM_COMMAND)
         mm_command_failed (session, job, job->unknown);

@@ -416,6 +416,29 @@ chat_save_config (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The channel not read from the message selected on; it stays so until another one is shown. */
+static void
+chat_mark_unread (void)
+{
+    const post_t *post = chat_active_feed () == chat.feed ? chat_selected_post () : NULL;
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+
+    if (post == NULL)
+    {
+        message (0, _ ("Mark as unread"), "%s", _ ("Select a message of the channel first."));
+        return;
+    }
+    if (session == NULL || !mm_session_mark_unread (session, chat.channel, post))
+    {
+        message (D_ERROR, _ ("Mark as unread"), "%s", _ ("It cannot be marked now."));
+        return;
+    }
+    feed_set_new_since (chat.feed, chat.channel->viewed_ms);
+    feed_changed (chat.feed);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_execute (long command)
 {
@@ -424,7 +447,8 @@ chat_execute (long command)
 
     // The channel of the thread open is not the one on the screen.
     if (chat.showing_threads
-        && (command == CK_ChatLeave || command == CK_ChatPin || command == CK_ChatNewMessages))
+        && (command == CK_ChatLeave || command == CK_ChatPin || command == CK_ChatNewMessages
+            || command == CK_ChatMarkUnread))
     {
         message (0, _ ("Threads"), "%s", _ ("Open a channel first."));
         return MSG_HANDLED;
@@ -597,6 +621,10 @@ chat_execute (long command)
     case CK_ChatNewMessages:
         if (!feed_show_new (chat.feed))
             message (0, _ ("New messages"), "%s", _ ("There are no new messages here."));
+        return MSG_HANDLED;
+
+    case CK_ChatMarkUnread:
+        chat_mark_unread ();
         return MSG_HANDLED;
 
     case CK_ChatMembers:

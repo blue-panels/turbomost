@@ -296,6 +296,8 @@ mm_drop_channel (mm_session_t *session, channel_t *channel)
     session->version++;
     if (session->selected == channel)
         session->selected = NULL;
+    if (session->kept_unread == channel)
+        session->kept_unread = NULL;
     for (guint i = session->found->len; i > 0; i--)
         if (((const mm_found_t *) g_ptr_array_index (session->found, i - 1))->channel == channel)
         {

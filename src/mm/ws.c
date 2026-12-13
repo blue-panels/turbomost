@@ -198,6 +198,15 @@ mm_ws_message (mm_session_t *session, const char *payload)
         }
         return;
     }
+    // Marked not read here or on another device
+    if (strcmp (event, "post_unread") == 0)
+    {
+        id = mm_json_string (data, "channel_id");
+        channel = id != NULL ? mm_find_channel (session, id) : NULL;
+        if (channel != NULL)
+            mm_channel_unread_at (session, channel, data);
+        return;
+    }
     if (mm_ws_membership (session, event, root, data) || mm_ws_thread (session, event, root, data)
         || mm_ws_presence (session, event, root, data) || mm_ws_ephemeral (session, event, data))
         return;
@@ -262,7 +271,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
     if (added && (incoming || to_self))
     {
         channel->total_posts++;
-        if (session->selected == channel)
+        if (session->selected == channel && session->kept_unread != channel)
             mm_view (session, channel);
         else
         {

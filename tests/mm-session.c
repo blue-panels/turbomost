@@ -1351,6 +1351,76 @@ test_view (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+/* Marked not read from a message on: at once, as the server tells, and kept so while it is shown */
+static void
+test_mark_unread (const char *dir, const char *token, const char *page)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    channel_t *direct = g_ptr_array_index ((GPtrArray *) mm_session_channels (session), 1);
+    const post_t *post;
+
+    mm_session_select (session, general);
+    respond ("GET", "/channels/general/posts?page=0&per_page=60", 200, page);
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpint (general->unread, ==, 0);
+    post = g_ptr_array_index (general->posts, general->posts->len - 3);
+
+    memset (events, 0, sizeof (events));
+    g_assert_true (mm_session_mark_unread (session, general, post));
+    g_assert_cmpint (general->unread, >, 0);
+    g_assert_cmpint (general->viewed_ms, ==, post->time_ms - 1);
+    g_assert_cmpuint (events[MM_CHANNELS], ==, 1);
+    g_assert_cmpstr (worker->request->method, ==, "POST");
+    g_assert_true (g_str_has_suffix (worker->request->url, "/users/me/posts/p58/set_unread"));
+    g_assert_cmpuint (g_bytes_get_size (worker->request->body), ==, 2);
+    respond ("POST", "/users/me/posts/p58/set_unread", 200,
+             "{\"channel_id\":\"general\",\"msg_count\":14,\"mention_count\":1,\"last_viewed_at\":1700000000057}");
+    g_assert_cmpint (general->unread, ==, general->total_posts - 14);
+    g_assert_cmpint (general->mentions, ==, 1);
+    g_assert_cmpint (general->viewed_ms, ==, G_GINT64_CONSTANT (1700000000057));
+
+    // Shown still, it is not seen: a new message is one more not read, the focus coming back too.
+    ws_posted ("new", "bob", G_GINT64_CONSTANT (1700000010000));
+    g_assert_null (worker->request);
+    g_assert_cmpint (general->unread, ==, general->total_posts - 14);
+    mm_session_select (session, NULL);
+    mm_session_select (session, general);
+    g_assert_null (worker->request);
+    // Another one shown, and this one again: it is seen.
+    mm_session_select (session, direct);
+    while (worker->request != NULL)
+        respond (worker->request->method, strstr (worker->request->url, "/api/v4") + strlen ("/api/v4"), 200,
+                 g_str_has_suffix (worker->request->url, "/view") ? "{}" : "[]");
+    mm_session_select (session, general);
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpint (general->unread, ==, 0);
+
+    // Refused, the channel shown is read again.
+    g_assert_true (mm_session_mark_unread (session, general, post));
+    respond ("POST", "/users/me/posts/p58/set_unread", 403, "{}");
+    g_assert_true (mm_session_ready (session));
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+    g_assert_cmpint (general->unread, ==, 0);
+    ws_posted ("newer", "bob", G_GINT64_CONSTANT (1700000011000));
+    respond ("POST", "/channels/members/me/view", 200, "{}");
+
+    // Marked on another device
+    ws_notify (WS_TEXT, "{\"event\":\"post_unread\",\"data\":{\"channel_id\":\"general\",\"msg_count\":10,"
+               "\"mention_count\":0,\"last_viewed_at\":1700000000001}}", ws_data);
+    g_assert_cmpint (general->unread, ==, general->total_posts - 10);
+    g_assert_cmpint (general->viewed_ms, ==, G_GINT64_CONSTANT (1700000000001));
+    g_assert_null (worker->request);
+    // A message not sent yet cannot be marked.
+    {
+        post_t pending = *post;
+
+        pending.delivery = POST_PENDING;
+        g_assert_false (mm_session_mark_unread (session, general, &pending));
+    }
+    mm_session_free (session);
+}
+
 static const char *
 post_id (const channel_t *channel, guint index)
 {
@@ -1858,6 +1928,7 @@ main (void)
 
     test_rate_limit (dir, token);
     test_view (dir, token, page);
+    test_mark_unread (dir, token, page);
     test_history_order (dir, token, page);
     test_reconnect (dir, token, page);
     test_search (dir, token);

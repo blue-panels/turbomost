@@ -8,8 +8,12 @@
 void
 mm_view (mm_session_t *session, channel_t *channel)
 {
-    mm_job_t *job = mm_queue (session, MM_VIEW, g_strdup ("/channels/members/me/view"),
-                              mm_json_view_body (channel->id), FALSE);
+    mm_job_t *job;
+
+    // Marked not read, it stays so while it is shown.
+    if (session->kept_unread == channel)
+        return;
+    job = mm_queue (session, MM_VIEW, g_strdup ("/channels/members/me/view"), mm_json_view_body (channel->id), FALSE);
     job->channel = channel;
     mm_channel_seen (channel);
 }
@@ -30,6 +34,52 @@ mm_channel_seen (channel_t *channel)
             newest = MAX (newest, post->time_ms);
     }
     channel->viewed_ms = MAX (channel->viewed_ms, newest > 0 ? newest : g_get_real_time () / 1000);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_channel_unread_at (mm_session_t *session, channel_t *channel, JsonObject *object)
+{
+    channel->unread = MAX (0, channel->total_posts - MAX (0, mm_json_integer (object, "msg_count")));
+    channel->mentions = MAX (0, mm_json_integer (object, "mention_count"));
+    channel->viewed_ms = MAX (0, mm_json_integer (object, "last_viewed_at"));
+    session->notify (MM_CHANNELS, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_mark_unread (mm_session_t *session, channel_t *channel, const post_t *post)
+{
+    g_autofree char *me = NULL;
+    g_autofree char *id = NULL;
+    mm_job_t *job;
+    gint64 unread = 0;
+
+    if (channel == NULL || channel->id == NULL || channel->gone || post == NULL || post->id == NULL
+        || post->ephemeral || post->delivery != POST_DELIVERED || session->me == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    me = mm_url_part (session->me);
+    id = mm_url_part (post->id);
+    // Not saying that threads are known, the server marks the channel, from a reply too, as the
+    // feed of the channel has it, and not the thread of the reply.
+    job = mm_queue (session, MM_UNREAD, g_strdup_printf ("/users/%s/posts/%s/set_unread", me, id),
+                    g_strdup ("{}"), FALSE);
+    job->channel = channel;
+    // At once, as the server will tell: the messages of the others from this one on
+    for (guint i = 0; i < channel->posts->len; i++)
+    {
+        const post_t *other = g_ptr_array_index (channel->posts, i);
+
+        if (other->time_ms >= post->time_ms && !other->ephemeral && !other->deleted
+            && g_strcmp0 (other->user_id, session->me) != 0)
+            unread++;
+    }
+    channel->unread = MAX (unread, 1);
+    channel->viewed_ms = post->time_ms - 1;
+    session->kept_unread = channel;
+    session->notify (MM_CHANNELS, NULL, session->notify_data);
+    mm_start_next (session);
+    return TRUE;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -372,6 +422,10 @@ void
 mm_session_select (mm_session_t *session, channel_t *channel)
 {
     session->selected = channel;
+    // Another one shown: the one marked not read is seen as any other when it comes again. None
+    // shown, as when the window loses the focus, is not another one.
+    if (channel != NULL && channel != session->kept_unread)
+        session->kept_unread = NULL;
     if (channel == NULL || !mm_available (session))
         return;
 

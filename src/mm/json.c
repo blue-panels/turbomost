@@ -88,7 +88,7 @@ mm_json_integer (JsonObject *object, const char *member)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static JsonArray *
+JsonArray *
 mm_json_array (JsonObject *object, const char *member)
 {
     JsonNode *node = json_object_get_member (object, member);

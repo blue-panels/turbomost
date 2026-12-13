@@ -665,6 +665,74 @@ mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+const GPtrArray *
+mm_session_outsiders (mm_session_t *session, const channel_t *channel, const char *word)
+{
+    g_autofree char *of = NULL;
+
+    if (channel == NULL || channel->id == NULL || channel->team_id == NULL || *channel->team_id == '\0'
+        || word == NULL || *word == '\0' || !session->ready || !mm_available (session))
+        return NULL;
+    of = g_strdup_printf ("%s %s", channel->id, word);
+    if (g_strcmp0 (of, session->outsiders_of) == 0)
+        return session->outsiders;
+    // One word at a time: the one typed after it is asked for when its answer has come.
+    if (session->outsiders_of == NULL || session->outsiders != NULL)
+    {
+        g_autofree char *team = mm_url_part (channel->team_id);
+        g_autofree char *id = mm_url_part (channel->id);
+        g_autofree char *name = mm_url_part (word);
+        mm_job_t *job = mm_queue (session, MM_OUTSIDERS,
+                                  g_strdup_printf ("/users/autocomplete?team_id=%s&in_channel=%s&name=%s",
+                                                   team, id, name), NULL, FALSE);
+
+        job->notice = g_strdup (of);
+        g_free (session->outsiders_of);
+        session->outsiders_of = g_steal_pointer (&of);
+        g_clear_pointer (&session->outsiders, g_ptr_array_unref);
+        mm_start_next (session);
+    }
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_outsiders_came (mm_session_t *session, const mm_job_t *job, JsonObject *object)
+{
+    JsonArray *array = mm_json_array (object, "out_of_channel");
+    GPtrArray *people = g_ptr_array_new_with_free_func (member_free);
+
+    for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+    {
+        JsonNode *node = json_array_get_element (array, i);
+        JsonObject *user = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        const char *id = user != NULL ? mm_json_string (user, "id") : NULL;
+        const char *name = user != NULL ? mm_json_string (user, "username") : NULL;
+        g_autofree char *full = NULL;
+        member_t *member;
+
+        if (id == NULL || *id == '\0' || name == NULL || *name == '\0' || mm_json_integer (user, "delete_at") != 0)
+            continue;
+        full = mm_full_name (user);
+        member = member_new (id, name, full);
+        member->display = mm_display_name (user);
+        g_ptr_array_add (people, member);
+        mm_remember_person (session, id, user);
+    }
+    g_ptr_array_sort (people, mm_member_order);
+    // An answer to a word typed before is of no use, but the word typed now may be asked for.
+    if (g_strcmp0 (job->notice, session->outsiders_of) != 0)
+    {
+        g_ptr_array_unref (people);
+        return TRUE;
+    }
+    g_clear_pointer (&session->outsiders, g_ptr_array_unref);
+    session->outsiders = people;
+    session->notify (MM_OUTSIDERS_CAME, NULL, session->notify_data);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 gboolean
 mm_session_members_busy (const mm_session_t *session, const channel_t *channel)
 {

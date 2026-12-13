@@ -1000,6 +1000,53 @@ test_commands (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+/* The people of the team not in a channel, for a word typed after @ */
+static void
+test_outsiders (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const GPtrArray *people;
+    const member_t *person;
+
+    memset (events, 0, sizeof (events));
+    // No word, nothing asked
+    g_assert_null (mm_session_outsiders (session, general, ""));
+    g_assert_null (worker->request);
+    // Asked for once while the answer is on its way, and one word at a time
+    g_assert_null (mm_session_outsiders (session, general, "an"));
+    g_assert_null (mm_session_outsiders (session, general, "an"));
+    g_assert_null (mm_session_outsiders (session, general, "ann"));
+    respond ("GET", "/users/autocomplete?team_id=core&in_channel=general&name=an", 200,
+             "{\"users\":[{\"id\":\"bob\",\"username\":\"bob\"}],\"out_of_channel\":["
+             "{\"id\":\"z\",\"username\":\"zoe\",\"first_name\":\"Zoe\",\"last_name\":\"Ann\"},"
+             "{\"id\":\"g\",\"username\":\"gone\",\"delete_at\":5},{\"id\":\"a\",\"username\":\"anna\"}]}");
+    g_assert_cmpuint (events[MM_OUTSIDERS_CAME], ==, 1);
+    g_assert_null (worker->request);
+    people = mm_session_outsiders (session, general, "an");
+    g_assert_cmpuint (people->len, ==, 2);
+    person = g_ptr_array_index ((GPtrArray *) people, 0);
+    g_assert_cmpstr (person->name, ==, "anna");
+    person = g_ptr_array_index ((GPtrArray *) people, 1);
+    g_assert_cmpstr (person->name, ==, "zoe");
+    g_assert_cmpstr (person->full_name, ==, "Zoe Ann");
+    // The word typed while one is asked for waits for its answer, and is asked for after it.
+    g_assert_null (mm_session_outsiders (session, general, "ann"));
+    g_assert_null (mm_session_outsiders (session, general, "anna"));
+    respond ("GET", "/users/autocomplete?team_id=core&in_channel=general&name=ann", 200,
+             "{\"out_of_channel\":[{\"id\":\"a\",\"username\":\"anna\"}]}");
+    g_assert_cmpuint (events[MM_OUTSIDERS_CAME], ==, 2);
+    g_assert_null (worker->request);
+    g_assert_null (mm_session_outsiders (session, general, "anna"));
+    // A failure is none, and not asked for again.
+    respond ("GET", "/users/autocomplete?team_id=core&in_channel=general&name=anna", 403, "{}");
+    g_assert_cmpuint (events[MM_OUTSIDERS_CAME], ==, 3);
+    g_assert_true (mm_session_ready (session));
+    g_assert_cmpuint (mm_session_outsiders (session, general, "anna")->len, ==, 0);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
 static void
 typing_event (const char *user, const char *root)
 {
@@ -1824,6 +1871,7 @@ main (void)
     test_attachments (dir, token);
     test_threads (dir, token);
     test_commands (dir, token);
+    test_outsiders (dir, token);
     test_presence (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);

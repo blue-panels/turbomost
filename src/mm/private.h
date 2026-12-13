@@ -56,6 +56,7 @@ typedef enum
     MM_LEAVE,
     MM_LOCATE,         // the channel of a message
     MM_CHANNEL_USERS,  // the members of a channel, a page at a time
+    MM_OUTSIDERS,      // the people of the team not in a channel, by a word of their names
 } mm_operation_t;
 
 typedef struct
@@ -170,6 +171,8 @@ struct mm_session_t
     gint64 commands_at;     // not to be asked for before, after a failure
     GHashTable *commands;   // of each team: GPtrArray of command_t, NULL while they are asked for
     mm_refused_t refused;
+    char *outsiders_of;     // "channel word" that outsiders are of, or are asked for
+    GPtrArray *outsiders;   // member_t, NULL while they are asked for
     const char *go_to;
     GPtrArray *threads;     // thread_t
     gboolean threads_known; // whether it is known that the server has them
@@ -225,6 +228,7 @@ void mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *cha
 void mm_choice_free (gpointer data);
 gboolean mm_add_choices (mm_session_t *session, const mm_job_t *job, JsonArray *array);
 gboolean mm_add_members (mm_session_t *session, const mm_job_t *job, JsonArray *array);
+gboolean mm_outsiders_came (mm_session_t *session, const mm_job_t *job, JsonObject *object);
 
 /* posts.c */
 void mm_name_quote (mm_session_t *session, post_quote_t *quote, GHashTable *ids);

@@ -48,6 +48,9 @@ typedef struct
     char *link;     // of the title
     char *text;     // Markdown, the fields after it
     char *footer;
+    gboolean preview;  // of a link in the message, as the server found the page: no part of its text,
+                       // and its text is plain
+    char *site;     // the name of the site previewed, NULL for none
 } post_attachment_t;
 
 typedef struct

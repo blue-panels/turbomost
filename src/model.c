@@ -84,6 +84,7 @@ post_attachment_free (gpointer data)
     g_free (a->link);
     g_free (a->text);
     g_free (a->footer);
+    g_free (a->site);
     g_free (a);
 }
 
@@ -157,6 +158,9 @@ post_whole_text (const post_t *post)
         const post_attachment_t *a = g_ptr_array_index (post->attachments, i);
         const char *const parts[] = { a->pretext, a->title, a->text, a->footer };
 
+        // Copied, searched and notified is what was written, the page of a link is not.
+        if (a->preview)
+            continue;
         for (guint j = 0; j < G_N_ELEMENTS (parts); j++)
             if (parts[j] != NULL)
                 g_string_append_printf (whole, "%s%s", whole->len != 0 ? "\n" : "", parts[j]);

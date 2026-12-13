@@ -160,6 +160,8 @@ feed_post_attachments (WFeed *f, const post_t *post, int width, int *text_row)
             feed_wrap (f, "", width, post, text_row);
 
         first = f->rows->len;
+        if (a->site != NULL)
+            attachment_lines (f, a->site, FEED_QUOTE, NULL, inner, post, text_row);
         if (a->title != NULL)
         {
             // A link of another kind could pass for a file or a button of the feed.
@@ -169,7 +171,10 @@ feed_post_attachments (WFeed *f, const post_t *post, int width, int *text_row)
                               text_row);
         }
         body = f->rows->len;
-        if (a->text != NULL)
+        // A page tells of itself in plain text: Markdown would take its marks for its own.
+        if (a->text != NULL && a->preview)
+            attachment_lines (f, a->text, FEED_PLAIN, NULL, inner, post, text_row);
+        else if (a->text != NULL)
             feed_markdown (f, key, a->text, inner, post, text_row);
 
         // One row more takes as much place as the row that tells of it.
@@ -188,6 +193,8 @@ feed_post_attachments (WFeed *f, const post_t *post, int width, int *text_row)
         if (a->footer != NULL)
             attachment_lines (f, a->footer, FEED_QUOTE, NULL, inner, post, text_row);
         feed_bar_rows (f, first, BAR, attachment_color (f, a->color));
+        for (guint j = first; a->preview && j < f->rows->len; j++)
+            ((row_t *) g_ptr_array_index (f->rows, j))->preview = TRUE;
     }
 }
 

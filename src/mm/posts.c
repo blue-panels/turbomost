@@ -323,6 +323,42 @@ mm_react (mm_session_t *session, JsonObject *root, JsonObject *data, gboolean ad
 }
 
 /* --------------------------------------------------------------------------------------------- */
+static gboolean
+mm_has_previews (const post_t *post)
+{
+    for (guint i = 0; post->attachments != NULL && i < post->attachments->len; i++)
+        if (((const post_attachment_t *) g_ptr_array_index (post->attachments, i))->preview)
+            return TRUE;
+    return FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* The previews of @post in place of those of @existing; its other attachments stay. */
+
+static void
+mm_take_previews (post_t *existing, post_t *post)
+{
+    GPtrArray *kept = NULL;
+
+    for (guint i = 0; existing->attachments != NULL && i < existing->attachments->len; i++)
+        if (!((const post_attachment_t *) g_ptr_array_index (existing->attachments, i))->preview)
+        {
+            if (kept == NULL)
+                kept = g_ptr_array_new_with_free_func (post_attachment_free);
+            g_ptr_array_add (kept, g_ptr_array_steal_index (existing->attachments, i--));
+        }
+    for (guint i = 0; post->attachments != NULL && i < post->attachments->len; i++)
+        if (((const post_attachment_t *) g_ptr_array_index (post->attachments, i))->preview)
+        {
+            if (kept == NULL)
+                kept = g_ptr_array_new_with_free_func (post_attachment_free);
+            g_ptr_array_add (kept, g_ptr_array_steal_index (post->attachments, i--));
+        }
+    g_clear_pointer (&existing->attachments, g_ptr_array_unref);
+    existing->attachments = kept;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 gboolean
 mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base)
 {
@@ -365,6 +401,13 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
             }
             existing->edit_ms = post->edit_ms;
         }
+        // The pages of the links may come in a copy that is no newer, of the same text; one of the
+        // same time with none does not take them away. A copy of another text has other links.
+        else if (!existing->deleted && post->edit_ms == existing->edit_ms
+                 && g_strcmp0 (post->text, existing->text) == 0
+                 && (post->update_ms > existing->update_ms
+                     || (post->update_ms == existing->update_ms && mm_has_previews (post))))
+            mm_take_previews (existing, post);
         if (pending || post->update_ms >= existing->update_ms)
             existing->reply_count = post->reply_count;
         if (post->files != NULL)

@@ -25,6 +25,7 @@ typedef enum
     MM_CHANNEL_FAILED, // one that could not be joined, made or left
     MM_PEOPLE,         // the members of a channel came, or did not
     MM_COMMANDS_CAME,   // the slash commands asked for
+    MM_OUTSIDERS_CAME,  // the people not in a channel asked for
     MM_COMMAND_FAILED,  // one that was not run
     MM_GOTO,            // a command leads somewhere
     MM_STATUSES_CHANGED, // who is here
@@ -97,6 +98,9 @@ void mm_session_leave (mm_session_t *session, channel_t *channel);
 /* Ask for the members of a channel again. MM_PEOPLE tells when channel->members has them, or
    that they did not come. */
 void mm_session_members (mm_session_t *session, channel_t *channel);
+/* The people of the team of a channel who are not in it and have @word in their names, member_t by
+   name. NULL until they come, MM_OUTSIDERS_CAME tells of that; none in a conversation with people. */
+const GPtrArray *mm_session_outsiders (mm_session_t *session, const channel_t *channel, const char *word);
 /* Whether the members of the channel are asked for */
 gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *channel);
 /* The slash commands of a channel, command_t by name. NULL until they come, MM_COMMANDS_CAME tells

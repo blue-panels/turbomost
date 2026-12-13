@@ -179,7 +179,7 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     // Most of it is in channels that are not shown: nothing is drawn for those.
     if (event == MM_TYPING && !chat_typing_changed ())
         return;
-    if (event == MM_COMMANDS_CAME && server->session == chat.session)
+    if ((event == MM_COMMANDS_CAME || event == MM_OUTSIDERS_CAME) && server->session == chat.session)
         chat_hints_again ();
     if (event == MM_COMMAND_FAILED)
     {

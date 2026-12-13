@@ -290,6 +290,8 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         return object != NULL && mm_status_set (session, job, object);
     case MM_COMMANDS:
         return array != NULL && mm_commands_list (session, job, array);
+    case MM_OUTSIDERS:
+        return object != NULL && mm_outsiders_came (session, job, object);
     case MM_COMMAND:
         return object != NULL && mm_command_done (session, job, object);
     case MM_PERSON:

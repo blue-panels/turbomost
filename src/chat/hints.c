@@ -198,6 +198,21 @@ chat_hints_people (const char *word)
 
         chat_hint_add (insert, label, chat_hint_match (all[i].name, word));
     }
+    // The server finds those of the team who are not in the channel; they come after the members.
+    if (chat.session != NULL && members != NULL)
+    {
+        const GPtrArray *outsiders = mm_session_outsiders (chat.session, chat.channel, word);
+
+        for (guint i = 0; outsiders != NULL && i < outsiders->len; i++)
+        {
+            const member_t *person = g_ptr_array_index ((GPtrArray *) outsiders, i);
+            const char *shown = person->display != NULL ? person->display : person->full_name;
+            g_autofree char *insert = g_strconcat ("@", person->name, (char *) NULL);
+            g_autofree char *label = g_strdup_printf ("@%s  %s  %s", person->name, shown, _ ("(not in channel)"));
+
+            chat_hint_add (insert, label, 1);
+        }
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */

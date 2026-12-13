@@ -10,6 +10,8 @@
 
 JsonParser *mm_json_response (const http_response_t *response, GError **error);
 const char *mm_json_string (JsonObject *object, const char *member);
+/* The array that is @member, NULL for none */
+JsonArray *mm_json_array (JsonObject *object, const char *member);
 gint64 mm_json_integer (JsonObject *object, const char *member);
 GPtrArray *mm_json_posts (JsonNode *root, GError **error);
 GPtrArray *mm_json_channels (JsonNode *root, GError **error);

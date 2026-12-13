@@ -3,6 +3,7 @@
 #include <config.h>
 
 #include "src/chat/private.h"
+#include "src/external-viewer.h"
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -127,6 +128,13 @@ chat_view_file (const char *path)
     const gboolean from_list = widget_get_state (WIDGET (chat.files), WST_VISIBLE);
     g_autofree char *external = NULL;
 
+    // A viewer in the terminal shows any file as it is and runs none of it.
+    if (!attachment_is_picture (path) && external_viewer_takes (path))
+    {
+        if (!external_viewer_run (path))
+            message (D_ERROR, _ ("Open file"), "%s", _ ("The viewer could not show the file."));
+        return;
+    }
     if (!attachment_viewable_file (path))
     {
         message (D_ERROR, _ ("Open file"), "%s", _ ("The file is not what its name says."));
@@ -142,15 +150,40 @@ chat_view_file (const char *path)
 
 /* Show a file that nothing can run. Offer to save any other. */
 void
-chat_open_file (const char *file_id)
+chat_open_file (const char *file_id, gboolean ask)
 {
     const post_file_t *file = chat_find_file (file_id);
     g_autofree char *id = g_strdup (file_id);
     g_autofree char *path = NULL;
+    gboolean viewable, view;
 
     if (file == NULL)
         return;
-    if (attachment_viewable_name (file->name))
+    viewable = attachment_viewable_name (file->name);
+    view = viewable;
+    if (!ask && !viewable && !external_viewer_takes (file->name))
+    {
+        message (D_ERROR, _ ("View file"), "%s", _ ("There is no viewer for this file."));
+        return;
+    }
+    if (!ask && !viewable)
+        view = TRUE;
+    // One that only the viewer in the terminal shows may be wanted saved instead.
+    else if (!viewable && external_viewer_takes (file->name))
+    {
+        g_autofree char *question =
+            g_strdup_printf (_ ("View the file or save it?\n\n%s"), str_trunc (file->name, MAX (10, COLS - 10)));
+        const int choice = query_dialog (_ ("Open file"), question, 0, 3, _ ("&View"), _ ("&Save"), _ ("&Cancel"));
+
+        // The dialog lets the network on: the message may have other files now.
+        file = chat_find_file (id);
+        if (file == NULL || (choice != 0 && choice != 1))
+            return;
+        view = choice == 0;
+        if (!view)
+            path = attachment_download_path (file);
+    }
+    if (view)
     {
         gboolean here;
 
@@ -161,7 +194,7 @@ chat_open_file (const char *file_id)
             return;
         }
     }
-    else
+    else if (path == NULL)
     {
         g_autofree char *question = NULL;
 
@@ -191,7 +224,7 @@ chat_open_selected_file (void)
 
     if (widget_get_state (WIDGET (chat.files), WST_FOCUSED) && row != NULL)
     {
-        chat_open_file (row->file_id);
+        chat_open_file (row->file_id, TRUE);
         return;
     }
     if (count == 0)
@@ -212,7 +245,7 @@ chat_open_selected_file (void)
     if (list != NULL)
         index = listbox_run (list);
     if (index >= 0)
-        chat_open_file (g_ptr_array_index (ids, index));
+        chat_open_file (g_ptr_array_index (ids, index), TRUE);
 }
 
 /* --------------------------------------------------------------------------------------------- */

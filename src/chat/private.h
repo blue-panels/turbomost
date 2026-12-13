@@ -108,6 +108,7 @@ typedef struct
     int composer_lines;
     int tree_width;
     int tree_cols;     // the rows of the tree are made for
+    gboolean from_menu;  // the command being run was chosen in the menu, not by its key
     int thread_width;  // of the thread beside the channel, 0 for a third
     int resize_start;
     int resize_size;
@@ -276,7 +277,9 @@ void chat_files_click (Widget *w, mouse_msg_t msg, mouse_event_t *event);
 void chat_files_older (void);
 void chat_files_update (void);
 void chat_view_file (const char *path);
-void chat_open_file (const char *file_id);
+/* Open a file: one that only the viewer in the terminal shows, viewed or saved as @ask asks, or
+   viewed with no question */
+void chat_open_file (const char *file_id, gboolean ask);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);
 

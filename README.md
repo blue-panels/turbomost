@@ -62,7 +62,7 @@ F1 lists the keys and F2 opens the menu with every command. The main keys:
 | Key | Action |
 | --- | --- |
 | Enter / Alt-Enter | send the message / start a new line |
-| F3 | open the thread of a message |
+| F3 | open the thread of a message; in the Files tab, view the file |
 | F5 | reply |
 | F4 | edit the selected message, or your last one |
 | Up | in an empty composer: edit your last message |

@@ -29,6 +29,7 @@ static const item_t message_items[] = {
     { N_ ("&Edit"), CK_Edit },
     { N_ ("&Copy text"), CK_Copy },
     { N_ ("&Open attachment"), CK_ChatOpenFile },
+    { N_ ("&View file"), CK_ChatViewFile },
     { N_ ("&Delete..."), CK_Delete },
     { NULL, CK_IgnoreKey },
     { N_ ("&Find in this channel"), CK_Search },

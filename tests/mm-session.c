@@ -690,6 +690,59 @@ test_attachments (const char *dir, const char *token)
     g_assert_false (post->bot);
     g_assert_null (post->attachments);
 
+    // The page of a link, after the attachments; it is no part of the text.
+    post_event ("posted",
+                "{\"id\":\"l1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000002300,"
+                "\"message\":\"see https://gh.example/pr/26\",\"props\":{\"attachments\":[{\"text\":\"bot\"}]},"
+                "\"metadata\":{\"embeds\":[{\"type\":\"permalink\"},{\"type\":\"opengraph\",\"data\":{}},"
+                "{\"type\":\"opengraph\",\"url\":\"https://gh.example/pr/26\",\"data\":{\"site_name\":\"GitHub\","
+                "\"title\":\"Mark unread\",\"description\":\"a *b* [c] $5 &amp;\"}},"
+                "{\"type\":\"opengraph\",\"data\":{\"url\":\"https://x.example\",\"title\":\"X\"}}]}}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "l1");
+    g_assert_cmpuint (post->attachments->len, ==, 3);
+    a = g_ptr_array_index (post->attachments, 0);
+    g_assert_false (a->preview);
+    a = g_ptr_array_index (post->attachments, 1);
+    g_assert_true (a->preview);
+    g_assert_cmpstr (a->site, ==, "GitHub");
+    g_assert_cmpstr (a->title, ==, "Mark unread");
+    g_assert_cmpstr (a->link, ==, "https://gh.example/pr/26");
+    // Plain text, which the feed shows as it is
+    g_assert_cmpstr (a->text, ==, "a *b* [c] $5 &amp;");
+    a = g_ptr_array_index (post->attachments, 2);
+    g_assert_null (a->site);
+    g_assert_cmpstr (a->link, ==, "https://x.example");
+    g_assert_null (a->text);
+    g_clear_pointer (&whole, g_free);
+    whole = post_whole_text (post);
+    g_assert_cmpstr (whole, ==, "see https://gh.example/pr/26\nbot");
+    // A copy of the same time with none does not take them away, one with another page brings it.
+    post_event ("posted",
+                "{\"id\":\"l1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000002300,"
+                "\"message\":\"see https://gh.example/pr/26\",\"props\":{\"attachments\":[{\"text\":\"bot\"}]}}");
+    g_assert_cmpuint (post->attachments->len, ==, 3);
+    post_event ("posted",
+                "{\"id\":\"l1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000002300,"
+                "\"message\":\"see https://gh.example/pr/26\",\"props\":{\"attachments\":[{\"text\":\"bot\"}]},"
+                "\"metadata\":{\"embeds\":[{\"type\":\"opengraph\",\"data\":{\"title\":\"Merged\"}}]}}");
+    g_assert_cmpuint (post->attachments->len, ==, 2);
+    a = g_ptr_array_index (post->attachments, 0);
+    g_assert_cmpstr (a->text, ==, "bot");
+    a = g_ptr_array_index (post->attachments, 1);
+    g_assert_cmpstr (a->title, ==, "Merged");
+    // A late copy of the text before an edit does not bring back the page of its link.
+    post_event ("post_edited",
+                "{\"id\":\"l1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000002300,"
+                "\"edit_at\":1700000002400,\"update_at\":1700000002400,\"message\":\"no link\"}");
+    g_assert_null (post->attachments);
+    post_event ("posted",
+                "{\"id\":\"l1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"create_at\":1700000002300,"
+                "\"update_at\":1700000002400,\"message\":\"see https://gh.example/pr/26\","
+                "\"metadata\":{\"embeds\":[{\"type\":\"opengraph\",\"data\":{\"title\":\"Old\"}}]}}");
+    g_assert_cmpstr (post->text, ==, "no link");
+    g_assert_null (post->attachments);
+
     // One's own webhook brings news, which are not one's own words.
     general->unread = 0;
     post_event ("posted",

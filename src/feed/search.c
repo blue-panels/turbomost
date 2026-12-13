@@ -12,7 +12,7 @@ feed_draw_matches (const WFeed *f, const row_t *row, int y, int width)
     const char *start, *end = row->text;
     g_autofree char *whole = NULL;
 
-    if (f->search == NULL || f->search->len == 0 || row->post == NULL)
+    if (f->search == NULL || f->search->len == 0 || row->post == NULL || row->preview)
         return;
     whole = post_whole_text (row->post);
     if (fuzzy_match (f->fuzzy, whole) == FUZZY_NONE)
@@ -102,7 +102,7 @@ feed_search_show_row (WFeed *f, const post_t *post)
     for (int i = 0; i < (int) f->rows->len; i++)
     {
         const row_t *row = g_ptr_array_index (f->rows, i);
-        const fuzzy_match_t match = row->post == post && row->kind == ROW_TEXT
+        const fuzzy_match_t match = row->post == post && row->kind == ROW_TEXT && !row->preview
             ? fuzzy_match (f->fuzzy, row->text) : FUZZY_NONE;
 
         if (match == FUZZY_EXACT || (match != FUZZY_NONE && found < 0))

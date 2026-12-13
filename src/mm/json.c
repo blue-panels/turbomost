@@ -273,6 +273,46 @@ mm_json_post_attachments (JsonObject *props)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The pages of the links in the message, as the server found them, after the attachments */
+static GPtrArray *
+mm_json_post_previews (JsonObject *metadata, GPtrArray *attachments)
+{
+    JsonArray *embeds = metadata != NULL ? mm_json_array (metadata, "embeds") : NULL;
+
+    for (guint i = 0; embeds != NULL && i < json_array_get_length (embeds); i++)
+    {
+        JsonNode *node = json_array_get_element (embeds, i);
+        JsonObject *embed = JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node) : NULL;
+        JsonObject *data = mm_json_object (embed, "data");
+        g_autofree char *url = embed != NULL ? mm_json_text (embed, "url") : NULL;
+        g_autofree char *title = NULL;
+        g_autofree char *about = NULL;
+        post_attachment_t *a;
+
+        if (embed == NULL || data == NULL || g_strcmp0 (mm_json_string (embed, "type"), "opengraph") != 0)
+            continue;
+        if (url == NULL)
+            url = mm_json_text (data, "url");
+        title = mm_json_text (data, "title");
+        about = mm_json_text (data, "description");
+        // A page that tells nothing of itself is the link alone.
+        if (title == NULL && about == NULL)
+            continue;
+        a = g_new0 (post_attachment_t, 1);
+        a->preview = TRUE;
+        a->site = mm_json_text (data, "site_name");
+        a->title = g_steal_pointer (&title);
+        a->link = g_steal_pointer (&url);
+        a->text = g_steal_pointer (&about);  // plain text, not Markdown
+        if (attachments == NULL)
+            attachments = g_ptr_array_new_with_free_func (post_attachment_free);
+        g_ptr_array_add (attachments, a);
+    }
+    return attachments;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The message a link in this one shows, as Mattermost embeds it */
 static post_quote_t *
 mm_json_post_quote (JsonObject *metadata)
@@ -386,6 +426,7 @@ mm_json_post (JsonObject *object)
     post->files = mm_json_post_files (object);
     post->quote = mm_json_post_quote (mm_json_object (object, "metadata"));
     post->reactions = mm_json_post_reactions (mm_json_object (object, "metadata"));
+    post->attachments = mm_json_post_previews (mm_json_object (object, "metadata"), post->attachments);
     return post;
 }
 

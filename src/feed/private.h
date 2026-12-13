@@ -96,6 +96,7 @@ typedef struct row
     gboolean quick;            // the row is there for them alone
     gboolean took_gap;         // in place of the empty row after the post
     gboolean after_reactions;  // the replies and the state of the sending
+    gboolean preview;          // of the page of a link, which the search does not look in
     int lead;  // bytes of a frame before the text, which a wrapped row does not copy
 } row_t;
 

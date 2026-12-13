@@ -22,7 +22,8 @@ mm_job_is_read (const mm_job_t *job)
 {
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
         && job->operation != MM_REACT && job->operation != MM_UNREACT
-        && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW
+        && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW && job->operation != MM_COMMAND
+        && job->operation != MM_COMMANDS  // a help in typing holds nothing up
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
         && job->operation != MM_DIRECT && job->operation != MM_LEAVE;
 }
@@ -39,7 +40,7 @@ static gboolean
 mm_job_is_of_channel (const mm_job_t *job)
 {
     return job->operation == MM_JOIN || job->operation == MM_CREATE || job->operation == MM_DIRECT
-        || job->operation == MM_LEAVE;
+        || job->operation == MM_LEAVE || job->operation == MM_PERSON || job->operation == MM_CHANNEL_NAME;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -59,7 +60,8 @@ mm_job_may_be_denied (const mm_job_t *job)
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
         || job->operation == MM_REACT || job->operation == MM_UNREACT
         || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
-        || job->operation == MM_LOCATE || mm_job_is_of_threads (job)
+        || job->operation == MM_LOCATE || job->operation == MM_COMMANDS || job->operation == MM_COMMAND
+        || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
 }
@@ -171,6 +173,10 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         session->located[1] = g_strdup (job->post_id);
         session->notify (MM_LOCATED, NULL, session->notify_data);
     }
+    if (job->operation == MM_COMMANDS)
+        mm_commands_failed (session, job);
+    if (job->operation == MM_COMMAND)
+        mm_command_failed (session, job, job->unknown);
     if (job->operation == MM_REACT || job->operation == MM_UNREACT)
         mm_react_done (session, job, FALSE);
     // What was shown as done is not: the server tells how it is.
@@ -345,7 +351,11 @@ mm_request_done (mm_session_t *session, http_response_t *response)
             }
         }
         if (job != NULL)
+        {
+            job->unknown = status == 404;
+            job->denied = status >= 400 && status < 500 && status != 401 && status != 429;
             mm_job_failed (session, job);
+        }
         if (session->stopped)
         {
             ws_worker_stop (session->ws);
@@ -359,6 +369,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                     : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
                     : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
+                    : job != NULL && (job->operation == MM_COMMAND || job->operation == MM_COMMANDS) ? "Command failed."
                     : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
                     : job != NULL && job->reaction != NULL ? "Reaction failed."
                     : job != NULL && job->operation == MM_SEARCH ? "Search failed."
@@ -504,6 +515,14 @@ mm_start_file (mm_session_t *session)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+static void
+mm_commands_free (gpointer commands)
+{
+    if (commands != NULL)
+        g_ptr_array_unref (commands);
+}
+
+/* --------------------------------------------------------------------------------------------- */
 mm_session_t *
 mm_session_new (const char *host, const char *token_file, const char *cache_dir,
                 mm_event_fn notify, void *data, GError **error)
@@ -540,6 +559,8 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->full_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->threads_touched = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->threads_read = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->team_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->commands = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_commands_free);
     session->threads = g_ptr_array_new_with_free_func (thread_free);
     session->asked = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_asked_free);
     session->notify = notify;
@@ -575,6 +596,9 @@ mm_session_free (mm_session_t *session)
     g_hash_table_unref (session->full_names);
     g_hash_table_unref (session->asked);
     g_ptr_array_unref (session->threads);
+    g_hash_table_unref (session->commands);
+    g_hash_table_unref (session->team_names);
+    g_free (session->last_team);
     g_hash_table_unref (session->threads_read);
     g_hash_table_unref (session->threads_touched);
     g_free (session->token_file);

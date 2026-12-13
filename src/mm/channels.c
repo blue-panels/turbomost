@@ -128,6 +128,8 @@ mm_people (mm_session_t *session, JsonArray *array, gboolean teams)
             mm_job_t *job;
 
             g_hash_table_replace (session->teams, g_strdup (id), model_label (name));
+            if (mm_json_string (object, "name") != NULL)
+                g_hash_table_replace (session->team_names, g_strdup (mm_json_string (object, "name")), g_strdup (id));
             job = mm_queue (session, MM_TEAM_CHANNELS,
                             g_strdup_printf ("/users/me/teams/%s/channels", part), NULL, FALSE);
             job->team_id = g_strdup (id);

@@ -35,7 +35,7 @@ feed_build_rows (WFeed *f)
         {
             const post_t *p = g_ptr_array_index (f->posts, i);
 
-            if (p->root_id != NULL && !p->deleted)
+            if (p->root_id != NULL && !p->deleted && !p->ephemeral)
             {
                 gpointer value = g_hash_table_lookup (replies, p->root_id);
                 guint count = GPOINTER_TO_UINT (value);
@@ -76,9 +76,9 @@ feed_build_rows (WFeed *f)
         // Messages of a channel only, not lines of the log of the connection, and where one older
         // than them is loaded: else the line would stand over the oldest loaded, not the first new.
         const gboolean first_new = f->new_since > 0 && !new_shown && f->root_id == NULL
-            && p->id != NULL && p->time_ms > f->new_since && seen_before;
+            && p->id != NULL && !p->ephemeral && p->time_ms > f->new_since && seen_before;
 
-        if (p->id != NULL && p->time_ms <= f->new_since)
+        if (p->id != NULL && !p->ephemeral && p->time_ms <= f->new_since)
             seen_before = TRUE;
 
         if (first_new)
@@ -89,13 +89,14 @@ feed_build_rows (WFeed *f)
         if (new_day)
             feed_row (f, ROW_DAY, g_strdup (day), NULL);
         if (new_day || first_new || prev == NULL || strcmp (prev->author, p->author) != 0
-            || prev->bot != p->bot
+            || prev->bot != p->bot || prev->ephemeral != p->ephemeral
             || p->time_ms - prev->time_ms > 300000)
         {
             if (!new_day && !first_new)
                 feed_row (f, ROW_BLANK, NULL, NULL);
             g_autofree char *name = model_label (p->author);
-            row_t *heading = feed_row (f, ROW_HEAD, g_strconcat (name, p->bot ? _ (" [bot]") : "", (char *) NULL),
+            row_t *heading = feed_row (f, ROW_HEAD, g_strconcat (name, p->bot ? _ (" [bot]") : "",
+                                                                p->ephemeral ? _ (" (only you)") : "", (char *) NULL),
                                        g_date_time_format (t, "%H:%M"));
 
             heading->post = p;
@@ -937,7 +938,7 @@ feed_seen_until (const WFeed *f)
 
         // The name over a message is not the message.
         if (row->kind == ROW_TEXT && row->post != NULL && row->post->id != NULL
-            && row->post->delivery == POST_DELIVERED)
+            && row->post->delivery == POST_DELIVERED && !row->post->ephemeral)
             until = MAX (until, row->post->time_ms);
     }
     return until;

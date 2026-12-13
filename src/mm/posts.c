@@ -23,7 +23,12 @@ mm_channel_seen (channel_t *channel)
     gint64 newest = 0;
 
     for (guint i = 0; i < channel->posts->len; i++)
-        newest = MAX (newest, ((const post_t *) g_ptr_array_index (channel->posts, i))->time_ms);
+    {
+        const post_t *post = g_ptr_array_index (channel->posts, i);
+
+        if (!post->ephemeral)
+            newest = MAX (newest, post->time_ms);
+    }
     channel->viewed_ms = MAX (channel->viewed_ms, newest > 0 ? newest : g_get_real_time () / 1000);
 }
 
@@ -108,7 +113,7 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         {
             const post_t *existing = g_ptr_array_index (channel->posts, i);
 
-            if (g_strcmp0 (existing->id, post->id) == 0)
+            if (!existing->ephemeral && g_strcmp0 (existing->id, post->id) == 0)
             {
                 duplicate = TRUE;
                 break;
@@ -167,6 +172,9 @@ mm_find_post (channel_t *channel, const char *id, const char *pending_id)
     {
         post_t *post = g_ptr_array_index (channel->posts, i);
 
+        // One for the user alone is no message of the channel.
+        if (post->ephemeral)
+            continue;
         if (id != NULL && g_strcmp0 (post->id, id) == 0)
             return post;
         if (pending_id != NULL && *pending_id != '\0' && g_strcmp0 (post->pending_id, pending_id) == 0)
@@ -176,7 +184,7 @@ mm_find_post (channel_t *channel, const char *id, const char *pending_id)
 }
 
 /* --------------------------------------------------------------------------------------------- */
-static void
+void
 mm_insert_post (channel_t *channel, post_t *post)
 {
     guint i;
@@ -350,6 +358,17 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
 
 /* --------------------------------------------------------------------------------------------- */
 void
+mm_session_visit (mm_session_t *session, const channel_t *channel)
+{
+    if (channel->team_id == NULL || *channel->team_id == '\0'
+        || g_strcmp0 (session->last_team, channel->team_id) == 0)
+        return;
+    g_free (session->last_team);
+    session->last_team = g_strdup (channel->team_id);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
 mm_session_select (mm_session_t *session, channel_t *channel)
 {
     session->selected = channel;
@@ -453,7 +472,7 @@ mm_session_react (mm_session_t *session, channel_t *channel, const char *post_id
     if (channel == NULL || post_id == NULL || !session->ready || !mm_available (session))
         return FALSE;
     post = mm_find_post (channel, post_id, NULL);
-    if (post == NULL || post->deleted || post->delivery != POST_DELIVERED)
+    if (post == NULL || post->deleted || post->ephemeral || post->delivery != POST_DELIVERED)
         return FALSE;
     // Shown at once; mm_react_done () takes it back if the server does not agree.
     if (!post_react (post, name, session->me, TRUE, added))

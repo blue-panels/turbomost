@@ -161,6 +161,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
         if (!session->ws_online)
         {
             session->ws_epoch++;
+            // There may be others after a break.
+            g_hash_table_remove_all (session->commands);
             mm_ws_sync (session);
         }
         session->ws_online = TRUE;
@@ -194,7 +196,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
         }
         return;
     }
-    if (mm_ws_membership (session, event, root, data) || mm_ws_thread (session, event, root, data))
+    if (mm_ws_membership (session, event, root, data) || mm_ws_thread (session, event, root, data)
+        || mm_ws_ephemeral (session, event, data))
         return;
     if (strcmp (event, "reaction_added") == 0 || strcmp (event, "reaction_removed") == 0)
     {
@@ -207,6 +210,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
 
     post_parser = json_parser_new ();
     object = mm_ws_object (post_parser, mm_json_string (data, "post"));
+    if (object != NULL && g_strcmp0 (mm_json_string (object, "type"), "system_ephemeral") == 0)
+        return;
     id = object != NULL ? mm_json_string (object, "channel_id") : NULL;
     channel = id != NULL ? mm_find_channel (session, id) : NULL;
     if (channel == NULL && id != NULL && *id != '\0' && strcmp (event, "posted") == 0)

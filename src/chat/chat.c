@@ -117,6 +117,7 @@ chat_select_channel (channel_t *channel)
         if (session != chat.session && chat.session != NULL)
             mm_session_select (chat.session, NULL);
         chat.session = session;
+        mm_session_visit (session, channel);
     }
     chat.showing_log = FALSE;
     chat.tab = CHAT_TAB_MESSAGES;
@@ -1015,6 +1016,8 @@ chat_run (void)
     mctree_model_free (chat.tree);
     g_ptr_array_free (chat.channels, TRUE);
     g_clear_pointer (&chat.demo_threads, g_ptr_array_unref);
+    g_clear_pointer (&chat.demo_commands, g_ptr_array_unref);
+    g_free (chat.notice_text);
     g_free (chat.thread_id);
     g_free (chat.click_post);
     g_free (chat.edit_id);

@@ -368,6 +368,7 @@ mm_json_post (JsonObject *object)
     post = post_new (created, webhook_name != NULL ? webhook_name : user_id, message);
     post->named = webhook_name != NULL;
     post->webhook = mm_json_true (props, "from_webhook");
+    post->ephemeral = g_strcmp0 (mm_json_string (object, "type"), "system_ephemeral") == 0;
     post->bot = post->webhook || mm_json_true (props, "from_bot");
     post->attachments = mm_json_post_attachments (props);
     post->id = g_strdup (id);
@@ -435,6 +436,12 @@ mm_json_posts (JsonNode *root, GError **error)
                 post_free (post);
             g_ptr_array_unref (list);
             goto invalid;
+        }
+        // The history has none of these; they would move the place it is asked for from.
+        if (post->ephemeral)
+        {
+            post_free (post);
+            continue;
         }
         g_ptr_array_add (list, post);
     }
@@ -550,6 +557,21 @@ mm_json_post_body (const char *channel_id, const char *message, const char *pend
             json_array_add_string_element (ids, g_ptr_array_index ((GPtrArray *) file_ids, i));
         json_object_set_array_member (object, "file_ids", ids);
     }
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_command_body (const char *channel_id, const char *team_id, const char *root_id, const char *command)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "channel_id", channel_id);
+    json_object_set_string_member (object, "team_id", team_id);
+    if (root_id != NULL)
+        json_object_set_string_member (object, "root_id", root_id);
+    json_object_set_string_member (object, "command", command);
     return mm_json_body (object);
 }
 

@@ -223,7 +223,7 @@ feed_update_quick (WFeed *f)
         if (row->offer != NULL)
             old = (int) i;
         if (selected == NULL && f->selected_id != NULL && row->post != NULL
-            && row->post->delivery == POST_DELIVERED && g_strcmp0 (row->post->id, f->selected_id) == 0)
+            && row->post->delivery == POST_DELIVERED && !row->post->ephemeral && g_strcmp0 (row->post->id, f->selected_id) == 0)
             selected = row->post;
     }
     if (old >= 0 && ((const row_t *) g_ptr_array_index (f->rows, old))->post == selected)

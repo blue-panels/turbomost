@@ -141,6 +141,8 @@ typedef struct
     char *open_path;   // a file to be opened when it comes
     const char *notice; // to be shown when the dialog is idle
     const char *notice_title;
+    char *notice_text;  // of one made for it
+    GPtrArray *demo_commands;  // command_t
     mm_session_t *pick; // where a channel or a person is looked for
     gboolean pick_people;
     char *show_path;   // a picture to be shown when the dialog is idle
@@ -220,6 +222,7 @@ gboolean chat_own_post (const post_t *post);
 gboolean chat_begin_edit (const post_t *selected, gboolean require_empty);
 GPtrArray *chat_attached (void);
 void chat_send (void);
+void chat_command_failed (channel_t *channel, const char *root_id, const char *text, gboolean unknown);
 const char *chat_composer_key (void);
 void chat_save_draft (void);
 void chat_restore_draft (void);
@@ -290,6 +293,8 @@ void chat_hints_new (WGroup *g);
 void chat_hints_done (void);
 void chat_hints_load_colors (void);
 void chat_hints_update (void);
+/* What the list is made of has come */
+void chat_hints_again (void);
 void chat_hints_hide (void);
 void chat_hints_redraw (void);
 gboolean chat_hints_key (int key);
@@ -302,6 +307,7 @@ void chat_open_member (void);
 /* links.c */
 gboolean chat_open_post (channel_t *channel, const char *id, const char *root_id);
 void chat_open_link (const char *url);
+void chat_go_to_address (const chat_server_t *server, const char *address);
 void chat_link_located (const chat_server_t *server);
 void chat_place_free (gpointer data);
 void chat_remember_place (void);

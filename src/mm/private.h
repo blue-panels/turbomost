@@ -33,6 +33,10 @@ typedef enum
     MM_REACT,
     MM_UNREACT,
     MM_VIEW,
+    MM_COMMANDS,
+    MM_COMMAND,
+    MM_PERSON,         // one known by the name, to write to
+    MM_CHANNEL_NAME,   // a channel known by the name, to be opened
     MM_CONFIG,         // whether the server has threads to follow
     MM_THREADS,
     MM_THREAD_READ,
@@ -60,6 +64,9 @@ typedef struct
     char *team_id;
     char *post_id;
     char *reaction;    // the name of it
+    gboolean unknown;  // the server does not know what was asked for
+    gboolean denied;   // it will not give it another time either
+    gint64 asked_at;   // the time of it
     char *channel_id;  // of a channel not in the list
     gboolean open;     // it when it is
     gboolean announce; // it for what was posted there
@@ -136,6 +143,12 @@ struct mm_session_t
     GHashTable *teams;
     GHashTable *users;      // the names of people by their IDs: "First L."
     GHashTable *full_names; // "First Last (email)"
+    GHashTable *team_names; // the IDs of the teams by their names in addresses
+    char *last_team;        // of the last channel shown that has one
+    gint64 commands_at;     // not to be asked for before, after a failure
+    GHashTable *commands;   // of each team: GPtrArray of command_t, NULL while they are asked for
+    mm_refused_t refused;
+    const char *go_to;
     GPtrArray *threads;     // thread_t
     gboolean threads_known; // whether it is known that the server has them
     gboolean threads_on;
@@ -201,12 +214,21 @@ void mm_channel_seen (channel_t *channel);
 void mm_sync_channel (mm_session_t *session, channel_t *channel);
 void mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts);
 post_t *mm_find_post (channel_t *channel, const char *id, const char *pending_id);
+void mm_insert_post (channel_t *channel, post_t *post);
 void mm_set_post_time (channel_t *channel, post_t *post, gint64 time_ms);
 gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const char *edit_base);
 
 /* search.c */
 void mm_found_free (gpointer data);
 void mm_add_found (mm_session_t *session, GPtrArray *posts);
+
+/* commands.c */
+gboolean mm_commands_list (mm_session_t *session, const mm_job_t *job, JsonArray *array);
+gboolean mm_command_done (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+void mm_command_failed (mm_session_t *session, const mm_job_t *job, gboolean unknown);
+gboolean mm_ws_ephemeral (mm_session_t *session, const char *event, JsonObject *data);
+gboolean mm_job_is_late (const mm_job_t *job);
+void mm_commands_failed (mm_session_t *session, const mm_job_t *job);
 
 /* threads.c */
 gboolean mm_threads_config (mm_session_t *session, JsonObject *object);

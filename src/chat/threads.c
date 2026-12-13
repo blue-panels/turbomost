@@ -89,7 +89,7 @@ chat_thread_last (const thread_t *thread, const channel_t *channel, gint64 *time
     {
         const post_t *post = g_ptr_array_index (channel->posts, i);
 
-        if (!post->deleted && g_strcmp0 (post->root_id, thread->id) == 0)
+        if (!post->deleted && !post->ephemeral && g_strcmp0 (post->root_id, thread->id) == 0)
             last = post;
     }
     // One older than the last is not the last.

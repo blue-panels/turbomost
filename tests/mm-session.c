@@ -886,6 +886,110 @@ test_threads (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+/* The slash commands: their list, running them, where they lead and what they say */
+static void
+test_commands (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const GPtrArray *commands;
+    const command_t *command;
+    const post_t *post;
+    const char *body;
+    gsize len;
+
+    // Asked for once
+    g_assert_null (mm_session_commands (session, general));
+    g_assert_null (mm_session_commands (session, general));
+    respond ("GET", "/teams/core/commands/autocomplete", 403, "{}");
+    g_assert_true (mm_session_ready (session));
+    // Denied, they are none until the connection comes again.
+    g_assert_cmpuint (mm_session_commands (session, general)->len, ==, 0);
+    g_assert_null (worker->request);
+    ws_reconnect ();
+    relist ();
+    g_assert_null (mm_session_commands (session, general));
+    memset (events, 0, sizeof (events));
+    respond ("GET", "/teams/core/commands/autocomplete", 200,
+             "[{\"trigger\":\"poll\",\"auto_complete_desc\":\"Ask\\nall\",\"auto_complete_hint\":\"[text]\"},"
+             "{\"trigger\":\"away\",\"auto_complete_desc\":\"Set your status away\"},{\"trigger\":\"settings\"},"
+             "{\"trigger\":\"two words\"},{\"trigger\":\"\"},{},null]");
+    g_assert_cmpuint (events[MM_COMMANDS_CAME], ==, 1);
+    commands = mm_session_commands (session, general);
+    g_assert_null (worker->request);
+    g_assert_cmpuint (commands->len, ==, 2);
+    command = g_ptr_array_index ((GPtrArray *) commands, 0);
+    g_assert_cmpstr (command->trigger, ==, "away");
+    command = g_ptr_array_index ((GPtrArray *) commands, 1);
+    g_assert_cmpstr (command->hint, ==, "[text]");
+    g_assert_null (strchr (command->about, '\n'));
+
+    // Run in a thread; what it says is for the user alone and counts as nothing new.
+    g_assert_true (mm_session_command (session, general, "/away now", "root"));
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"command\":\"/away now\""));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"root_id\":\"root\""));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"channel_id\":\"general\""));
+    respond ("POST", "/commands/execute", 200, "{\"response_type\":\"ephemeral\",\"text\":\"not shown twice\"}");
+    g_assert_null (worker->request);
+    general->unread = 0;
+    post_event ("ephemeral_message", "{\"id\":\"e1\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+                "\"create_at\":1700000001000,\"message\":\"You are now away\"}");
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->text, ==, "You are now away");
+    g_assert_true (post->ephemeral);
+    g_assert_cmpint (general->unread, ==, 0);
+    g_assert_false (mm_session_react (session, general, "e1", "+1", TRUE));
+    // It is changed and taken away with the events of messages, the second with no channel, and
+    // the history goes on from where it was.
+    {
+        const gint64 since = general->since_ms;
+
+        post_event ("post_edited", "{\"id\":\"e1\",\"channel_id\":\"general\",\"user_id\":\"bob\",\"type\":\"system_ephemeral\","
+                    "\"create_at\":1700000001000,\"update_at\":1800000000000,\"message\":\"You are back\"}");
+        g_assert_cmpstr (post->text, ==, "You are back");
+        g_assert_true (post->ephemeral);
+        // A message of the channel with the same ID is another one.
+        g_assert_false (mm_session_delete (session, general, "e1"));
+        post_event ("post_deleted", "{\"id\":\"e1\",\"delete_at\":1800000000000}");
+        g_assert_true (post->deleted);
+        g_assert_cmpint (general->since_ms, ==, since);
+    }
+
+    // One the server does not know, and one it could not run
+    g_assert_true (mm_session_command (session, general, "/nothing", NULL));
+    respond ("POST", "/commands/execute", 404, "{}");
+    g_assert_cmpuint (events[MM_COMMAND_FAILED], ==, 1);
+    g_assert_true (mm_session_ready (session));
+    g_assert_null (mm_session_refused (session)->text);
+
+    // To a person, to a channel and to a page
+    g_assert_true (mm_session_command (session, general, "/msg @bob hi", NULL));
+    respond ("POST", "/commands/execute", 200, "{\"goto_location\":\"/core-team/messages/@bob\"}");
+    respond ("GET", "/users/username/bob", 200, "{\"id\":\"bob\",\"username\":\"bob\"}");
+    respond ("POST", "/channels/direct", 201, "{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"}");
+    g_assert_cmpuint (events[MM_OPENED], ==, 1);
+    g_assert_true (mm_session_command (session, general, "/join general", NULL));
+    respond ("POST", "/commands/execute", 200, "{\"goto_location\":\"/core-team/channels/general\"}");
+    respond ("GET", "/teams/core/channels/name/general", 200, "{\"id\":\"general\"}");
+    while (worker->request != NULL)
+        respond ("GET", strstr (worker->request->url, "/api/v4") + strlen ("/api/v4"), 200,
+                 "{\"id\":\"general\",\"channel_id\":\"general\",\"type\":\"O\",\"name\":\"general\"}");
+    g_assert_cmpuint (events[MM_OPENED], ==, 2);
+    g_assert_cmpuint (events[MM_GOTO], ==, 0);
+    g_assert_true (mm_session_command (session, general, "/call", NULL));
+    respond ("POST", "/commands/execute", 200, "{\"goto_location\":\"https://call.example/1\"}");
+    g_assert_cmpuint (events[MM_GOTO], ==, 1);
+    g_assert_null (worker->request);
+
+    // After a break there may be others.
+    ws_reconnect ();
+    relist ();
+    g_assert_null (mm_session_commands (session, general));
+    g_assert_nonnull (worker->request);
+    mm_session_free (session);
+}
+
 static void
 test_notice (void)
 {
@@ -1593,6 +1697,7 @@ main (void)
     test_own_reactions (dir, token);
     test_attachments (dir, token);
     test_threads (dir, token);
+    test_commands (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);
     test_notify (dir, token);

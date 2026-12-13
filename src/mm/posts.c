@@ -623,6 +623,7 @@ mm_session_send_files (mm_session_t *session, channel_t *channel, const char *me
 
     if (channel == NULL || !session->ready || !mm_available (session))
         return FALSE;
+    mm_typed (session);
 
     pending_id = g_uuid_string_random ();
     author = g_hash_table_lookup (session->users, session->me);

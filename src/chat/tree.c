@@ -117,6 +117,7 @@ chat_tree_refresh (const mctree_node_t *selected)
     g_autofree char *search = chat.list->search != NULL ? g_strdup (chat.list->search->str) : NULL;
     guint i;
 
+    chat.tree_cols = WIDGET (chat.list)->rect.cols;
     listbox_remove_list (chat.list);
     for (i = 0; i < rows->len; i++)
     {
@@ -140,6 +141,9 @@ chat_tree_refresh (const mctree_node_t *selected)
         else if (channel != NULL && channel->type == 'P')
             marker = chat.glyph_private;
 
+        // Who is here is told after the name.
+        const person_status_t status = channel != NULL ? chat_channel_status (channel) : PERSON_UNKNOWN;
+
         // A channel starts with the count of the messages written to the user, ❸, a ● for others
         // not read, or as wide a gap.
         const chat_server_t *server = NULL;
@@ -149,11 +153,11 @@ chat_tree_refresh (const mctree_node_t *selected)
         if (threads)
             chat_threads_count (server, &unread, &mentions);
 
-        const char *count = threads ? (mentions > 0 ? chat_count_glyph (mentions)
-                                       : unread > 0 ? "\u25cf" : NULL)
-            : channel == NULL ? NULL
-            : chat_personal_count (channel) > 0 ? chat_count_glyph (chat_personal_count (channel))
-            : channel->unread > 0 ? "\u25cf" : NULL;
+        // What is written to the user is black, ❸; the rest light, ⑦.
+        const gint64 personal = threads ? mentions : channel != NULL ? chat_personal_count (channel) : 0;
+        const gint64 other = threads ? unread : channel != NULL ? channel->unread : 0;
+        const char *count = threads || channel != NULL
+            ? (personal > 0 ? chat_count_glyph (personal) : chat_quiet_count_glyph (other)) : NULL;
         const char *lead = channel == NULL && !threads ? "" : count != NULL ? count : " ";
 
         GString *text = g_string_new (NULL);
@@ -162,20 +166,44 @@ chat_tree_refresh (const mctree_node_t *selected)
         g_string_append_printf (text, "%*s%s%s%s%s", row->depth, "", lead, *lead != '\0' ? " " : "",
                                 marker, *marker != '\0' ? " " : "");
         name_first = (int) text->len;
-        g_string_append (text, name);
+        // The status stands at the right edge: a long name is cut short for it.
+        if (status != PERSON_UNKNOWN)
+        {
+            // The list draws its rows two columns narrower than it is.
+            const int room = WIDGET (chat.list)->rect.cols - 2 - str_term_width1 (text->str) - 2
+                - (badge != NULL ? str_term_width1 (badge) : 0);
+
+            g_string_append (text, str_term_width1 (name) > room ? str_trunc (name, MAX (1, room)) : name);
+        }
+        else
+            g_string_append (text, name);
         {
             const int name_end = (int) text->len;
+            int status_at = 0;
 
+            // The count of the mentions before the status, which is at the edge
             g_string_append (text, badge != NULL ? badge : "");
+            if (status != PERSON_UNKNOWN)
+            {
+                const int gap = WIDGET (chat.list)->rect.cols - 2 - str_term_width1 (text->str) - 1;
+
+                g_string_append_printf (text, "%*s", MAX (1, gap), "");
+                status_at = (int) text->len;
+                g_string_append (text, chat_status_glyph (status));
+            }
             label = g_string_free (text, FALSE);
             listbox_add_item_take (chat.list, LISTBOX_APPEND_AT_END, 0, label, node, FALSE);
             listbox_set_emphasis (chat.list, (int) i, node->data == NULL && !threads);
             if (count != NULL)
                 listbox_add_mark (chat.list, (int) i, row->depth, row->depth + (int) strlen (count),
-                                  chat.unread_color);
+                                  personal > 0 ? chat.unread_color : chat.quiet_color);
             // A channel with an alert of its own, every message told of, has its name in magenta.
             if (channel != NULL && channel->notify == NOTIFY_ALL)
                 listbox_add_mark (chat.list, (int) i, name_first, name_end, chat.alert_color);
+            // The marks from the left to the right
+            if (status != PERSON_UNKNOWN)
+                listbox_add_mark (chat.list, (int) i, status_at,
+                                  status_at + (int) strlen (chat_status_glyph (status)), chat.status_colors[status]);
         }
         if (node == selected)
             current = (int) i;

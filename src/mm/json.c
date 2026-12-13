@@ -709,6 +709,53 @@ mm_json_password_body (const char *id, const char *password, const char *mfa)
 /* --------------------------------------------------------------------------------------------- */
 
 char *
+mm_json_ws_typing (gint64 seq, const char *channel_id, const char *root_id)
+{
+    JsonObject *object = json_object_new ();
+    JsonObject *data = json_object_new ();
+
+    json_object_set_int_member (object, "seq", seq);
+    json_object_set_string_member (object, "action", "user_typing");
+    json_object_set_string_member (data, "channel_id", channel_id);
+    json_object_set_string_member (data, "parent_id", root_id != NULL ? root_id : "");
+    json_object_set_object_member (object, "data", data);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_status_body (const char *user_id, const char *status)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "user_id", user_id);
+    json_object_set_string_member (object, "status", status);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_ids_body (const GPtrArray *ids)
+{
+    JsonArray *array = json_array_new ();
+    JsonNode *root = json_node_new (JSON_NODE_ARRAY);
+    g_autoptr (JsonGenerator) generator = json_generator_new ();
+    char *data;
+
+    for (guint i = 0; i < ids->len; i++)
+        json_array_add_string_element (array, g_ptr_array_index ((GPtrArray *) ids, i));
+    json_node_take_array (root, array);
+    json_generator_set_root (generator, root);
+    data = json_generator_to_data (generator, NULL);
+    json_node_unref (root);
+    return data;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
 mm_json_ws_challenge (const char *token)
 {
     JsonObject *object = json_object_new ();

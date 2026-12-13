@@ -80,6 +80,12 @@ A message that begins with `/` is a command of the server, as `/away` or one of
 a plugin; the list of them opens as you type. Put a space before the slash to
 send such a text as a message.
 
+At the right of a name in the tree and on the Members tab a green `●` stands for
+a person online, a yellow `●` for one away, `⊖` for one not to be disturbed and
+`○` for one offline. Options > My status sets your own; with "do not disturb"
+turbomost shows no notifications. Before a channel `❸` counts the messages to
+you and `⑦` the others not read.
+
 Settings are stored in `~/.config/turbomost/ini` and key bindings in
 `~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >
 Notifications. If a key does nothing, Options > Learn keys teaches turbomost

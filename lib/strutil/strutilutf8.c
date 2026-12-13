@@ -458,6 +458,9 @@ str_utf8_make_make_term_form (const char *text, const ssize_t width)
 
     for (; width1 != 0 && text[0] != '\0'; width1--)
     {
+        // The buffer has room for a character more, and the end: the rest of a long text is left.
+        if ((size_t) (actual - result.text) + MAX (6, strlen (replch)) + 1 >= sizeof (result.text))
+            break;
         uni = g_utf8_get_char_validated (text, -1);
         if ((uni != (gunichar) (-1)) && (uni != (gunichar) (-2)))
         {

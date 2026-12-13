@@ -93,7 +93,7 @@ chat_personal_count (const channel_t *channel)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* What stands for a number of messages not read: ❶ to ❿, ● for more; NULL for none */
+/* What stands for a number of messages not read: ❶ to ❿, ❿ for more too; NULL for none */
 const char *
 chat_count_glyph (gint64 count)
 {
@@ -101,20 +101,34 @@ chat_count_glyph (gint64 count)
 
     if (count <= 0)
         return NULL;
-    glyph[g_unichar_to_utf8 (count > 10 ? 0x25cf : 0x2775 + (gunichar) count, glyph)] = '\0';
+    glyph[g_unichar_to_utf8 (0x2775 + (gunichar) MIN (count, 10), glyph)] = '\0';
     return glyph;
 }
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The title of the window of the terminal: "❸ turbomost" for three messages not read */
+/* What stands for a number of other messages not read: ① to ⑩, ⑩ for more too; NULL for none */
+const char *
+chat_quiet_count_glyph (gint64 count)
+{
+    static char glyph[7];
+
+    if (count <= 0)
+        return NULL;
+    glyph[g_unichar_to_utf8 (0x245f + (gunichar) MIN (count, 10), glyph)] = '\0';
+    return glyph;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The title of the window of the terminal: "(112) turbomost" for so many messages not read. There is
+   room for the number itself. */
 static void
 chat_set_title (gint64 count)
 {
     static char *shown = NULL;
-    const char *glyph = chat_count_glyph (count);
-    g_autofree char *title = glyph != NULL ? g_strconcat (glyph, " turbomost", (char *) NULL)
-                                           : g_strdup ("turbomost");
+    g_autofree char *title = count > 0 ? g_strdup_printf ("(%" G_GINT64_FORMAT ") turbomost", count)
+                                       : g_strdup ("turbomost");
     g_autofree char *sequence = NULL;
 
     // The Linux console does not know the sequence and may show it as text.
@@ -237,6 +251,11 @@ chat_notice (const channel_t *channel, const mm_notice_t *notice)
     g_autofree char *key = notice->post_id != NULL && notice->root_id != NULL
         ? g_strdup_printf ("%s %s %s", channel->id, notice->post_id, notice->root_id)
         : g_strdup (channel->id);
+    const mm_session_t *session = chat_session_of_channel (channel);
+
+    // Asked not to be disturbed, the user has the counts alone.
+    if (session != NULL && mm_session_own_status (session) == PERSON_DND)
+        return;
     // Not every desktop plays the sound it is asked for.
     const gboolean played = sound_play (channel->sound != NULL ? channel->sound : common, NULL);
 

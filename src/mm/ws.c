@@ -163,6 +163,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
             session->ws_epoch++;
             // There may be others after a break.
             g_hash_table_remove_all (session->commands);
+            session->statuses_at = 0;
+            session->ws_seq = 0;
             mm_ws_sync (session);
         }
         session->ws_online = TRUE;
@@ -197,7 +199,7 @@ mm_ws_message (mm_session_t *session, const char *payload)
         return;
     }
     if (mm_ws_membership (session, event, root, data) || mm_ws_thread (session, event, root, data)
-        || mm_ws_ephemeral (session, event, data))
+        || mm_ws_presence (session, event, root, data) || mm_ws_ephemeral (session, event, data))
         return;
     if (strcmp (event, "reaction_added") == 0 || strcmp (event, "reaction_removed") == 0)
     {
@@ -234,6 +236,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
     if (channel == NULL || (post = mm_json_post (object)) == NULL)
         return;
     post->deleted |= strcmp (event, "post_deleted") == 0;
+    if (strcmp (event, "posted") == 0 && mm_typing_over (session, channel->id, post->root_id, post->user_id))
+        session->notify (MM_TYPING, NULL, session->notify_data);
     if (post->deleted)
         mm_forget_threads (session, NULL, post->id);
     if (post->edit_ms == 0 && strcmp (event, "post_edited") == 0)
@@ -295,10 +299,14 @@ mm_ws_event (ws_event_t event, const char *payload, void *data)
         mm_ws_message (session, payload);
         break;
     case WS_CONNECTING:
+        if (session->ws_online)
+            mm_presence_lost (session);
         session->ws_online = FALSE;
         session->ws_status = "Connecting WebSocket...";
         break;
     case WS_RETRYING:
+        if (session->ws_online)
+            mm_presence_lost (session);
         session->ws_online = FALSE;
         session->ws_status = "WebSocket reconnecting";
         break;

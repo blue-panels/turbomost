@@ -284,6 +284,10 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         mm_react_done (session, job, TRUE);
         return TRUE;
     }
+    case MM_STATUSES:
+        return array != NULL && mm_statuses_list (session, job, array);
+    case MM_SET_STATUS:
+        return object != NULL && mm_status_set (session, job, object);
     case MM_COMMANDS:
         return array != NULL && mm_commands_list (session, job, array);
     case MM_COMMAND:

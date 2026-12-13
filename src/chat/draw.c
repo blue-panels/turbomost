@@ -151,6 +151,23 @@ chat_no_rows (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* What is told on the frame under a feed: who is typing, at @x on */
+static void
+chat_draw_typing (const WRect *feed, const char *root_id, int x)
+{
+    g_autofree char *typing = chat_typing_text (root_id);
+    g_autofree char *text = typing != NULL ? g_strdup_printf (" %s ", typing) : NULL;
+    const int cols = feed->x + feed->cols - x;
+
+    if (text == NULL || cols < 10)
+        return;
+    tty_setcolor (chat.title_color);
+    tty_gotoyx (feed->y + feed->lines, x);
+    tty_print_string (str_trunc (text, cols));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* Over the messages: the full name of a person, where the tree has a short one */
 static const char *
 chat_channel_title (void)
@@ -177,17 +194,36 @@ chat_lines (void)
     const chat_server_t *server = chat_many_servers ()
         ? chat_server_of_session (trace ? chat_log_session () : chat.session) : NULL;
     const char *name = trace ? "Connection" : chat_channel_title ();
-    g_autofree char *title = g_strdup_printf (" %s%s%s ", name, server != NULL ? " | " : "",
+    const person_status_t status = trace || chat.showing_threads || chat.channel == NULL
+        ? PERSON_UNKNOWN : chat_channel_status (chat.channel);
+    const char *glyph = chat_status_glyph (status);
+    g_autofree char *title = g_strdup_printf (" %s%s%s%s%s%s%s ", name, glyph != NULL ? " " : "",
+                                              glyph != NULL ? glyph : "", glyph != NULL ? " " : "",
+                                              chat_status_name (status), server != NULL ? " | " : "",
                                               server != NULL ? server->name : "");
     g_autofree char *tree_title = g_strdup_printf (" %s ", chat.team != NULL ? chat.team
                                                    : chat_many_servers () ? "Servers"
                                                    : chat.session != NULL ? "Channels" : "Core Team");
 
+    int hint_end = 0;
+
     if (chat_has_frames ())
     {
         chat_frame (WIDGET (chat.list), tree_title, tree_active);
         if (chat_main_visible ())
+        {
+            const WRect *feed = &WIDGET (chat.feed)->rect;
+            const int glyph_x = 2 + str_term_width1 (name);
+
             chat_frame (WIDGET (chat.feed), title, channel_active);
+            // The sign of a status in its color, where the title is whole
+            if (glyph != NULL && str_term_width1 (title) <= feed->cols)
+            {
+                tty_gotoyx (feed->y - 1, feed->x + glyph_x);
+                tty_setcolor (chat.status_colors[status]);
+                tty_print_string (glyph);
+            }
+        }
         if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
         {
             g_autofree char *back = keymap_hint (chat_map, CK_Cancel, ": ", "Back");
@@ -208,7 +244,15 @@ chat_lines (void)
             tty_setcolor (EDITOR_FRAME_COLOR);
             tty_gotoyx (other->y + other->lines, other->x);
             tty_print_string (str_trunc (hint, other->cols));
+            hint_end = other->x + str_term_width1 (hint) + 1;
         }
+        // The pane that cannot be written in has the key for it there first.
+        if (chat_main_visible () && !chat.showing_threads)
+            chat_draw_typing (&WIDGET (chat.feed)->rect, NULL,
+                              chat.split_thread && chat.thread_active ? hint_end : WIDGET (chat.feed)->rect.x);
+        if (widget_get_state (WIDGET (chat.thread_feed), WST_VISIBLE))
+            chat_draw_typing (&WIDGET (chat.thread_feed)->rect, chat.thread_id,
+                              chat.split_thread && !chat.thread_active ? hint_end : WIDGET (chat.thread_feed)->rect.x);
     }
     else
     {
@@ -328,6 +372,9 @@ chat_layout (void)
     if (list_visible)
         widget_set_size (WIDGET (chat.list), r->y + header + border, r->x + border,
                          full_lines, list_cols);
+    // The statuses stand at its right edge.
+    if (list_visible && chat.tree != NULL && list_cols != chat.tree_cols)
+        chat_tree_refresh (chat_tree_current ());
     widget_set_visibility (WIDGET (chat.files), files_visible);
     if (files_visible)
         widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
@@ -363,7 +410,11 @@ chat_layout (void)
     {
         WTabset *tabs = chat.showing_threads ? chat.thread_tabs : chat.tabs;
         const int width = tabset_get_row_width (tabs);
-        const int title = str_term_width1 (chat_channel_title ()) + 3;
+        const person_status_t status = chat.showing_threads || chat.channel == NULL
+            ? PERSON_UNKNOWN : chat_channel_status (chat.channel);
+        // with the status after it, as " ● away"
+        const int title = str_term_width1 (chat_channel_title ()) + 3
+            + (status != PERSON_UNKNOWN ? 3 + str_term_width1 (chat_status_name (status)) : 0);
         const gboolean fits = main_visible && border != 0 && title + width + 1 <= main_cols;
 
         widget_set_visibility (WIDGET (chat.tabs), fits && tabs == chat.tabs);
@@ -622,6 +673,7 @@ void
 chat_load_colors (void)
 {
     chat_hints_load_colors ();
+    chat_status_load_colors ();
     const int current = skin_color ("chatcurrent", -1);
 
     chat.title_color = skin_color_on_plain ("chattitle", EDITOR_BOLD_COLOR);
@@ -636,6 +688,13 @@ chat_load_colors (void)
                                     NULL, 0 };
 
         chat.unread_color = skin_color ("chatunread", tty_try_alloc_color_pair (&yellow, FALSE));
+    }
+    // The other ones grey
+    {
+        tty_color_pair_t gray = { (char *) "gray", (char *) tty_color_pair_background (EDITOR_NORMAL_COLOR),
+                                  NULL, 0 };
+
+        chat.quiet_color = skin_color ("chatunreadquiet", tty_try_alloc_color_pair (&gray, FALSE));
     }
     // Magenta for a channel with an alert of its own
     {

@@ -540,6 +540,10 @@ chat_execute (long command)
         chat_pick_emoji ();
         return MSG_HANDLED;
 
+    case CK_ChatMyStatus:
+        chat_my_status ();
+        return MSG_HANDLED;
+
     case CK_ChatThreads:
         chat_go_to_threads ();
         return MSG_HANDLED;
@@ -816,12 +820,19 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_PASTE:
         // A paste moves the cursor past the word the list was made for.
         chat_hints_hide ();
-        return chat.showing_md || widget_get_state (WIDGET (chat.menu), WST_FOCUSED)
-            ? MSG_HANDLED : send_message (chat.area, NULL, MSG_PASTE, parm, data);
+        if (chat.showing_md || widget_get_state (WIDGET (chat.menu), WST_FOCUSED))
+            return MSG_HANDLED;
+        {
+            const cb_ret_t pasted = send_message (chat.area, NULL, MSG_PASTE, parm, data);
+
+            chat_typed ();
+            return pasted;
+        }
 
     case MSG_POST_KEY:
         // What is typed may be completed: @people, ~channels and :emoji:.
         chat_hints_update ();
+        chat_typed ();
         return MSG_HANDLED;
 
     case MSG_KEY:
@@ -951,6 +962,7 @@ chat_run (void)
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     chat_load_colors ();
     threads_list_apply_skin (chat.threads, chat.unread_color);
+    members_table_set_look (chat.members, chat_status_glyph, chat.status_colors);
     textarea_set_placeholder (chat.area, _ ("Message"));
     chat.menu = chat_menu_add (chat.dlg);
     widget_want_tab (WIDGET (chat.dlg), TRUE);
@@ -996,12 +1008,14 @@ chat_run (void)
         chat_show_feed ();
     }
     widget_select (WIDGET (chat.area));
+    chat_presence_start ();
     chat_title_begin ();
     chat_show_unread ();
     // The terminal tells when its window loses the focus: what comes then is not read.
     tty_report_focus ();
 
     (void) dlg_run (chat.dlg);
+    chat_presence_stop ();
     chat_title_end ();
     if (chat.channel_timer >= 0)
     {

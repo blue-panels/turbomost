@@ -60,6 +60,7 @@ static const item_t view_items[] = {
     { N_ ("Ne&w messages"), CK_ChatNewMessages },
 };
 static const item_t options_items[] = {
+    { N_ ("&My status..."), CK_ChatMyStatus },
     { N_ ("&Skin..."), CK_ChatSkin },
     { N_ ("&Learn keys..."), CK_LearnKeys },
 };

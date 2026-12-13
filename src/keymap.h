@@ -38,6 +38,7 @@ enum
     CK_ChatReact,
     CK_ChatThreads,
     CK_ChatFollow,
+    CK_ChatMyStatus,
 };
 
 extern const global_keymap_t *chat_map;

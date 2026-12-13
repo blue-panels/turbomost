@@ -16,6 +16,7 @@
 #define WS_MAX_MESSAGE (1024 * 1024)
 #define WS_MAX_EVENTS 512
 #define WS_POLL_MS 250
+#define WS_MAX_OUTGOING 16
 
 typedef struct
 {
@@ -36,6 +37,7 @@ struct ws_worker_t
     GCond stopped;
     gint stopping;
     GQueue events;
+    GQueue outgoing;  // texts to be sent
 };
 
 static void
@@ -188,6 +190,26 @@ ws_send_frame (ws_worker_t *worker, CURL *easy, int fd, const char *text, unsign
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Send what waits. FALSE if the connection is broken */
+static gboolean
+ws_send_waiting (ws_worker_t *worker, CURL *easy, int fd)
+{
+    while (TRUE)
+    {
+        g_autofree char *text = NULL;
+
+        g_mutex_lock (&worker->lock);
+        text = g_queue_pop_head (&worker->outgoing);
+        g_mutex_unlock (&worker->lock);
+        if (text == NULL)
+            return TRUE;
+        if (!ws_send_frame (worker, easy, fd, text, HTTP_CURLWS_TEXT))
+            return FALSE;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 ws_receive (ws_worker_t *worker, CURL *easy, int fd)
 {
@@ -202,7 +224,11 @@ ws_receive (ws_worker_t *worker, CURL *easy, int fd)
         const http_curl_ws_frame_t *frame = NULL;
         size_t received = 0;
         const gint64 now = g_get_monotonic_time ();
-        CURLcode code = worker->curl->curl_ws_recv (easy, buffer, sizeof (buffer), &received, &frame);
+        CURLcode code;
+
+        if (!ws_send_waiting (worker, easy, fd))
+            break;
+        code = worker->curl->curl_ws_recv (easy, buffer, sizeof (buffer), &received, &frame);
 
         if (code == HTTP_CURLE_AGAIN)
         {
@@ -311,6 +337,10 @@ ws_run (gpointer data)
                 && fd >= 0 && ws_send_frame (worker, easy, fd, worker->challenge, HTTP_CURLWS_TEXT))
             {
                 connected = g_get_monotonic_time ();
+                // What was for the connection before is late.
+                g_mutex_lock (&worker->lock);
+                g_queue_clear_full (&worker->outgoing, g_free);
+                g_mutex_unlock (&worker->lock);
                 ws_receive (worker, easy, fd);
             }
             curl->curl_easy_cleanup (easy);
@@ -388,6 +418,22 @@ ws_worker_new (const char *url, const char *challenge, ws_notify_fn notify, void
 /* --------------------------------------------------------------------------------------------- */
 
 void
+ws_worker_send (ws_worker_t *worker, const char *text)
+{
+    if (worker == NULL)
+        return;
+
+    g_mutex_lock (&worker->lock);
+    if (text == NULL)
+        g_queue_clear_full (&worker->outgoing, g_free);
+    else if (g_queue_get_length (&worker->outgoing) < WS_MAX_OUTGOING)
+        g_queue_push_tail (&worker->outgoing, g_strdup (text));
+    g_mutex_unlock (&worker->lock);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
 ws_worker_stop (ws_worker_t *worker)
 {
     if (worker == NULL)
@@ -413,6 +459,7 @@ ws_worker_free (ws_worker_t *worker)
     close (worker->pipe[0]);
     close (worker->pipe[1]);
     g_queue_clear_full (&worker->events, ws_notification_free);
+    g_queue_clear_full (&worker->outgoing, g_free);
     g_cond_clear (&worker->stopped);
     g_mutex_clear (&worker->lock);
     g_free (worker->url);

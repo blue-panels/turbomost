@@ -27,6 +27,8 @@ typedef enum
     MM_COMMANDS_CAME,   // the slash commands asked for
     MM_COMMAND_FAILED,  // one that was not run
     MM_GOTO,            // a command leads somewhere
+    MM_STATUSES_CHANGED, // who is here
+    MM_TYPING,          // who is typing
     MM_THREADS_CHANGED, // the threads followed, or what is not read in them
     MM_LOCATED,        // where a message asked for is, or that it is not to be found
     MM_POST,
@@ -107,6 +109,21 @@ gboolean mm_session_command (mm_session_t *session, channel_t *channel, const ch
 const mm_refused_t *mm_session_refused (const mm_session_t *session);
 /* The address MM_GOTO tells of: a whole one, or one of the server that begins with a slash */
 const char *mm_session_goto (const mm_session_t *session);
+/* Who is here: PERSON_UNKNOWN for a bot, or for one not asked about */
+person_status_t mm_session_person_status (const mm_session_t *session, const char *id);
+person_status_t mm_session_own_status (const mm_session_t *session);
+/* Ask about the user and those written to: once in a minute, or @now. MM_STATUSES_CHANGED tells of
+   news. FALSE if it is not time to, or they are asked about already */
+gboolean mm_session_load_statuses (mm_session_t *session, gboolean now);
+/* The same for the members of a channel, at once */
+void mm_session_load_member_statuses (mm_session_t *session, channel_t *channel);
+/* FALSE if it cannot be asked now */
+gboolean mm_session_set_status (mm_session_t *session, person_status_t status);
+/* The names of those typing in a channel, or in a thread of it; they are the session's */
+GPtrArray *mm_session_typing (mm_session_t *session, const channel_t *channel, const char *root_id);
+gboolean mm_session_anyone_typing (mm_session_t *session);
+/* Tell the others that the user types; once in a few seconds, however often it is called */
+void mm_session_send_typing (mm_session_t *session, const channel_t *channel, const char *root_id);
 /* Ask for the threads the user follows, the newest ones. MM_THREADS_CHANGED tells of them. */
 void mm_session_load_threads (mm_session_t *session);
 /* thread_t, the newest first; NULL where the server has none */

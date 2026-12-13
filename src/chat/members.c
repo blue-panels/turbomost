@@ -12,6 +12,7 @@ chat_members_update (void)
     g_autofree char *count = NULL;
 
     members_table_update (chat.members, chat.channel);
+    chat_members_statuses ();
     if (members_table_count () != 0)
         count = g_strdup_printf ("%d", members_table_count ());
     tabset_set_note (chat.tabs, CHAT_TAB_MEMBERS, count);
@@ -27,6 +28,8 @@ chat_members_changed (const channel_t *channel)
     if (channel != chat.channel)
         return;
     chat_members_update ();
+    if (chat.session != NULL && chat.channel != NULL)
+        mm_session_load_member_statuses (chat.session, chat.channel);
     // The members asked for to complete @ have come.
     chat_hints_update ();
     widget_draw (WIDGET (chat.dlg));

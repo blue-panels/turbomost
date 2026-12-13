@@ -74,6 +74,7 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         if (server->online)
         {
             mm_session_load_threads (server->session);
+            (void) mm_session_load_statuses (server->session, TRUE);
             // A channel not loaded is not asked for again, and the thread open may be of one.
             if (server->session == chat.session && chat.channel != NULL && chat.thread_id != NULL
                 && !chat.channel->loaded)
@@ -108,7 +109,11 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
 
         server->listed = channels->len != 0;
         if (changed)
+        {
             chat_update_channels (server);
+            // There may be someone new in them.
+            (void) mm_session_load_statuses (server->session, TRUE);
+        }
         if (gone && chat.showing_threads)
             chat_set_thread (NULL);
         else if (chat.showing_threads)
@@ -169,6 +174,11 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat.notice = _ ("The server did not allow it, or there is no connection.");
         widget_idle (WIDGET (chat.dlg), TRUE);
     }
+    if (event == MM_STATUSES_CHANGED)
+        chat_statuses_changed ();
+    // Most of it is in channels that are not shown: nothing is drawn for those.
+    if (event == MM_TYPING && !chat_typing_changed ())
+        return;
     if (event == MM_COMMANDS_CAME && server->session == chat.session)
         chat_hints_again ();
     if (event == MM_COMMAND_FAILED)

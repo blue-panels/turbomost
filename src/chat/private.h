@@ -106,6 +106,7 @@ typedef struct
     int channel_timer;
     int composer_lines;
     int tree_width;
+    int tree_cols;     // the rows of the tree are made for
     int resize_start;
     int resize_size;
     chat_resize_t resize;
@@ -123,6 +124,8 @@ typedef struct
     dlg_colors_t button_colors;
     int title_color;
     int unread_color;   // of the count of messages not read before a channel
+    int quiet_color;    // of the count of those not written to the user
+    int status_colors[PERSON_STATUSES];
     int alert_color;    // of the name of a channel with an alert of its own
     gboolean showing_md;
     gboolean showing_log;
@@ -258,6 +261,7 @@ notify_t chat_common_rule (void);
 void chat_update_channels (chat_server_t *server);
 gint64 chat_personal_count (const channel_t *channel);
 const char *chat_count_glyph (gint64 count);
+const char *chat_quiet_count_glyph (gint64 count);
 void chat_show_unread (void);
 void chat_title_begin (void);
 void chat_title_end (void);
@@ -273,6 +277,21 @@ void chat_view_file (const char *path);
 void chat_open_file (const char *file_id);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);
+
+/* presence.c */
+person_status_t chat_channel_status (const channel_t *channel);
+const char *chat_status_glyph (person_status_t status);
+const char *chat_status_name (person_status_t status);
+void chat_status_load_colors (void);
+void chat_members_statuses (void);
+void chat_load_statuses (void);
+void chat_statuses_changed (void);
+char *chat_typing_text (const char *root_id);
+gboolean chat_typing_changed (void);
+void chat_typed (void);
+void chat_my_status (void);
+void chat_presence_start (void);
+void chat_presence_stop (void);
 
 /* threads.c */
 const GPtrArray *chat_threads_of (const chat_server_t *server);

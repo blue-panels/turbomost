@@ -309,6 +309,23 @@ chat_place_button (WButton *button, int x, gboolean framed)
     return left - 1;
 }
 
+/* F3 views the file in the list of files, and opens the thread elsewhere: its label tells which. */
+static void
+chat_keybar_files (gboolean files)
+{
+    static int shown = -1;
+
+    if (chat.keybar == NULL || shown == (int) files)
+        return;
+    shown = (int) files;
+    for (int key = 1; key <= BUTTONBAR_LABELS_NUM; key++)
+        if (keybind_lookup_keymap_command (chat_map, KEY_F (key)) == CK_ChatThread)
+            buttonbar_set_label (chat.keybar, key, files ? _ ("View") : _ ("Thread"), chat_map,
+                                 WIDGET (chat.dlg));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* --------------------------------------------------------------------------------------------- */
 
 void
@@ -387,6 +404,7 @@ chat_layout (void)
     threads_list_set_bar_on_frame (chat.threads, split);
     feed_set_bar_on_frame (chat.feed, split);
     widget_set_visibility (WIDGET (chat.files), files_visible);
+    chat_keybar_files (files_visible && !chat.thread_active);
     if (files_visible)
         widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
                          chat.thread_active ? full_lines : feed_lines, main_cols + (split ? 1 : 0));

@@ -1886,6 +1886,14 @@ def exercise_files(executable, skins):
         launcher = xclip.with_name("xdg-open")
         launcher.write_text('#!/bin/sh\necho "$@" >> "$HOME/opened"\n', encoding="utf-8")
         launcher.chmod(0o700)
+        # The viewer in the terminal, which has the screen until it ends
+        viewed = Path(home) / "viewed"
+        viewer = xclip.with_name("mcommander")
+        viewer.write_text('#!/bin/sh\n[ "$1" = --help ] && { echo "  --browse=<archive>"; exit 0; }\n'
+                          'printf "%s|" "$@" >> "$HOME/viewed"\nprintf "VIEWER ON SCREEN"\nsleep 0.5\n'
+                          'touch "$HOME/viewer-done"\n',
+                          encoding="utf-8")
+        viewer.chmod(0o700)
         chat = Chat(executable, skins, 80, 24, home)
         screen = lambda: "\n".join(chat.screen.display)
 
@@ -1958,8 +1966,15 @@ def exercise_files(executable, skins):
             row = next(y for y, line in enumerate(chat.screen.display) if "a document.pdf" in line)
             assert chat.screen.buffer[row][chat.cell_column(row, "document")].underscore
             chat.click(chat.cell_column(row, "document") + 1, row + 1)
-            chat.until(lambda: opened.exists() and "a document.pdf" in opened.read_text(),
-                       "The document did not open")
+            # In the viewer in the terminal, not in another program; the screen comes back after it.
+            chat.until(lambda: viewed.exists() and viewed.read_text().startswith("-v|")
+                       and viewed.read_text().endswith("a document.pdf|"), "The document was not viewed")
+            done = Path(home) / "viewer-done"
+            chat.until(done.exists, "The viewer did not end")
+            chat.until(lambda: "VIEWER ON SCREEN" not in screen() and "a document.pdf" in screen(),
+                       "The screen did not come back")
+            chat.settle(0.3)
+            assert not opened.exists()
 
             # The tab of files
             chat.click(30, 21)
@@ -1974,19 +1989,34 @@ def exercise_files(executable, skins):
             chat.until(lambda: "words only" not in chat.text("feed"), "The messages are still there")
 
             # A click and Enter open a file, letters filter the names.
-            opened.unlink()
+            viewed.unlink()
+            done.unlink()
             chat.click(30, 4)
-            chat.until(lambda: opened.exists() and "a document.pdf" in opened.read_text(),
+            chat.until(lambda: viewed.exists() and "a document.pdf" in viewed.read_text(),
                        "A click did not open the file")
+            # The keys typed while the viewer has the screen are its own.
+            chat.until(done.exists, "The viewer did not end")
+            chat.settle(0.3)
+            shown("From")
             chat.send("scn")
             shown("a document.pdf", False)
             shown("screen")
-            opened.unlink()
             chat.send("\r")
             chat.until(lambda: opened.exists() and "screenshot-" in opened.read_text(),
                        "Enter did not open the file filtered")
             chat.send("\x1b")
             shown("a document.pdf")
+
+            # F3 views the file in the viewer, with no question, and the list stays.
+            assert "3View" in chat.screen.display[-1], chat.screen.display[-1]
+            viewed.unlink()
+            done.unlink()
+            chat.send("\x1bOH\x1bOR")
+            chat.until(lambda: viewed.exists() and viewed.read_text().endswith("a document.pdf|"),
+                       "F3 did not view the file")
+            chat.until(done.exists, "The viewer did not end")
+            chat.settle(0.3)
+            shown("From")
 
             # From a file to its message
             chat.send("\x1bOH\x1b[15~")
@@ -2077,6 +2107,32 @@ def exercise_files(executable, skins):
             time.sleep(0.3)
             chat.size(80, 24)
             shown("10Quit")
+
+            # F3 on an archive goes into it, in one panel of mcommander.
+            for _ in range(3):
+                if "Thread |" not in screen() and "From" not in screen():
+                    break
+                chat.send("\x1b")
+                chat.settle(0.3)
+            shown("Thread |", False)
+            archive = Path(home) / "logs.zip"
+            archive.write_bytes(b"PK\x05\x06" + bytes(18))
+            clip = Path(home) / "clip"  # the name went to the one of the program meanwhile
+            clipboard({"text+uri-list": archive.as_uri().encode() + b"\r\n", "text+plain": b"path"})
+            chat.click(30, 21)
+            chat.send("\x16")
+            shown("logs.zip")
+            chat.send("\r")
+            chat.until(lambda: "logs.zip (" in chat.text("feed"), "The archive was not sent")
+            chat.send("\x1bf")
+            shown("logs.zip")
+            viewed.unlink()
+            done.unlink()
+            # The newest file is the first; a click would open it with a question.
+            chat.send("\x1bOH\x1bOR")
+            chat.until(lambda: viewed.exists() and viewed.read_text().startswith("--browse=")
+                       and viewed.read_text().endswith("logs.zip|"), "F3 did not browse the archive")
+            chat.until(done.exists, "The viewer did not end")
             chat.finish()
         finally:
             chat.close()

@@ -384,7 +384,7 @@ chat_help (void)
         { CK_ChatNewLine, N_ ("Add a line") },
         { CK_Edit, N_ ("Edit the selected or the last message") },
         { CK_Up, N_ ("Edit the last message if the input is empty") },
-        { CK_ChatThread, N_ ("Open the thread of the message") },
+        { CK_ChatThread, N_ ("Open the thread of the message; in the list of files, view the file") },
         { CK_ChatReply, N_ ("Reply to the selected message") },
         { CK_ChatPaste, N_ ("Paste a picture, files or text") },
         { CK_ChatAttach, N_ ("Attach a file") },
@@ -642,10 +642,27 @@ chat_execute (long command)
         chat_reply (feed);
         return MSG_HANDLED;
 
+    case CK_ChatViewFile:
+    {
+        const files_row_t *row = widget_get_state (WIDGET (chat.files), WST_VISIBLE)
+            ? files_table_current (chat.files) : NULL;
+
+        if (row != NULL)
+            chat_open_file (row->file_id, FALSE);
+        else
+            message (0, _ ("View file"), "%s", _ ("Select a file in the list of files first."));
+        return MSG_HANDLED;
+    }
+
     case CK_ChatThread:
+        // In the list of files the key views the file, as F3 does in a commander; Open thread of the
+        // menu goes to its message, as F5 does.
         if (widget_get_state (WIDGET (chat.files), WST_VISIBLE) && !chat.thread_active)
         {
-            chat_go_to_file_post ();
+            if (chat.from_menu)
+                chat_go_to_file_post ();
+            else
+                (void) chat_execute (CK_ChatViewFile);
             return MSG_HANDLED;
         }
         if (!widget_get_state (WIDGET (chat.feed), WST_VISIBLE))
@@ -787,7 +804,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             const files_row_t *row = files_table_current (chat.files);
 
             if (parm == CK_Enter && row != NULL)
-                chat_open_file (row->file_id);
+                chat_open_file (row->file_id, TRUE);
             else if (chat.session != NULL && chat.tab == CHAT_TAB_FILES
                      && table_get_current (chat.files) + 3 >= files_table_count ())
                 mm_session_older (chat.session, chat.channel);
@@ -796,7 +813,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
             && parm == FEED_NOTIFY_FILE)
         {
-            chat_open_file (data);
+            chat_open_file (data, TRUE);
             return MSG_HANDLED;
         }
         if (parm == FEED_NOTIFY_SCROLL
@@ -840,8 +857,13 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     case MSG_ACTION:
         if (sender == WIDGET (chat.keybar) || sender == WIDGET (chat.menu))
         {
+            cb_ret_t result;
+
             chat_resume ();
-            return chat_execute (parm);
+            chat.from_menu = sender == WIDGET (chat.menu);
+            result = chat_execute (parm);
+            chat.from_menu = FALSE;
+            return result;
         }
         return dlg_default_callback (w, sender, msg, parm, data);
 

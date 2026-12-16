@@ -40,6 +40,7 @@ enum
     CK_ChatFollow,
     CK_ChatMyStatus,
     CK_ChatMarkUnread,
+    CK_ChatViewFile,
 };
 
 extern const global_keymap_t *chat_map;

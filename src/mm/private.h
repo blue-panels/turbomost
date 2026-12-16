@@ -58,6 +58,10 @@ typedef enum
     MM_CHANNEL_USERS,  // the members of a channel, a page at a time
     MM_OUTSIDERS,      // the people of the team not in a channel, by a word of their names
     MM_UNREAD,         // a channel not read from a message on
+    MM_SCHEDULED,      // the messages to be sent later, of a team
+    MM_SCHEDULE,       // one more of them
+    MM_RESCHEDULE,     // one of them changed
+    MM_UNSCHEDULE,     // one of them taken away
 } mm_operation_t;
 
 typedef struct
@@ -68,6 +72,8 @@ typedef struct
     char *team_id;
     char *post_id;
     char *reaction;    // the name of it
+    char *scheduled_id; // of a message sent now in place of later: it goes once this one is sent
+    GPtrArray *files;   // post_file_t with their data, of a message put off, for its refusal
     gboolean unknown;  // the server does not know what was asked for
     gboolean denied;   // it will not give it another time either
     gint64 asked_at;   // the time of it
@@ -96,6 +102,7 @@ typedef struct
     post_t *post;
     GPtrArray *files;  // post_file_t
     GPtrArray *ids;    // of those on the server
+    gint64 schedule_at; // to be sent later by the server, then; 0 for now
 } mm_upload_t;
 
 /* Files have a lane of their own, for a long transfer not to hold the messages. */
@@ -172,6 +179,14 @@ struct mm_session_t
     gint64 commands_at;     // not to be asked for before, after a failure
     GHashTable *commands;   // of each team: GPtrArray of command_t, NULL while they are asked for
     mm_refused_t refused;
+    gboolean scheduled_on;   // the server sends messages later
+    GPtrArray *scheduled;    // scheduled_t by the time, NULL until they came
+    guint scheduled_asked;   // the last time they were asked for
+    guint scheduled_left;    // the teams whose answer did not come yet
+    gboolean scheduled_partial; // the answer of one of them did not come: none is taken as gone
+    gboolean scheduled_stale;   // to be asked for again once the server may be asked
+    GHashTable *scheduled_seen; // the IDs that came in the answers this time, or in events meanwhile
+    GHashTable *scheduled_gone; // the IDs taken away while the answers are on their way
     char *outsiders_of;     // "channel word" that outsiders are of, or are asked for
     GPtrArray *outsiders;   // member_t, NULL while they are asked for
     const char *go_to;
@@ -260,6 +275,18 @@ GPtrArray *mm_typing_new (void);
 gboolean mm_typing_over (mm_session_t *session, const char *channel_id, const char *root_id, const char *user_id);
 gboolean mm_ws_presence (mm_session_t *session, const char *event, JsonObject *root, JsonObject *data);
 void mm_typed (mm_session_t *session);
+
+/* scheduled.c */
+void mm_scheduled_config (mm_session_t *session, JsonObject *config);
+void mm_scheduled_load (mm_session_t *session);
+gboolean mm_scheduled_list (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+gboolean mm_scheduled_done (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+void mm_scheduled_failed (mm_session_t *session, const mm_job_t *job);
+/* One sent now in place of later goes from the server */
+void mm_scheduled_sent (mm_session_t *session, const char *id);
+gboolean mm_ws_scheduled (mm_session_t *session, const char *event, JsonObject *data);
+char *mm_scheduled_body (const char *id, const char *channel_id, const char *root_id, const char *message,
+                         const GPtrArray *file_ids, gint64 at_ms);
 
 /* commands.c */
 gboolean mm_commands_list (mm_session_t *session, const mm_job_t *job, JsonArray *array);

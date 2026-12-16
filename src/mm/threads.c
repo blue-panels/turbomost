@@ -159,8 +159,12 @@ mm_session_load_threads (mm_session_t *session)
         return;
     if (!session->threads_known)
         mm_queue (session, MM_CONFIG, g_strdup ("/config/client?format=old"), NULL, FALSE);
-    else if (session->threads_on)
-        mm_queue_threads (session);
+    else
+    {
+        if (session->threads_on)
+            mm_queue_threads (session);
+        mm_scheduled_load (session);
+    }
     mm_start_next (session);
 }
 
@@ -171,6 +175,7 @@ mm_threads_config (mm_session_t *session, JsonObject *object)
     const char *setting = mm_json_string (object, "CollapsedThreads");
 
     session->threads_known = TRUE;
+    mm_scheduled_config (session, object);
     session->threads_on = setting != NULL && *setting != '\0' && strcmp (setting, "disabled") != 0;
     if (session->threads_on)
     {

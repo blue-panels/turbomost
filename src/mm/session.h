@@ -31,6 +31,9 @@ typedef enum
     MM_STATUSES_CHANGED, // who is here
     MM_TYPING,          // who is typing
     MM_THREADS_CHANGED, // the threads followed, or what is not read in them
+    MM_SCHEDULED_CHANGED, // the messages to be sent later
+    MM_SCHEDULE_FAILED, // one could not be put off or changed: mm_session_refused() tells which
+    MM_SCHEDULE_KEPT,   // one sent now is still put off on the server, and would be sent again
     MM_LOCATED,        // where a message asked for is, or that it is not to be found
     MM_POST,
 } mm_event_t;
@@ -55,6 +58,7 @@ typedef struct
     const char *text;
     const char *root_id;  // of the thread it was written in, NULL for none
     gboolean unknown;     // the server has no such one
+    const GPtrArray *files; // post_file_t with their data, of a message not put off; NULL for none
 } mm_refused_t;
 
 /* A public channel or a user found */
@@ -106,6 +110,19 @@ gboolean mm_session_members_busy (const mm_session_t *session, const channel_t *
 /* The channel not read from @post on, and kept so while it is shown. FALSE if it cannot be asked now;
    MM_CHANNELS tells of the change. */
 gboolean mm_session_mark_unread (mm_session_t *session, channel_t *channel, const post_t *post);
+/* Whether the server sends messages later: it has the feature, and a license for it */
+gboolean mm_session_schedules (const mm_session_t *session);
+/* The messages to be sent later, scheduled_t by the time; NULL until they came */
+const GPtrArray *mm_session_scheduled (const mm_session_t *session);
+/* Put a message off until @at_ms, with its files sent first. FALSE if it cannot be asked now. */
+gboolean mm_session_schedule (mm_session_t *session, channel_t *channel, const char *message,
+                              const char *root_id, const GPtrArray *files, gint64 at_ms);
+/* Another text or time for one of them; FALSE if it cannot be asked now */
+gboolean mm_session_reschedule (mm_session_t *session, const char *id, const char *message, gint64 at_ms);
+/* Take one away; FALSE if it cannot be asked now */
+gboolean mm_session_unschedule (mm_session_t *session, const char *id);
+/* Send one now and take it away; FALSE if it cannot be asked now */
+gboolean mm_session_send_scheduled (mm_session_t *session, const char *id);
 /* The slash commands of a channel, command_t by name. NULL until they come, MM_COMMANDS_CAME tells
    of that */
 const GPtrArray *mm_session_commands (mm_session_t *session, const channel_t *channel);

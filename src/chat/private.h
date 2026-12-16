@@ -280,6 +280,28 @@ void chat_view_file (const char *path);
 /* Open a file: one that only the viewer in the terminal shows, viewed or saved as @ask asks, or
    viewed with no question */
 void chat_open_file (const char *file_id, gboolean ask);
+
+gboolean chat_tree_is_scheduled (const mctree_node_t *node, const chat_server_t **server);
+/* scheduled.c */
+/* A time to come asked for, with @button to take it; 0 for Cancel */
+gint64 chat_when_dialog (const char *title, const char *button, gint64 initial_ms);
+gboolean chat_schedule (const chat_server_t *server, channel_t *channel, const char *text, const char *root_id,
+                        const GPtrArray *files);
+/* Those kept here read again, their timer set and the tree drawn with them */
+void chat_scheduled_refresh (void);
+/* The list open, if any, shows them as they are now */
+void chat_scheduled_changed (void);
+void chat_scheduled_tick (void);
+void chat_scheduled_stop (void);
+/* Of a server, those of the server and those kept here; @errors tells whether one could not go */
+guint chat_scheduled_count (const chat_server_t *server, gboolean *errors);
+/* The list, of one server or of all for NULL */
+void chat_scheduled_window (const chat_server_t *server);
+gboolean chat_scheduled_quit_ok (void);
+void chat_scheduled_late (void);
+/* compose.c */
+void chat_send_later (void);
+void chat_schedule_failed (channel_t *channel, const char *root_id, const char *text, const GPtrArray *files);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);
 

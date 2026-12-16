@@ -273,6 +273,75 @@ chat_command_failed (channel_t *channel, const char *root_id, const char *text, 
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* A message the server did not put off goes back where it was written, or is told whole. */
+void
+chat_schedule_failed (channel_t *channel, const char *root_id, const char *text, const GPtrArray *files)
+{
+    // One of a channel there is no more is told of, not given back.
+    const gboolean back = text != NULL && channel != NULL && chat_give_back (channel, root_id, text);
+    // Its files go back to the composer they came from, unless it has others now.
+    const char *key = root_id != NULL ? root_id : channel == NULL ? NULL : channel->id != NULL ? channel->id
+                                                                                                : channel->name;
+
+    if (back && files != NULL && files->len != 0 && key != NULL && !g_hash_table_contains (chat.attached, key))
+    {
+        GPtrArray *copies = g_ptr_array_new_with_free_func (post_file_free);
+
+        for (guint i = 0; i < files->len; i++)
+        {
+            const post_file_t *file = g_ptr_array_index ((GPtrArray *) files, i);
+            post_file_t *copy = post_file_new (NULL, file->name, file->size);
+
+            copy->data = file->data != NULL ? g_bytes_ref (file->data) : NULL;
+            g_ptr_array_add (copies, copy);
+        }
+        g_hash_table_insert (chat.attached, g_strdup (key), copies);
+        chat_layout ();
+    }
+    g_autoptr (GString) all = g_string_new (_ ("The server did not schedule the message, or there is no connection."));
+
+    if (!back && text != NULL)
+    {
+        g_string_append_c (all, '\n');
+        chat_append_wrapped (all, text, MAX (20, COLS - 12));
+    }
+    g_free (chat.notice_text);
+    chat.notice_text = g_strdup (all->str);
+    // Not from here: a window would run inside the answer of the network.
+    chat.notice_title = _ ("Schedule message");
+    chat.notice = chat.notice_text;
+    widget_idle (WIDGET (chat.dlg), TRUE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The message being written, with its files, sent at a time asked for */
+void
+chat_send_later (void)
+{
+    g_autofree char *text = g_strchomp (textarea_get_text (chat.area));
+    GPtrArray *files = chat.edit_id == NULL ? chat_attached () : NULL;
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+    const chat_server_t *server = session != NULL ? chat_server_of_session (session) : NULL;
+
+    if (chat.edit_id != NULL)
+        message (0, _ ("Schedule message"), "%s", _ ("Finish the edit first."));
+    else if (chat.channel == NULL || (*text == '\0' && files == NULL))
+        message (0, _ ("Schedule message"), "%s", _ ("There is nothing to send."));
+    else if (*text == '/')
+        message (0, _ ("Schedule message"), "%s", _ ("A command cannot be sent later."));
+    else if (chat_schedule (server, chat.channel, text, chat.thread_active ? chat.thread_id : NULL, files))
+    {
+        if (files != NULL)
+            g_hash_table_remove (chat.attached, chat_composer_key ());
+        textarea_set_text (chat.area, "");
+        chat_layout ();
+        widget_draw (WIDGET (chat.dlg));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_run_command (const char *text)
 {

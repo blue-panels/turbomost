@@ -181,6 +181,26 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         return;
     if ((event == MM_COMMANDS_CAME || event == MM_OUTSIDERS_CAME) && server->session == chat.session)
         chat_hints_again ();
+    if (event == MM_SCHEDULED_CHANGED)
+    {
+        if (chat.tree != NULL)
+            chat_tree_build ();
+        chat_scheduled_changed ();
+    }
+    if (event == MM_SCHEDULE_KEPT)
+    {
+        // Not from here, as with the files below.
+        chat.notice_title = _ ("Scheduled message");
+        chat.notice = _ ("The message was sent, but the server did not take away the scheduled one:\n"
+                         "delete it in the list of the scheduled messages, or it is sent again.");
+        widget_idle (WIDGET (chat.dlg), TRUE);
+    }
+    if (event == MM_SCHEDULE_FAILED)
+    {
+        const mm_refused_t *refused = mm_session_refused (server->session);
+
+        chat_schedule_failed (channel, refused->root_id, refused->text, refused->files);
+    }
     if (event == MM_COMMAND_FAILED)
     {
         const mm_refused_t *refused = mm_session_refused (server->session);

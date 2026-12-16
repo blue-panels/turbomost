@@ -8,8 +8,9 @@
 static const char *
 mm_job_method (const mm_job_t *job)
 {
-    return job->operation == MM_EDIT || job->operation == MM_SET_STATUS || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
-            || job->operation == MM_UNREACT || job->operation == MM_UNFOLLOW
+    return job->operation == MM_EDIT || job->operation == MM_SET_STATUS || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW
+            || job->operation == MM_RESCHEDULE ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+            || job->operation == MM_UNREACT || job->operation == MM_UNFOLLOW || job->operation == MM_UNSCHEDULE
         ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
 }
@@ -24,6 +25,8 @@ mm_job_is_read (const mm_job_t *job)
         && job->operation != MM_REACT && job->operation != MM_UNREACT
         && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW && job->operation != MM_COMMAND
         && job->operation != MM_SET_STATUS && job->operation != MM_UNREAD
+        && job->operation != MM_SCHEDULE && job->operation != MM_RESCHEDULE && job->operation != MM_UNSCHEDULE
+        && job->operation != MM_SCHEDULED  // it holds nothing up
         && job->operation != MM_COMMANDS && job->operation != MM_STATUSES  // these hold nothing up
         && job->operation != MM_OUTSIDERS
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
@@ -66,6 +69,8 @@ mm_job_may_be_denied (const mm_job_t *job)
         || job->operation == MM_UNREAD
         || job->operation == MM_LOCATE || job->operation == MM_COMMANDS || job->operation == MM_COMMAND
         || job->operation == MM_OUTSIDERS
+        || job->operation == MM_SCHEDULED || job->operation == MM_SCHEDULE || job->operation == MM_RESCHEDULE
+        || job->operation == MM_UNSCHEDULE
         || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
@@ -102,6 +107,8 @@ mm_job_free (mm_job_t *job)
     g_free (job->team_id);
     g_free (job->post_id);
     g_free (job->reaction);
+    g_free (job->scheduled_id);
+    g_clear_pointer (&job->files, g_ptr_array_unref);
     g_free (job->channel_id);
     g_free (job->notice);
     g_free (job->edit_base);
@@ -180,6 +187,17 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
     }
     if (job->operation == MM_COMMANDS)
         mm_commands_failed (session, job);
+    if (job->operation == MM_SCHEDULE || job->operation == MM_RESCHEDULE || job->operation == MM_UNSCHEDULE
+        || job->scheduled_id != NULL)
+        mm_scheduled_failed (session, job);
+    // A list that will not come is not waited for.
+    if (job->operation == MM_SCHEDULED && job->search == session->scheduled_asked && session->scheduled_left > 0)
+    {
+        session->scheduled_partial = TRUE;
+        // Those of the other teams came: they are shown.
+        if (--session->scheduled_left == 0)
+            session->notify (MM_SCHEDULED_CHANGED, NULL, session->notify_data);
+    }
     // None, not asked for again with this word
     if (job->operation == MM_OUTSIDERS && session->outsiders_of != NULL
         && g_strcmp0 (job->notice, session->outsiders_of) == 0)
@@ -230,7 +248,16 @@ mm_file_job_free (mm_file_job_t *job)
 static void
 mm_file_job_failed (mm_session_t *session, mm_file_job_t *job)
 {
-    if (job->upload != NULL)
+    if (job->upload != NULL && job->upload->schedule_at != 0)
+    {
+        // Its text goes back to the one who wrote it.
+        session->refused = (mm_refused_t) { job->upload->post->text, job->upload->post->root_id, FALSE,
+                                            job->upload->files };
+        session->notify (MM_SCHEDULE_FAILED, job->upload->channel, session->notify_data);
+        session->refused = (mm_refused_t) { 0 };
+        post_free (job->upload->post);
+    }
+    else if (job->upload != NULL)
     {
         job->upload->post->delivery = POST_FAILED;
         session->notify (MM_POST, job->upload->channel, session->notify_data);
@@ -304,6 +331,20 @@ mm_file_done (mm_session_t *session, const http_response_t *response)
             g_ptr_array_add (upload->ids, id);
         if (ok && upload->ids->len < upload->files->len)
             g_queue_push_head (&session->file_queue, g_steal_pointer (&job));
+        else if (ok && upload->schedule_at != 0)
+        {
+            post_t *post = upload->post;
+            mm_job_t *schedule = mm_queue (session, MM_SCHEDULE, g_strdup ("/posts/schedule"),
+                                           mm_scheduled_body (NULL, upload->channel->id, post->root_id,
+                                                              post->text, upload->ids, upload->schedule_at),
+                                           FALSE);
+
+            schedule->channel = upload->channel;
+            schedule->files = g_ptr_array_ref (upload->files);
+            schedule->notice = g_strdup (post->text);
+            schedule->post_id = g_strdup (post->root_id);
+            post_free (g_steal_pointer (&upload->post));
+        }
         else if (ok)
         {
             const post_t *post = upload->post;
@@ -352,6 +393,9 @@ mm_request_done (mm_session_t *session, http_response_t *response)
     parser = mm_json_response (response, &error);
     ok = parser != NULL && mm_result (session, job, json_parser_get_root (parser));
     g_clear_object (&parser);
+    // Sent now in place of later: only then is the one put off taken away.
+    if (ok && job->scheduled_id != NULL && job->operation == MM_SEND)
+        mm_scheduled_sent (session, job->scheduled_id);
 
     if (!ok)
     {
@@ -444,6 +488,13 @@ mm_start_next (mm_session_t *session)
 {
     if (session->active != NULL || !mm_available (session))
         return;
+    // A list put off while the server was not to be asked
+    if (session->scheduled_stale && session->ready)
+    {
+        // It starts the next request itself.
+        mm_scheduled_load (session);
+        return;
+    }
 
     while (!g_queue_is_empty (&session->queue))
     {
@@ -586,6 +637,8 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->typing = mm_typing_new ();
     session->team_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->commands = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_commands_free);
+    session->scheduled_seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->scheduled_gone = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->threads = g_ptr_array_new_with_free_func (thread_free);
     session->asked = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, mm_asked_free);
     session->notify = notify;
@@ -622,6 +675,10 @@ mm_session_free (mm_session_t *session)
     g_hash_table_unref (session->asked);
     g_ptr_array_unref (session->threads);
     g_hash_table_unref (session->commands);
+    g_hash_table_unref (session->scheduled_seen);
+    g_hash_table_unref (session->scheduled_gone);
+    if (session->scheduled != NULL)
+        g_ptr_array_unref (session->scheduled);
     g_free (session->outsiders_of);
     if (session->outsiders != NULL)
         g_ptr_array_unref (session->outsiders);

@@ -1389,6 +1389,104 @@ def exercise_presence(executable, skins):
             chat.close()
 
 
+def exercise_scheduled(executable, skins):
+    """Messages sent later: the time in fields with a mask, the list, and the demo sending them."""
+    with tempfile.TemporaryDirectory() as home:
+        chat = Chat(executable, skins, 120, 40, home)
+        screen = lambda: "\n".join(chat.screen.display)
+
+        def shown(text, present=True):
+            chat.until(lambda: (text in screen()) == present,
+                       f"{text!r} is {'not ' if present else ''}on the screen")
+
+        def menu(name, letter, item):
+            chat.click(chat.cell_column(0, name) + 1, 1)
+            shown(item)
+            chat.send(letter)
+
+        def field(name):
+            # Not there for a moment while the window is drawn again
+            row = next((line for line in chat.screen.display if "Time:" in line and name in line), None)
+            return row[row.index(name) + len(name):].split()[0] if row is not None else ""
+
+        try:
+            chat.header("# general")
+            chat.send("later text")
+            chat.expect("input", "later text")
+            menu("Message", "l", "Schedule message...")
+            shown("Time:")
+            assert "Date:" in screen()
+            # From now, and tomorrow in the morning of the setting
+            assert all(b in screen() for b in ("[ +15m ]", "[ +1h ]", "[ +1d ]", "[ Tom 09:00 ]")), screen()
+            # The time now under the fields, to be seen against the one chosen
+            assert re.search(r"Now: +\d+ \w+ \d{4}, \d\d:\d\d", screen()), screen()
+            assert re.search(r"Will send: +\d+ \w+ \d{4}, \d\d:\d\d", screen()), screen()
+            # Digits only, in their bounds: no hour begins with 3, and a minute is 59 at most.
+            chat.send("0930")
+            chat.until(lambda: field("Time:") == "09:30", "The time was not typed")
+            chat.send("\x1bOH3")
+            chat.settle(0.3)
+            assert field("Time:") == "09:30", field("Time:")
+            # A day gone by is not taken.
+            chat.send("\t01012020")
+            chat.until(lambda: field("Date:") == "01.01.2020", "The date was not typed")
+            shown("This time has passed.")
+            chat.send("\r")
+            chat.settle(0.3)
+            assert "Time:" in screen()
+            # There is no 31st of February.
+            chat.send("\x1bOH31022099")
+            shown("There is no such day.")
+            chat.send("\x1bOH01")
+            shown("Feb 2099, 09:30")
+            # The arrows carry: the last minute of a day and one more is the next day.
+            chat.send("\x1b[Z\x1bOH2359")
+            chat.until(lambda: field("Time:") == "23:59", "The time was not typed")
+            chat.send("\x1bOD\x1b[A")
+            chat.until(lambda: field("Time:") == "00:00" and field("Date:") == "02.02.2099",
+                       "The minute did not carry to the next day")
+            chat.send("\r")
+            shown("Time:", False)
+            chat.until(lambda: "later text" not in chat.text("input"), "The composer was not emptied")
+            shown("Scheduled")
+
+            # The list: another text, then sent now
+            menu("View", "h", "Scheduled messages")
+            shown("Scheduled messages")
+            shown("later text")
+            assert "local" in screen()
+            chat.send("\r")
+            shown("Scheduled message")
+            chat.send("new ")
+            chat.send("\t\r")
+            shown("new later text")
+            chat.send("\x1b[15~")
+            shown("No scheduled messages")
+            chat.send("\x1b")
+            shown("Scheduled messages", False)
+            chat.expect("feed", "new later text")
+
+            # One more, taken away from the list
+            chat.send("gone")
+            chat.expect("input", "gone")
+            menu("Message", "l", "Schedule message...")
+            shown("Time:")
+            chat.send("\r")
+            shown("Time:", False)
+            menu("View", "h", "Scheduled messages")
+            shown("gone")
+            chat.send("\x1b[19~")
+            shown("Delete the scheduled message?")
+            chat.send("\r")
+            shown("No scheduled messages")
+            chat.send("\x1b")
+            shown("Scheduled messages", False)
+            assert "gone" not in chat.text("feed")
+            chat.finish()
+        finally:
+            chat.close()
+
+
 def exercise_threads(executable, skins):
     """The threads followed: their list in place of the messages, and one of them beside it."""
     with tempfile.TemporaryDirectory() as home:
@@ -2574,6 +2672,8 @@ if __name__ == "__main__":
         exercise_alert(program, sys.argv[2])
     elif sys.argv[3] == "--react":
         exercise_react(program, sys.argv[2])
+    elif sys.argv[3] == "--scheduled":
+        exercise_scheduled(program, sys.argv[2])
     elif sys.argv[3] == "--threads":
         exercise_threads(program, sys.argv[2])
     elif sys.argv[3] == "--commands":

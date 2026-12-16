@@ -466,6 +466,8 @@ chat_execute (long command)
         return MSG_HANDLED;
 
     case CK_Quit:
+        if (!chat_scheduled_quit_ok ())
+            return MSG_HANDLED;
         chat.dlg->ret_value = B_CANCEL;
         dlg_close (chat.dlg);
         return MSG_HANDLED;
@@ -640,6 +642,14 @@ chat_execute (long command)
         if (!widget_get_state (WIDGET (feed), WST_VISIBLE))
             return MSG_NOT_HANDLED;
         chat_reply (feed);
+        return MSG_HANDLED;
+
+    case CK_ChatSchedule:
+        chat_send_later ();
+        return MSG_HANDLED;
+
+    case CK_ChatScheduled:
+        chat_scheduled_window (NULL);
         return MSG_HANDLED;
 
     case CK_ChatViewFile:
@@ -1063,8 +1073,14 @@ chat_run (void)
     chat_show_unread ();
     // The terminal tells when its window loses the focus: what comes then is not read.
     tty_report_focus ();
+    // The messages kept here that this program sends later
+    // The question of those that are late comes before the timer, which would send them.
+    if (chat.servers->len != 0)
+        chat_scheduled_late ();
+    chat_scheduled_refresh ();
 
     (void) dlg_run (chat.dlg);
+    chat_scheduled_stop ();
     chat_presence_stop ();
     chat_title_end ();
     if (chat.channel_timer >= 0)

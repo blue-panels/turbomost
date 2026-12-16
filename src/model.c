@@ -283,6 +283,36 @@ channel_new (const char *name)
 
 /* --------------------------------------------------------------------------------------------- */
 
+scheduled_t *
+scheduled_new (void)
+{
+    return g_new0 (scheduled_t, 1);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+scheduled_free (gpointer data)
+{
+    scheduled_t *s = data;
+
+    if (s == NULL)
+        return;
+    g_free (s->id);
+    g_free (s->channel_id);
+    g_free (s->root_id);
+    g_free (s->message);
+    if (s->file_ids != NULL)
+        g_ptr_array_unref (s->file_ids);
+    g_free (s->error);
+    g_free (s->host);
+    if (s->paths != NULL)
+        g_ptr_array_unref (s->paths);
+    g_free (s);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 channel_free (gpointer data)
 {

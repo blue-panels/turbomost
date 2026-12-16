@@ -172,6 +172,7 @@ chat_typing_text (const char *root_id)
 
 /* --------------------------------------------------------------------------------------------- */
 
+#ifdef HAVE_SYS_TIMERFD_H
 static gboolean
 chat_anyone_typing (void)
 {
@@ -184,6 +185,7 @@ chat_anyone_typing (void)
     }
     return FALSE;
 }
+#endif
 
 /* --------------------------------------------------------------------------------------------- */
 

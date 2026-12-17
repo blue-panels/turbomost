@@ -18,6 +18,15 @@ gint64 ctl_parse_when (const char *when, GDateTime *now);
    group) ~NAME; with the name of the team. FALSE for another path. */
 gboolean ctl_parse_conversation_link (const char *path, char **team, char **named);
 
+/* The time of SINCE in ms, back from @now: 30m, 2h, 1d (that long ago), DD.MM, DD.MM.YYYY,
+   YYYY-MM-DD (the start of that day); -1 for one not understood or to come */
+gint64 ctl_parse_since (const char *since, GDateTime *now);
+
+/* Whether @text mentions @word, as the server notifies: @name with no more letters of a name after
+   it, a word of the settings as a whole word; the letters in any case, or with @exact as they are,
+   as the first name is */
+gboolean ctl_text_mentions (const char *text, const char *word, gboolean exact);
+
 /* Whether @text is a link to a message: https://host/.../pl/ID, by its path, not its query */
 gboolean ctl_is_message_link (const char *text);
 

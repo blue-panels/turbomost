@@ -136,6 +136,20 @@ Puts your reaction on the message of `LINK`, as read prints it, or with
 `--remove` takes it away. `EMOJI` is a name as Mattermost has it (`eyes`,
 `:white_check_mark:`, `-1`, a custom emoji of the server) or the emoji itself (👀).
 
+### mentions
+
+```sh
+turbomost ctl mentions [--since SINCE] [--limit N] [--server HOST] [--json]
+```
+
+Lists the messages that mention you, newest first, on every server or on
+`--server`: by `@yourname`, by the words for mentions in your settings, by your
+first name if it is one of them, and by `@group` for each group you are in. Your
+own messages are left out. For each: time, channel, author, the link of the
+message, and whether you wrote in its thread after it (`answered`). `--since` is
+`30m`, `2h`, `1d` (1 day by default), `DD.MM`, `DD.MM.YYYY` or `YYYY-MM-DD`;
+`--limit` is 30 by default. Nothing is marked as read.
+
 ## Exit codes
 
 | Code | Meaning |

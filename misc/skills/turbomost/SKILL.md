@@ -57,6 +57,17 @@ turbomost ctl edit MESSAGE_LINK < fixed.md      # the user's own message
 now, and `edit` only when the user asked for the change. Without `--yes`, send
 keeps the message as a draft and ends with code 1: it was not sent.
 
+## Mentions
+
+```sh
+turbomost ctl mentions                        # the last day, every server
+turbomost ctl mentions --since 2h --json      # text, link, thread, answered
+```
+
+Each mention has the link of the message and of its thread, and `answered`:
+whether the user wrote in that thread after it. Read the thread by its link
+before preparing a reply.
+
 ## React
 
 ```sh

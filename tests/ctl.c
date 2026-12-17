@@ -44,6 +44,17 @@ main (void)
     g_assert_cmpint (ctl_parse_when ("+15m", now), ==, at (2026, 12, 17, 22, 45));
     g_assert_cmpint (ctl_parse_when ("+2h", now), ==, at (2026, 12, 18, 0, 30));
     g_assert_cmpint (ctl_parse_when ("+1d", now), ==, at (2026, 12, 18, 22, 30));
+    // Since: that long ago, or the start of that day; not one to come
+    g_assert_cmpint (ctl_parse_since ("2h", now), ==, at (2026, 12, 17, 20, 30));
+    g_assert_cmpint (ctl_parse_since ("30m", now), ==, at (2026, 12, 17, 22, 0));
+    g_assert_cmpint (ctl_parse_since ("1d", now), ==, at (2026, 12, 16, 22, 30));
+    g_assert_cmpint (ctl_parse_since ("16.12", now), ==, at (2026, 12, 16, 0, 0));
+    g_assert_cmpint (ctl_parse_since ("01.12.2026", now), ==, at (2026, 12, 1, 0, 0));
+    g_assert_cmpint (ctl_parse_since ("2026-12-15", now), ==, at (2026, 12, 15, 0, 0));
+    g_assert_cmpint (ctl_parse_since ("18.12", now), ==, -1);
+    g_assert_cmpint (ctl_parse_since ("+2h", now), ==, -1);
+    g_assert_cmpint (ctl_parse_since ("2w", now), ==, -1);
+    g_assert_cmpint (ctl_parse_since ("yesterday", now), ==, -1);
     // Not times
     g_assert_cmpint (ctl_parse_when ("25:00", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("31.02 10:00", now), ==, -1);
@@ -79,6 +90,29 @@ main (void)
             g_assert_cmpstr (named, ==, links[i].named);
         }
     }
+
+    // Mentions as the server finds them
+    g_assert_true (ctl_text_mentions ("ping @Anna please", "@anna", FALSE));
+    g_assert_true (ctl_text_mentions ("@anna.", "@anna", FALSE));
+    g_assert_true (ctl_text_mentions ("cc @pur-on-duty, thanks", "@pur-on-duty", FALSE));
+    g_assert_false (ctl_text_mentions ("@anna.smith", "@anna", FALSE));
+    g_assert_false (ctl_text_mentions ("@pur-on-duty", "@pur", FALSE));
+    g_assert_false (ctl_text_mentions ("mail@anna", "@anna", FALSE));
+    g_assert_true (ctl_text_mentions ("Илья, глянь", "илья", FALSE));
+    g_assert_false (ctl_text_mentions ("Ильяс", "илья", FALSE));
+    g_assert_true (ctl_text_mentions ("ask John Smith", "John Smith", FALSE));
+    g_assert_false (ctl_text_mentions ("John and Smith", "John Smith", FALSE));
+    // A word of the settings is not a part of the name of another
+    g_assert_false (ctl_text_mentions ("@anna.smith", "anna", FALSE));
+    g_assert_false (ctl_text_mentions ("@anna-smith", "anna", FALSE));
+    g_assert_true (ctl_text_mentions ("@anna, look", "anna", FALSE));
+    g_assert_false (ctl_text_mentions ("@anna.smith", "smith", FALSE));
+    g_assert_false (ctl_text_mentions ("@anna-smith-x", "smith", FALSE));
+    g_assert_true (ctl_text_mentions ("ask smith.", "smith", FALSE));
+    g_assert_false (ctl_text_mentions ("mail@anna", "anna", FALSE));
+    // The first name as it is written: Will is not will
+    g_assert_true (ctl_text_mentions ("ask Will", "Will", TRUE));
+    g_assert_false (ctl_text_mentions ("it will do", "Will", TRUE));
 
     // Links to a message, by their path
     g_assert_true (ctl_is_message_link ("https://chat.example.com/core/pl/abc"));

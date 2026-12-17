@@ -99,6 +99,12 @@ void mm_session_create (mm_session_t *session, const char *team_id, const char *
                         gboolean private_channel);
 /* The channel goes from the list, MM_CHANNEL_FAILED tells that it does not. */
 void mm_session_leave (mm_session_t *session, channel_t *channel);
+/* Change what the channel is about; FALSE if it cannot be asked now. MM_CHANNELS tells when
+   channel->header is the new one. */
+gboolean mm_session_set_header (mm_session_t *session, channel_t *channel, const char *header);
+/* The name of a team in addresses, "core-team", of its ID, or of any team of the user for NULL;
+   NULL if it is not known */
+char *mm_session_team_name (const mm_session_t *session, const char *team_id);
 /* Ask for the members of a channel again. MM_PEOPLE tells when channel->members has them, or
    that they did not come. */
 void mm_session_members (mm_session_t *session, channel_t *channel);

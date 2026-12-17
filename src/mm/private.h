@@ -54,6 +54,7 @@ typedef enum
     MM_CREATE,
     MM_DIRECT,
     MM_LEAVE,
+    MM_HEADER,         // the header of a channel changed
     MM_LOCATE,         // the channel of a message
     MM_CHANNEL_USERS,  // the members of a channel, a page at a time
     MM_OUTSIDERS,      // the people of the team not in a channel, by a word of their names
@@ -240,6 +241,8 @@ void mm_refresh_names (mm_session_t *session);
 void mm_add_channels (mm_session_t *session, const char *team_id, const char *team, GPtrArray *channels);
 channel_t *mm_add_channel (mm_session_t *session, JsonObject *object);
 void mm_drop_channel (mm_session_t *session, channel_t *channel);
+/* The channel of @object, as the server has it after a change: its header */
+void mm_channel_updated (mm_session_t *session, JsonObject *object);
 void mm_fetch_channel (mm_session_t *session, const char *id, gboolean open, gboolean announce, const char *notice);
 void mm_relist (mm_session_t *session, const char *team_id, const GPtrArray *channels);
 void mm_choice_free (gpointer data);

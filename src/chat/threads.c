@@ -344,16 +344,26 @@ chat_follow_thread (void)
     const char *root = listed ? threads_list_current (chat.threads) : chat.thread_active ? chat.thread_id
         : post == NULL ? NULL : post->root_id != NULL ? post->root_id : post->id;
     const thread_t *thread = chat_thread_by_id (root);
-    const channel_t *channel = listed && thread != NULL ? chat_thread_channel (thread) : chat.channel;
-    g_autofree char *id = NULL;
-    gboolean follow;
+    channel_t *channel = listed && thread != NULL ? chat_thread_channel (thread) : chat.channel;
 
     if (root == NULL || channel == NULL)
     {
         message (0, _ ("Follow thread"), "%s", _ ("Select a message first."));
         return;
     }
-    id = g_strdup (root);
+    chat_follow_root (root, channel);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Follow the thread of @root in @channel, or do not any more */
+void
+chat_follow_root (const char *root, channel_t *channel)
+{
+    const thread_t *thread = chat_thread_by_id (root);
+    g_autofree char *id = g_strdup (root);
+    gboolean follow;
+
     if (chat.session == NULL || chat_threads_shown () == NULL)
     {
         message (0, _ ("Follow thread"), "%s", _ ("This server has no threads to follow."));

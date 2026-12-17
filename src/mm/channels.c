@@ -230,6 +230,11 @@ mm_add_channels (mm_session_t *session, const char *team_id, const char *team, G
         {
             // Asked for again after a break: messages may have come meanwhile.
             known->last_post_ms = MAX (known->last_post_ms, channel->last_post_ms);
+            g_free (known->header);
+            known->header = g_steal_pointer (&channel->header);
+            // The address too, which another may have changed meanwhile
+            g_free (known->handle);
+            known->handle = g_steal_pointer (&channel->handle);
             channel_free (channel);
             continue;
         }
@@ -822,4 +827,58 @@ mm_session_leave (mm_session_t *session, channel_t *channel)
     job = mm_queue (session, MM_LEAVE, g_strdup_printf ("/channels/%s/members/%s", id, me), NULL, FALSE);
     job->channel = channel;
     mm_start_next (session);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_set_header (mm_session_t *session, channel_t *channel, const char *header)
+{
+    g_autofree char *id = NULL;
+    mm_job_t *job;
+
+    if (channel == NULL || !session->ready || !mm_available (session))
+        return FALSE;
+    id = mm_url_part (channel->id);
+    job = mm_queue (session, MM_HEADER, g_strdup_printf ("/channels/%s/patch", id),
+                    mm_json_header_body (header), FALSE);
+    job->channel = channel;
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* A channel as the server has it now, after a change; one not in the list is left */
+
+void
+mm_channel_updated (mm_session_t *session, JsonObject *object)
+{
+    const char *id = mm_json_string (object, "id");
+    channel_t *channel = id != NULL ? mm_find_channel (session, id) : NULL;
+    const char *handle = mm_json_string (object, "name");
+
+    if (channel == NULL)
+        return;
+    g_free (channel->header);
+    channel->header = mm_json_channel_header (object);
+    // Its address changed: the links to it are the new ones.
+    if (handle != NULL && *handle != '\0')
+    {
+        g_free (channel->handle);
+        channel->handle = g_strdup (handle);
+    }
+    session->notify (MM_CHANNELS, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+char *
+mm_session_team_name (const mm_session_t *session, const char *team_id)
+{
+    GHashTableIter iter;
+    gpointer name, id;
+
+    g_hash_table_iter_init (&iter, session->team_names);
+    while (g_hash_table_iter_next (&iter, &name, &id))
+        if (team_id == NULL || g_strcmp0 (id, team_id) == 0)
+            return g_strdup (name);
+    return NULL;
 }

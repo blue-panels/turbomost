@@ -497,6 +497,18 @@ invalid:
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The header of a channel in its JSON; NULL for none */
+
+char *
+mm_json_channel_header (JsonObject *object)
+{
+    const char *header = mm_json_string (object, "header");
+
+    return header != NULL && *header != '\0' ? g_strdup (header) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 channel_t *
 mm_json_channel (JsonObject *object)
 {
@@ -518,6 +530,7 @@ mm_json_channel (JsonObject *object)
     channel->type = type[0];
     channel->total_posts = MAX (0, mm_json_integer (object, "total_msg_count"));
     channel->last_post_ms = MAX (0, mm_json_integer (object, "last_post_at"));
+    channel->header = mm_json_channel_header (object);
     return channel;
 }
 
@@ -637,6 +650,17 @@ mm_json_edit_body (const char *message)
     JsonObject *object = json_object_new ();
 
     json_object_set_string_member (object, "message", message);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_header_body (const char *header)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "header", header);
     return mm_json_body (object);
 }
 

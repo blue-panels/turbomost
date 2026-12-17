@@ -43,6 +43,11 @@ enum
     CK_ChatViewFile,
     CK_ChatSchedule,
     CK_ChatScheduled,
+    CK_ChatCopyLink,
+    CK_ChatCopyThreadLink,
+    CK_ChatCopyChannelLink,
+    CK_ChatChannelInfo,
+    CK_ChatEditHeader,
 };
 
 extern const global_keymap_t *chat_map;

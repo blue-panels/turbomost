@@ -124,8 +124,11 @@ typedef struct
     WFeed *preview;
     WButton *emoji_button;
     WButton *md_button;
+    WButton *info_button; // on the frame of the channel, before its name
+    WButton *thread_info_button; // on the frame of the thread, before its title
     dlg_colors_t button_colors;
     int title_color;
+    int info_color;     // of the [i] of the channel
     int unread_color;   // of the count of messages not read before a channel
     int quiet_color;    // of the count of those not written to the user
     int status_colors[PERSON_STATUSES];
@@ -180,6 +183,7 @@ typedef struct
     char *glyph_public;
     char *glyph_private;
     char *glyph_file;
+    char *glyph_info;   // on the button of the channel, before its name
 } chat_state_t;
 
 /* The one window of the chat */
@@ -239,6 +243,9 @@ post_t *chat_find_post (const char *id);
 void chat_open_thread (const post_t *post);
 void chat_toggle_md (void);
 void chat_pick_emoji (void);
+void chat_channel_info (void);
+void chat_thread_info (void);
+void chat_edit_header (void);
 void chat_reply (WFeed *feed);
 void chat_attach_file (void);
 void chat_paste (void);
@@ -332,6 +339,7 @@ void chat_threads_left (void);
 void chat_thread_seen (gboolean again);
 void chat_threads_changed (chat_server_t *server);
 void chat_follow_thread (void);
+void chat_follow_root (const char *root, channel_t *channel);
 void chat_demo_threads (void);
 
 /* hints.c */

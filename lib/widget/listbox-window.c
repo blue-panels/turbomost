@@ -49,6 +49,8 @@
 
 /*** file scope variables ************************************************************************/
 
+static widget_mouse_cb_fn listbox_mouse;  // of every list, which a dropped one calls first
+
 /*** file scope functions ************************************************************************/
 
 /* --------------------------------------------------------------------------------------------- */
@@ -58,21 +60,42 @@
 static cb_ret_t
 listbox_window_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data)
 {
-    const int space = 4;
     const Listbox *listbox = (const Listbox *) DIALOG (w)->data.p;
+    // the frame and the spaces around it, or the frame alone at the edge
+    const int space = DIALOG (w)->compact ? 2 : 4;
 
     if (msg == MSG_RESIZE && listbox != NULL)
     {
         WRect r = w->rect;
 
-        r.lines = MIN (listbox->lines, LINES - 6) + space;
-        r.cols = MIN (listbox->cols, COLS - 6) + space;
+        // a dropped list may take the whole screen; one in the middle keeps a line around it
+        const int keep = DIALOG (w)->compact ? space : 6;
+
+        r.lines = MIN (listbox->lines, LINES - keep) + space;
+        r.cols = MIN (listbox->cols, COLS - keep) + space;
         r.y = MAX (0, MIN (r.y, LINES - r.lines));
         r.x = MAX (0, MIN (r.x, COLS - r.cols));
         return dlg_default_callback (w, NULL, MSG_RESIZE, 0, &r);
     }
 
     return dlg_default_callback (w, sender, msg, parm, data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A dropped list is a menu: a click on an item chooses it, as Enter does */
+static void
+listbox_dropdown_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    listbox_mouse (w, msg, event);
+    if (msg == MSG_MOUSE_CLICK && event->count != GPM_DOUBLE && event->y >= 0
+        && event->y < w->rect.lines && event->x >= 0 && event->x < w->rect.cols)
+    {
+        WDialog *h = DIALOG (w->owner);
+
+        h->ret_value = B_ENTER;
+        dlg_close (h);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -141,6 +164,33 @@ listbox_window_centered_new (int center_y, int center_x, int lines, int cols, co
     // it goes with the frame when the screen changes its size
     group_add_widget_autopos (GROUP (listbox->dlg), listbox->list, WPOS_KEEP_ALL, NULL);
 
+    return listbox;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A list dropped at a place, as a menu: its frame at the edge of the window, which has its top left
+   corner at (y, x) or as near as the screen lets it be; a click on an item chooses it */
+Listbox *
+listbox_window_dropdown_new (int y, int x, int lines, int cols, const char *help)
+{
+    const int space = 2;
+    Listbox *listbox;
+
+    listbox = g_new (Listbox, 1);
+    listbox->lines = lines;
+    listbox->cols = cols;
+    lines = MIN (lines, LINES - space);
+    cols = MIN (cols, COLS - space);
+    y = MAX (0, MIN (y, LINES - lines - space));
+    x = MAX (0, MIN (x, COLS - cols - space));
+    listbox->dlg = dlg_create (TRUE, y, x, lines + space, cols + space, WPOS_KEEP_DEFAULT, TRUE,
+                               listbox_colors, listbox_window_callback, NULL, help, NULL);
+    listbox->dlg->data.p = listbox;
+    listbox->list = listbox_new (1, 1, lines, cols, FALSE, NULL);
+    listbox_mouse = WIDGET (listbox->list)->mouse_callback;
+    WIDGET (listbox->list)->mouse_callback = listbox_dropdown_mouse;
+    group_add_widget_autopos (GROUP (listbox->dlg), listbox->list, WPOS_KEEP_ALL, NULL);
     return listbox;
 }
 

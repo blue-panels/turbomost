@@ -282,6 +282,31 @@ chat_copy_link (gboolean thread)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* The link to the thread open, by its first message */
+
+static void
+chat_copy_open_thread_link (void)
+{
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+    const chat_server_t *server = session != NULL ? chat_server_of_session (session) : NULL;
+    g_autofree char *team = NULL;
+    g_autofree char *host = NULL;
+    g_autofree char *link = NULL;
+
+    if (chat.thread_id == NULL)
+        return;
+    if (server == NULL)
+    {
+        message (0, _ ("Copy link"), "%s", _ ("The messages of the demo have no links."));
+        return;
+    }
+    team = mm_session_team_name (session, chat.channel->team_id);
+    host = chat_link_host (server);
+    link = g_strdup_printf ("%s/%s/pl/%s", host, team != NULL ? team : "_redirect", chat.thread_id);
+    chat_copy_text (link);
+}
+
+/* --------------------------------------------------------------------------------------------- */
 /* The address of the channel, as the web client has it: /team/channels/name. A direct message
    has the names of the two in it, which the web client turns into /team/messages/@name. */
 
@@ -339,16 +364,43 @@ chat_info_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* A list dropped under an [i] as a menu: the index of the item chosen, -1 for none */
+
+typedef struct
+{
+    const char *label;
+    long command;
+} chat_info_item_t;
+
+static int
+chat_info_list (const WButton *button, const chat_info_item_t *items, int count)
+{
+    const WRect *b = &CONST_WIDGET (button)->rect;
+    int cols = 0;
+    Listbox *list;
+    const chat_info_item_t *chosen;
+
+    // As wide as the longest, with the space the list keeps on each side of it
+    for (int i = 0; i < count; i++)
+        cols = MAX (cols, str_term_width1 (_ (items[i].label)) + 2);
+    // Right under the button, as a menu under its name
+    list = listbox_window_dropdown_new (b->y + 1, b->x, count, cols, NULL);
+    for (int i = 0; i < count; i++)
+        LISTBOX_APPEND_TEXT (list, 0, _ (items[i].label), (void *) &items[i], FALSE);
+    WIDGET (list->dlg)->mouse.forced_capture = TRUE;
+    WIDGET (list->dlg)->mouse_callback = chat_info_mouse;
+    chosen = listbox_run_with_data (list, NULL);
+    widget_draw (WIDGET (chat.dlg));
+    return chosen != NULL ? (int) (chosen - items) : -1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 /* What is done with the channel, in a list under its [i] */
 
 void
 chat_channel_info (void)
 {
-    static const struct
-    {
-        const char *label;
-        long command;
-    } items[] = {
+    static const chat_info_item_t items[] = {
         { N_ ("Copy link"), CK_ChatCopyChannelLink },
         { N_ ("Edit header..."), CK_ChatEditHeader },
         { N_ ("Members"), CK_ChatMembers },
@@ -356,27 +408,35 @@ chat_channel_info (void)
         { N_ ("Pin or unpin"), CK_ChatPin },
         { N_ ("Notifications..."), CK_ChatNotifyRules },
     };
-    const WRect *b = &WIDGET (chat.info_button)->rect;
-    int cols = 0;
-    const int lines = (int) G_N_ELEMENTS (items);
     channel_t *channel = chat.channel;
-    Listbox *list;
-    const long *chosen;
+    const int chosen = chat_info_list (chat.info_button, items, (int) G_N_ELEMENTS (items));
 
-    // As wide as the longest, with the space the list keeps on each side of it
-    for (guint i = 0; i < G_N_ELEMENTS (items); i++)
-        cols = MAX (cols, str_term_width1 (_ (items[i].label)) + 2);
-    // Right under the button, as a menu under its name
-    list = listbox_window_dropdown_new (b->y + 1, b->x, lines, cols, NULL);
-    for (guint i = 0; i < G_N_ELEMENTS (items); i++)
-        LISTBOX_APPEND_TEXT (list, 0, _ (items[i].label), (void *) &items[i].command, FALSE);
-    WIDGET (list->dlg)->mouse.forced_capture = TRUE;
-    WIDGET (list->dlg)->mouse_callback = chat_info_mouse;
-    chosen = listbox_run_with_data (list, NULL);
-    widget_draw (WIDGET (chat.dlg));
     // The network goes on while the list is open: another channel may be shown now.
-    if (chosen != NULL && chat.channel == channel && !chat.showing_threads)
-        (void) chat_execute (*chosen);
+    if (chosen >= 0 && chat.channel == channel && !chat.showing_threads)
+        (void) chat_execute (items[chosen].command);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* What is done with the thread open, in a list under the [i] of its frame */
+
+void
+chat_thread_info (void)
+{
+    static const chat_info_item_t items[] = {
+        { N_ ("Copy link"), CK_ChatCopyThreadLink },
+        { N_ ("Follow or unfollow"), CK_ChatFollow },
+    };
+    g_autofree char *root = g_strdup (chat.thread_id);
+    channel_t *channel = chat.channel;
+    const int chosen = chat_info_list (chat.thread_info_button, items, (int) G_N_ELEMENTS (items));
+
+    // Another thread may be open now, or none.
+    if (chosen < 0 || root == NULL || g_strcmp0 (chat.thread_id, root) != 0 || chat.channel != channel)
+        return;
+    if (items[chosen].command == CK_ChatCopyThreadLink)
+        chat_copy_open_thread_link ();
+    else
+        chat_follow_root (root, channel);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1194,6 +1254,7 @@ chat_run (void)
     chat.emoji_button = chat_button_new ("Emoji");
     chat.md_button = chat_button_new ("MD");
     chat.info_button = chat_button_new (chat.glyph_info);
+    chat.thread_info_button = chat_button_new (chat.glyph_info);
     chat.keybar = chat_keybar_new (chat.dlg);
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     chat_load_colors ();
@@ -1217,6 +1278,7 @@ chat_run (void)
     group_add_widget (g, chat.emoji_button);
     group_add_widget (g, chat.md_button);
     group_add_widget (g, chat.info_button);
+    group_add_widget (g, chat.thread_info_button);
     group_add_widget (g, chat.list->bar);
     group_add_widget (g, feed_scrollbar (chat.feed));
     group_add_widget (g, feed_scrollbar (chat.thread_feed));

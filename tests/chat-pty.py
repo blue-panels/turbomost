@@ -1443,10 +1443,28 @@ def exercise_scheduled(executable, skins):
             # The header of the channel, second in the list
             chat.click(top.index("╭[") + 3, 2)
             shown("Edit header...")
-            chat.send("\x1b[B\r")
+            # A click on an item chooses it, as in a menu.
+            item_y = next(y for y, line in enumerate(chat.screen.display) if "Edit header..." in line)
+            chat.click(chat.screen.display[item_y].index("Edit header...") + 2, item_y + 1)
             shown("The channels of the demo have no header.")
             chat.send("\r")
             shown("The channels of the demo have no header.", False)
+            # The [i] of the thread open, before its title
+            chat.send("\x1bOR")
+            shown("Thread | Esc")
+            top = chat.screen.display[1]
+            assert re.search(r"╭\[.\] Thread \| Esc", top), top
+            for item, answer in (("Copy link", "The messages of the demo have no links."),
+                                 ("Follow or unfollow", "This server has no threads to follow.")):
+                chat.click(top.rindex("╭[") + 3, 2)
+                shown("Follow or unfollow")
+                item_y = next(y for y, line in enumerate(chat.screen.display) if "│ " + item in line)
+                chat.click(chat.screen.display[item_y].rindex("│ " + item) + 4, item_y + 1)
+                shown(answer)
+                chat.send("\r")
+                shown(answer, False)
+            chat.send("\x1b")
+            shown("Thread | Esc", False)
             # Back to the composer, which the click on the message took the focus from
             y = next(y for y, line in enumerate(chat.screen.display) if "Compose" in line)
             chat.click(30, y + 2)

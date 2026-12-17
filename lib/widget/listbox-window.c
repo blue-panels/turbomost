@@ -49,6 +49,8 @@
 
 /*** file scope variables ************************************************************************/
 
+static widget_mouse_cb_fn listbox_mouse;  // of every list, which a dropped one calls first
+
 /*** file scope functions ************************************************************************/
 
 /* --------------------------------------------------------------------------------------------- */
@@ -77,6 +79,23 @@ listbox_window_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, 
     }
 
     return dlg_default_callback (w, sender, msg, parm, data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A dropped list is a menu: a click on an item chooses it, as Enter does */
+static void
+listbox_dropdown_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    listbox_mouse (w, msg, event);
+    if (msg == MSG_MOUSE_CLICK && event->count != GPM_DOUBLE && event->y >= 0
+        && event->y < w->rect.lines && event->x >= 0 && event->x < w->rect.cols)
+    {
+        WDialog *h = DIALOG (w->owner);
+
+        h->ret_value = B_ENTER;
+        dlg_close (h);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -151,7 +170,7 @@ listbox_window_centered_new (int center_y, int center_x, int lines, int cols, co
 /* --------------------------------------------------------------------------------------------- */
 
 /* A list dropped at a place, as a menu: its frame at the edge of the window, which has its top left
-   corner at (y, x) or as near as the screen lets it be */
+   corner at (y, x) or as near as the screen lets it be; a click on an item chooses it */
 Listbox *
 listbox_window_dropdown_new (int y, int x, int lines, int cols, const char *help)
 {
@@ -169,6 +188,8 @@ listbox_window_dropdown_new (int y, int x, int lines, int cols, const char *help
                                listbox_colors, listbox_window_callback, NULL, help, NULL);
     listbox->dlg->data.p = listbox;
     listbox->list = listbox_new (1, 1, lines, cols, FALSE, NULL);
+    listbox_mouse = WIDGET (listbox->list)->mouse_callback;
+    WIDGET (listbox->list)->mouse_callback = listbox_dropdown_mouse;
     group_add_widget_autopos (GROUP (listbox->dlg), listbox->list, WPOS_KEEP_ALL, NULL);
     return listbox;
 }

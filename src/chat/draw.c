@@ -244,8 +244,11 @@ chat_lines (void)
         {
             g_autofree char *back = keymap_hint (chat_map, CK_Cancel, ": ", "Back");
             g_autofree char *thread = g_strconcat (" Thread | ", back, " ", (char *) NULL);
+            // The [i] of the thread stands before its title.
+            const int skip = widget_get_state (WIDGET (chat.thread_info_button), WST_VISIBLE)
+                ? WIDGET (chat.thread_info_button)->rect.cols : 0;
 
-            chat_frame (WIDGET (chat.thread_feed), thread, thread_active);
+            chat_frame_after (WIDGET (chat.thread_feed), thread, thread_active, skip);
         }
         chat_frame (WIDGET (chat.area), chat_composer_title (), !tree_active);
         if (chat_attached () != NULL && chat.edit_id == NULL)
@@ -472,6 +475,17 @@ chat_layout (void)
             widget_set_size (WIDGET (chat.info_button), r->y + header, main_x, 1, info_width);
     }
 
+    {
+        const int width = button_get_width (chat.thread_info_button);
+        // with room for some of the title after it
+        const gboolean info = thread_visible && border != 0 && chat.channel != NULL
+            && width + 10 <= thread_cols;
+
+        widget_set_visibility (WIDGET (chat.thread_info_button), info);
+        if (info)
+            widget_set_size (WIDGET (chat.thread_info_button), r->y + header, thread_x, 1, width);
+    }
+
     const int button_x =
         chat_place_button (chat.md_button, composer_x + composer_cols - 1, border != 0);
 
@@ -488,6 +502,8 @@ chat_button_pressed (WButton *button, int action)
         chat_pick_emoji ();
     else if (button == chat.info_button)
         chat_channel_info ();
+    else if (button == chat.thread_info_button)
+        chat_thread_info ();
     else
         chat_toggle_md ();
     return 0;
@@ -499,7 +515,8 @@ static const int *
 chat_button_colors (const Widget *w)
 {
     chat.button_colors[DLG_COLOR_NORMAL] = w == CONST_WIDGET (chat.md_button) && chat.showing_md
-        ? chat.title_color : w == CONST_WIDGET (chat.info_button) ? chat.info_color
+        ? chat.title_color
+        : w == CONST_WIDGET (chat.info_button) || w == CONST_WIDGET (chat.thread_info_button) ? chat.info_color
         : EDITOR_FRAME_ACTIVE_COLOR;
     return chat.button_colors;
 }
@@ -542,7 +559,8 @@ chat_over_control (int x, int y)
             return TRUE;
     return chat_widget_hit (WIDGET (chat.emoji_button), x, y)
         || chat_widget_hit (WIDGET (chat.md_button), x, y)
-        || chat_widget_hit (WIDGET (chat.info_button), x, y);
+        || chat_widget_hit (WIDGET (chat.info_button), x, y)
+        || chat_widget_hit (WIDGET (chat.thread_info_button), x, y);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -744,6 +762,8 @@ chat_load_glyphs (void)
     chat.glyph_info = mc_skin_get ("widget-editor", "chat-info-char", "i");
     if (chat.info_button != NULL)
         button_set_text (chat.info_button, chat.glyph_info);
+    if (chat.thread_info_button != NULL)
+        button_set_text (chat.thread_info_button, chat.glyph_info);
 }
 
 /* --------------------------------------------------------------------------------------------- */

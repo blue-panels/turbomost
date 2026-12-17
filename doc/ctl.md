@@ -54,12 +54,34 @@ the same as JSON.
 ```sh
 turbomost ctl draft TARGET < reply.md
 turbomost ctl draft TARGET --text "Thanks, I will look."
+turbomost ctl draft TARGET --file screenshot.png < reply.md
 ```
 
 Prepares a reply. Nothing is sent. When you open that channel or thread in
-turbomost, the reply appears in the message box; you can edit it and send it.
-If the message box is not empty at that moment, turbomost tells you that a
-prepared reply is waiting.
+turbomost, the reply appears in the message box with its files attached; you
+can edit it and send it. If the message box is not empty at that moment,
+turbomost tells you that a prepared reply is waiting.
+
+### send
+
+```sh
+turbomost ctl send TARGET [--file PATH]... [--text TEXT] [--yes]
+```
+
+Sends a message at once. With `--yes` it goes with no question. Without it, at
+a terminal, ctl shows where it goes and the text and asks `y`. With no terminal
+and no `--yes`, as for an agent, nothing is sent: the message is kept as a
+draft, as `draft` does, and ctl ends with code 1. It prints the link of the
+message sent.
+
+### edit
+
+```sh
+turbomost ctl edit LINK [--text TEXT]
+```
+
+Gives your own message of `LINK` another text, from `--text` or stdin. Its
+files stay. The message of another person is refused.
 
 ### schedule
 

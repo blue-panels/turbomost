@@ -20,6 +20,9 @@ http_response_t *headless_request (headless_t *headless, http_request_t *request
    connection or a server busy. The request is taken. */
 JsonParser *headless_call (headless_t *headless, http_request_t *request, char **why, gboolean *passing);
 /* A file sent to a channel; its ID on the server, NULL with @why and @passing */
+/* A file of @name with @data, as headless_upload () sends the file of a path */
+char *headless_upload_data (headless_t *headless, const char *host, const char *token, const char *channel_id,
+                            const char *name, GBytes *data, char **why, gboolean *passing);
 char *headless_upload (headless_t *headless, const char *host, const char *token, const char *channel_id,
                        const char *path, char **why, gboolean *passing);
 

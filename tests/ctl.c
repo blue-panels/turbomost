@@ -2,6 +2,10 @@
 
 #include <config.h>
 
+#include <unistd.h>
+
+#include <glib/gstdio.h>
+
 #include "lib/global.h"
 
 #include "src/ctl.h"
@@ -109,13 +113,131 @@ main (void)
     // A reply prepared for a thread, apart from one for its channel
     g_setenv ("XDG_DATA_HOME", home, TRUE);
     path = drafts_path ("https://chat.example.com/mm", "c1", "r1");
-    g_assert_true (g_str_has_suffix (path, "/turbomost/drafts/chat.example.com_mm/c1_r1.md"));
-    g_assert_true (drafts_put ("https://chat.example.com/mm", "c1", "r1", "ответ"));
+    g_assert_true (g_str_has_suffix (path, "/turbomost/drafts/chat.example.com_mm/c1_r1/text.md"));
+    g_assert_true (drafts_put ("https://chat.example.com/mm", "c1", "r1", "ответ", NULL, TRUE, NULL));
     g_assert_null (drafts_peek ("https://chat.example.com/mm", "c1", NULL));
     text = drafts_peek ("https://chat.example.com/mm", "c1", "r1");
     g_assert_cmpstr (text, ==, "ответ");
     drafts_drop ("https://chat.example.com/mm", "c1", "r1");
     g_assert_null (drafts_peek ("https://chat.example.com/mm", "c1", "r1"));
+    // With files: in their order, two of one name both, gone once taken
+    {
+        g_autoptr (GPtrArray) both = g_ptr_array_new_with_free_func (post_file_free);
+        g_autoptr (GPtrArray) none = NULL;
+        GPtrArray *files = NULL;
+        g_autofree char *taken = NULL;
+        g_autofree char *data = NULL;
+        post_file_t *file;
+
+        file = post_file_new (NULL, "shot.png", 5);
+        file->data = g_bytes_new ("first", 5);
+        g_ptr_array_add (both, file);
+        file = post_file_new (NULL, "shot.png", 6);
+        file->data = g_bytes_new ("second", 6);
+        g_ptr_array_add (both, file);
+        // Bigger than the files of the settings may be
+        file = post_file_new (NULL, "big.bin", 3 * 1024 * 1024);
+        file->data = g_bytes_new_take (g_malloc0 (3 * 1024 * 1024), 3 * 1024 * 1024);
+        g_ptr_array_add (both, file);
+        g_assert_true (drafts_put ("https://chat.example.com", "c2", NULL, "", both, TRUE, NULL));
+        g_ptr_array_remove_index (both, 2);
+        taken = drafts_take ("https://chat.example.com", "c2", NULL, &files, NULL);
+        g_assert_cmpstr (taken, ==, "");
+        g_assert_nonnull (files);
+        g_assert_cmpuint (files->len, ==, 3);
+        g_assert_true (g_str_has_suffix (g_ptr_array_index (files, 0), "/files/0/shot.png"));
+        g_assert_true (g_file_get_contents (g_ptr_array_index (files, 1), &data, NULL, NULL));
+        g_assert_cmpstr (data, ==, "second");
+        {
+            g_autofree char *slot = g_path_get_dirname (g_ptr_array_index (files, 0));
+            g_autofree char *all = g_path_get_dirname (slot);
+            g_autofree char *dir = g_path_get_dirname (all);
+
+            drafts_files_done (files);
+            g_assert_false (g_file_test (dir, G_FILE_TEST_EXISTS));
+        }
+        // A slot that cannot be read does not hide the files after it.
+        {
+            g_autofree char *reply = drafts_path ("https://chat.example.com", "c5", NULL);
+            g_autofree char *dir = g_path_get_dirname (reply);
+            g_autofree char *first = g_build_filename (dir, "files", "0", "shot.png", (char *) NULL);
+            GPtrArray *rest = NULL;
+            g_autofree char *gap = NULL;
+
+            g_assert_true (drafts_put ("https://chat.example.com", "c5", NULL, "gap", both, TRUE, NULL));
+            g_assert_cmpint (g_unlink (first), ==, 0);
+            g_autofree char *kept = NULL;
+
+            gap = drafts_take ("https://chat.example.com", "c5", NULL, &rest, &kept);
+            g_assert_cmpstr (gap, ==, "gap");
+            // A file not there leaves nothing to keep.
+            g_assert_null (kept);
+            g_assert_nonnull (rest);
+            g_assert_cmpuint (rest->len, ==, 1);
+            g_assert_true (g_str_has_suffix (g_ptr_array_index (rest, 0), "/files/1/shot.png"));
+            drafts_files_done (rest);
+        }
+        // Not to replace: put where there is none, refused where one is
+        {
+            g_autoptr (GError) error = NULL;
+            g_autofree char *still = NULL;
+
+            g_assert_true (drafts_put ("https://chat.example.com", "c6", NULL, "first", NULL, FALSE, NULL));
+            g_assert_false (drafts_put ("https://chat.example.com", "c6", NULL, "second", NULL, FALSE, &error));
+            g_assert_error (error, G_FILE_ERROR, G_FILE_ERROR_EXIST);
+            still = drafts_peek ("https://chat.example.com", "c6", NULL);
+            g_assert_cmpstr (still, ==, "first");
+            drafts_drop ("https://chat.example.com", "c6", NULL);
+        }
+        // One put again with none has none of the one before: the text and the files go together.
+        g_assert_true (drafts_put ("https://chat.example.com", "c2", NULL, "with", both, TRUE, NULL));
+        g_assert_true (drafts_put ("https://chat.example.com", "c2", NULL, "text", NULL, TRUE, NULL));
+        g_clear_pointer (&taken, g_free);
+        taken = drafts_take ("https://chat.example.com", "c2", NULL, &none, NULL);
+        g_assert_cmpstr (taken, ==, "text");
+        g_assert_null (none);
+        g_assert_null (drafts_peek ("https://chat.example.com", "c2", NULL));
+    }
+    // One written before replies had files, CHANNEL.md, is still taken.
+    {
+        g_autofree char *reply = drafts_path ("https://chat.example.com", "c4", NULL);
+        g_autofree char *dir = g_path_get_dirname (reply);
+        g_autofree char *legacy = g_strconcat (dir, ".md", (char *) NULL);
+        g_autofree char *was = NULL;
+        GPtrArray *none = NULL;
+
+        g_assert_true (g_file_set_contents (legacy, "before", -1, NULL));
+        was = drafts_peek ("https://chat.example.com", "c4", NULL);
+        g_assert_cmpstr (was, ==, "before");
+        g_clear_pointer (&was, g_free);
+        was = drafts_take ("https://chat.example.com", "c4", NULL, &none, NULL);
+        g_assert_cmpstr (was, ==, "before");
+        g_assert_null (none);
+        g_assert_false (g_file_test (legacy, G_FILE_TEST_EXISTS));
+        // A new one in place of one of before: the one of before does not come back after it.
+        g_assert_true (g_file_set_contents (legacy, "before", -1, NULL));
+        g_assert_true (drafts_put ("https://chat.example.com", "c4", NULL, "new", NULL, TRUE, NULL));
+        g_clear_pointer (&was, g_free);
+        was = drafts_take ("https://chat.example.com", "c4", NULL, NULL, NULL);
+        g_assert_cmpstr (was, ==, "new");
+        g_assert_null (drafts_peek ("https://chat.example.com", "c4", NULL));
+    }
+    // A link where a reply is: the link goes, what it leads to stays.
+    {
+        g_autofree char *kept = g_build_filename (home, "kept", (char *) NULL);
+        g_autofree char *inside = g_build_filename (kept, "file", (char *) NULL);
+        g_autofree char *reply = drafts_path ("https://chat.example.com", "c3", NULL);
+        g_autofree char *dir = g_path_get_dirname (reply);
+        g_autofree char *parent = g_path_get_dirname (dir);
+
+        g_assert_cmpint (g_mkdir_with_parents (kept, 0700), ==, 0);
+        g_assert_true (g_file_set_contents (inside, "x", -1, NULL));
+        g_assert_cmpint (g_mkdir_with_parents (parent, 0700), ==, 0);
+        g_assert_cmpint (symlink (kept, dir), ==, 0);
+        drafts_drop ("https://chat.example.com", "c3", NULL);
+        g_assert_false (g_file_test (dir, G_FILE_TEST_IS_SYMLINK));
+        g_assert_true (g_file_test (inside, G_FILE_TEST_EXISTS));
+    }
     // An ID does not lead out of the directory.
     g_clear_pointer (&path, g_free);
     path = drafts_path ("https://chat.example.com", "../x", NULL);

@@ -38,12 +38,24 @@ and the one to answer in: pass the same link to `draft` or `schedule`.
 
 ```sh
 turbomost ctl draft https://host/team/pl/POST_ID < reply.md
+turbomost ctl draft LINK --file /path/to/screenshot.png < reply.md
 ```
 
 Nothing is sent: the reply appears in the user's message box when they open the
 thread or the channel. Prefer this unless the user asked to schedule. Use the
 link you read, so the reply goes to the same place: a link to a message answers
 in its thread, a link to a channel or a person writes in the channel.
+
+## Send at once, edit
+
+```sh
+turbomost ctl send LINK --yes < reply.md        # only when the user said to send
+turbomost ctl edit MESSAGE_LINK < fixed.md      # the user's own message
+```
+
+`draft` is the default. Use `send --yes` only when the user asked to send it
+now, and `edit` only when the user asked for the change. Without `--yes`, send
+keeps the message as a draft and ends with code 1: it was not sent.
 
 ## React
 

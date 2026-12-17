@@ -126,26 +126,18 @@ headless_call (headless_t *headless, http_request_t *request, char **why, gboole
 /* --------------------------------------------------------------------------------------------- */
 
 char *
-headless_upload (headless_t *headless, const char *host, const char *token, const char *channel_id,
-                 const char *path, char **why, gboolean *passing)
+headless_upload_data (headless_t *headless, const char *host, const char *token, const char *channel_id,
+                      const char *name, GBytes *data, char **why, gboolean *passing)
 {
-    g_autofree char *name = g_path_get_basename (path);
     g_autofree char *channel = g_uri_escape_string (channel_id, NULL, FALSE);
     g_autofree char *file = g_uri_escape_string (name, NULL, FALSE);
     g_autofree char *where = g_strdup_printf ("/files?channel_id=%s&filename=%s", channel, file);
-    g_autoptr (GMappedFile) mapped = g_mapped_file_new (path, FALSE, NULL);
-    g_autoptr (GBytes) data = mapped != NULL ? g_mapped_file_get_bytes (mapped) : NULL;
     g_autoptr (JsonParser) uploaded = NULL;
     JsonNode *root;
     char *id;
 
     *why = NULL;
     *passing = FALSE;
-    if (data == NULL)
-    {
-        *why = g_strdup_printf ("the file %s is gone", name);
-        return NULL;
-    }
     uploaded = headless_call (headless, mm_api_file_request (host, token, where, data, NULL), why, passing);
     if (uploaded == NULL)
         return NULL;
@@ -154,4 +146,23 @@ headless_upload (headless_t *headless, const char *host, const char *token, cons
     if (id == NULL)
         *why = g_strdup_printf ("the file %s was not taken", name);
     return id;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+headless_upload (headless_t *headless, const char *host, const char *token, const char *channel_id,
+                 const char *path, char **why, gboolean *passing)
+{
+    g_autofree char *name = g_path_get_basename (path);
+    g_autoptr (GMappedFile) mapped = g_mapped_file_new (path, FALSE, NULL);
+    g_autoptr (GBytes) data = mapped != NULL ? g_mapped_file_get_bytes (mapped) : NULL;
+
+    if (data == NULL)
+    {
+        *why = g_strdup_printf ("the file %s is gone", name);
+        *passing = FALSE;
+        return NULL;
+    }
+    return headless_upload_data (headless, host, token, channel_id, name, data, why, passing);
 }

@@ -3,6 +3,8 @@
 #include <config.h>
 
 #include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <string.h>
 
 #include <glib/gstdio.h>
@@ -24,12 +26,14 @@
 #define CTL_USAGE                                                                                  \
     "Usage: turbomost ctl COMMAND ...\n"                                                           \
     "  read TARGET [--limit N] [--files] [--json]\n"                                               \
-    "  draft TARGET [--text TEXT]               (the text, else from stdin)\n"                     \
+    "  draft TARGET [--file PATH]... [--text TEXT]   (the text, else from stdin)\n"                \
     "  schedule TARGET --at WHEN [--file PATH]... [--text TEXT]\n"                                 \
     "  scheduled [--server HOST] [--json]       (with their IDs; JSON with the whole text)\n"      \
     "  reschedule ID [--at WHEN] [--text TEXT] [--server HOST]\n"                                \
     "  unschedule ID [--server HOST]\n"                                                          \
     "  react LINK EMOJI [--remove]              (EMOJI: eyes, :white_check_mark: or the emoji)\n"  \
+    "  send TARGET [--file PATH]... [--text TEXT] [--yes]   (no --yes, no terminal: kept as a draft)\n" \
+    "  edit LINK [--text TEXT]                  (your own message)\n"                             \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
     "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "WHEN: HH:MM, DD.MM HH:MM, DD.MM.YYYY HH:MM, YYYY-MM-DD HH:MM, tomorrow HH:MM, +15m, +2h, +1d\n"
@@ -82,19 +86,16 @@ ctl_fail (const char *format, ...)
 
 /* Text that comes from the server, as other people wrote it, printed with no control characters
    but the line ends and tabs: an escape sequence of a message is not to drive the terminal. */
-static void
-ctl_print (const char *format, ...) G_GNUC_PRINTF (1, 2);
+static void ctl_vprint (FILE *out, const char *format, va_list args) G_GNUC_PRINTF (2, 0);
+static void ctl_print_to (FILE *out, const char *format, ...) G_GNUC_PRINTF (2, 3);
+static void ctl_print (const char *format, ...) G_GNUC_PRINTF (1, 2);
 
 static void
-ctl_print (const char *format, ...)
+ctl_vprint (FILE *out, const char *format, va_list args)
 {
-    va_list args;
-    g_autofree char *text = NULL;
+    g_autofree char *text = g_strdup_vprintf (format, args);
     g_autoptr (GString) clean = g_string_new (NULL);
 
-    va_start (args, format);
-    text = g_strdup_vprintf (format, args);
-    va_end (args);
     if (!g_utf8_validate (text, -1, NULL))
     {
         char *valid = g_utf8_make_valid (text, -1);
@@ -110,7 +111,31 @@ ctl_print (const char *format, ...)
             || c == 0x200D)  // the joiner of emoji
             g_string_append_unichar (clean, c);
     }
-    fputs (clean->str, stdout);
+    fputs (clean->str, out);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+ctl_print_to (FILE *out, const char *format, ...)
+{
+    va_list args;
+
+    va_start (args, format);
+    ctl_vprint (out, format, args);
+    va_end (args);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+ctl_print (const char *format, ...)
+{
+    va_list args;
+
+    va_start (args, format);
+    ctl_vprint (stdout, format, args);
+    va_end (args);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -731,18 +756,62 @@ ctl_text (const char *given)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static int
-ctl_draft (const ctl_target_t *target, const char *given)
+/* The files to be sent, read once as turbomost takes them (post_file_t): what is sent or kept is
+   what was looked at; NULL with the reason told */
+static GPtrArray *
+ctl_read_files (char **paths)
 {
-    g_autofree char *text = ctl_text (given);
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+
+    for (char **path = paths; path != NULL && *path != NULL; path++)
+    {
+        g_autoptr (GError) error = NULL;
+        post_file_t *file = attachment_read (*path, &error);
+
+        if (file == NULL)
+        {
+            (void) ctl_fail ("%s: %s", *path, error != NULL ? error->message : "not read");
+            return NULL;
+        }
+        g_ptr_array_add (files, file);
+    }
+    return g_steal_pointer (&files);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The reply, with its files, where the composer of turbomost takes it */
+/* With @replace in place of one there, else only where there is none */
+static gboolean
+ctl_put_draft (const ctl_target_t *target, const char *text, const GPtrArray *files, gboolean replace)
+{
+    g_autoptr (GError) error = NULL;
+
+    if (drafts_put (target->host, target->channel_id, target->root_id, text, files, replace, &error))
+        return TRUE;
+    if (!replace && g_error_matches (error, G_FILE_ERROR, G_FILE_ERROR_EXIST))
+        return ctl_fail ("Not sent: no --yes; and not kept, a prepared reply is waiting there already") == 0;
+    return ctl_fail ("the reply could not be written: %s", error != NULL ? error->message : "?") == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+ctl_draft (const ctl_target_t *target, char **paths, const char *given)
+{
+    g_autoptr (GPtrArray) files = ctl_read_files (paths);
+    g_autofree char *text = NULL;
     g_autofree char *path = NULL;
 
+    if (files == NULL)
+        return 1;
+    text = ctl_text (given);
     if (text == NULL)
         return 1;
-    if (*text == '\0')
+    if (*text == '\0' && files->len == 0)
         return ctl_fail ("there is no text: give --text or write it to stdin");
-    if (!drafts_put (target->host, target->channel_id, target->root_id, text))
-        return ctl_fail ("the reply could not be written");
+    if (!ctl_put_draft (target, text, files, TRUE))
+        return 1;
     path = drafts_path (target->host, target->channel_id, target->root_id);
     printf ("Prepared: %s\nturbomost puts it in the composer when you open the %s.\n", path,
             target->root_id != NULL ? "thread" : "channel");
@@ -751,6 +820,33 @@ ctl_draft (const ctl_target_t *target, const char *given)
 
 /* --------------------------------------------------------------------------------------------- */
 
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The files of a message (post_file_t, read) uploaded to its channel: their IDs; NULL with the
+   reason told */
+static GPtrArray *
+ctl_upload (const ctl_target_t *target, const GPtrArray *files)
+{
+    g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
+
+    for (guint i = 0; files != NULL && i < files->len; i++)
+    {
+        const post_file_t *file = g_ptr_array_index ((GPtrArray *) files, i);
+        g_autofree char *why = NULL;
+        gboolean passing;
+        char *id = headless_upload_data (ctl_headless, target->host, target->token, target->channel_id, file->name,
+                                         file->data, &why, &passing);
+
+        if (id == NULL)
+        {
+            (void) ctl_fail ("%s: %s", file->name, why != NULL ? why : "not sent");
+            return NULL;
+        }
+        g_ptr_array_add (ids, id);
+    }
+    return g_steal_pointer (&ids);
+}
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -812,7 +908,7 @@ ctl_schedule (const ctl_target_t *target, const char *when, char **paths, const 
     g_autoptr (GDateTime) now = g_date_time_new_now_local ();
     const gint64 at = when != NULL ? ctl_parse_when (when, now) : -1;
     g_autofree char *text = NULL;
-    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autoptr (GPtrArray) files = NULL;
     g_autofree char *shown = NULL;
     int remote;
 
@@ -827,15 +923,9 @@ ctl_schedule (const ctl_target_t *target, const char *when, char **paths, const 
     // A command of the server is not a message: it would be posted as text.
     if (*text == '/')
         return ctl_fail ("a command cannot be scheduled; put a space before a text that begins with /");
-    for (char **path = paths; path != NULL && *path != NULL; path++)
-    {
-        g_autoptr (GError) error = NULL;
-        post_file_t *file = attachment_read (*path, &error);
-
-        if (file == NULL)
-            return ctl_fail ("%s: %s", *path, error != NULL ? error->message : "not read");
-        g_ptr_array_add (files, file);
-    }
+    files = ctl_read_files (paths);
+    if (files == NULL)
+        return 1;
     if (*text == '\0' && files->len == 0)
         return ctl_fail ("there is nothing to send: give --text, --file or write the text to stdin");
     shown = ctl_time (at);
@@ -848,21 +938,12 @@ ctl_schedule (const ctl_target_t *target, const char *when, char **paths, const 
         return 1;
     if (remote == 1)
     {
-        g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
+        g_autoptr (GPtrArray) ids = ctl_upload (target, files);
         g_autofree char *body = NULL;
         g_autoptr (JsonParser) done = NULL;
 
-        for (char **path = paths; path != NULL && *path != NULL; path++)
-        {
-            g_autofree char *why = NULL;
-            gboolean passing;
-            char *id = headless_upload (ctl_headless, target->host, target->token, target->channel_id, *path, &why,
-                                        &passing);
-
-            if (id == NULL)
-                return ctl_fail ("%s: %s", *path, why != NULL ? why : "not sent");
-            g_ptr_array_add (ids, id);
-        }
+        if (ids == NULL)
+            return 1;
         body = ctl_schedule_body (NULL, target->channel_id, target->root_id, text, ids, at);
         done = ctl_call (target, "POST", "/posts/schedule", body);
         if (ctl_object (done) == NULL)
@@ -1158,6 +1239,182 @@ ctl_react (const ctl_target_t *target, const char *emoji, gboolean remove)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Whether the user at the terminal says to send it: where it goes and what, and y. FALSE with no
+   terminal, as for an agent, which is not asked. */
+static gboolean
+ctl_confirm (const ctl_target_t *target, const char *text, char **paths)
+{
+    g_autofree char *path = g_strdup_printf ("/channels/%s", target->channel_id);
+    g_autoptr (JsonParser) channel = NULL;
+    g_autofree char *name = NULL;
+    g_autofree char *base = ctl_link_base (target->host);
+    g_autofree char *answer = NULL;
+    size_t size = 0;
+    FILE *tty;
+    int fd;
+
+    if (!isatty (STDERR_FILENO))
+        return FALSE;
+    fd = open ("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return FALSE;
+    tty = fdopen (fd, "r+");
+    if (tty == NULL)
+    {
+        close (fd);
+        return FALSE;
+    }
+    channel = ctl_call (target, "GET", path, NULL);
+    // What was given, ~channel or @user, first: the name of a person is not guessed from the channel.
+    if (target->title != NULL)
+    {
+        const char *team = ctl_object (channel) != NULL ? mm_json_string (ctl_object (channel), "team_id") : NULL;
+        g_autofree char *team_path = team != NULL && *team != '\0' ? g_strdup_printf ("/teams/%s", team) : NULL;
+        g_autoptr (JsonParser) found = team_path != NULL ? ctl_call (target, "GET", team_path, NULL) : NULL;
+        const char *team_name = ctl_object (found) != NULL ? mm_json_string (ctl_object (found), "name") : NULL;
+
+        // One name may be in two teams: the team is told too.
+        name = team_name != NULL ? g_strdup_printf ("%s in the team %s", target->title, team_name)
+                                 : g_strdup (target->title);
+    }
+    else if (ctl_object (channel) != NULL && g_strcmp0 (mm_json_string (ctl_object (channel), "type"), "D") != 0)
+        name = ctl_channel_title (target, ctl_object (channel));
+    else
+        name = g_strdup_printf ("the channel %s", target->channel_id);
+    // What the server and the text say, with no control characters: they cannot change what is shown.
+    if (target->root_id != NULL)
+        ctl_print_to (tty, "To %s, in the thread %s/_redirect/pl/%s:\n%s\n", name, base, target->root_id, text);
+    else
+        ctl_print_to (tty, "To %s, %s:\n%s\n", name, base, text);
+    for (char **each = paths; each != NULL && *each != NULL; each++)
+        ctl_print_to (tty, "[file: %s]\n", *each);
+    fprintf (tty, "Send it? [y/N] ");
+    fflush (tty);
+    // The whole line, however long: a part of it is not the answer
+    if (getline (&answer, &size, tty) < 0)
+        g_clear_pointer (&answer, free);
+    fclose (tty);
+    if (answer == NULL)
+        return FALSE;
+    g_strstrip (answer);
+    // y or yes, and nothing else: "yesterday" is not one
+    return g_ascii_strcasecmp (answer, "y") == 0 || g_ascii_strcasecmp (answer, "yes") == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A message sent at once: with --yes, or when the user at the terminal says y; else it is kept as
+   a draft, and is not lost */
+static int
+ctl_send (const ctl_target_t *target, char **paths, const char *given, gboolean yes)
+{
+    g_autoptr (GPtrArray) files = ctl_read_files (paths);
+    g_autofree char *text = NULL;
+    g_autoptr (GPtrArray) ids = NULL;
+    g_autoptr (JsonBuilder) builder = json_builder_new ();
+    g_autoptr (JsonGenerator) generator = json_generator_new ();
+    g_autoptr (JsonNode) root = NULL;
+    g_autofree char *body = NULL;
+    g_autoptr (JsonParser) sent = NULL;
+    const char *id;
+
+    if (files == NULL)
+        return 1;
+    text = ctl_text (given);
+    if (text == NULL)
+        return 1;
+    if (*text == '\0' && files->len == 0)
+        return ctl_fail ("there is nothing to send: give --text, --file or write the text to stdin");
+    // A command of the server is not a message: it would be posted as text.
+    if (*text == '/')
+        return ctl_fail ("a command cannot be sent; put a space before a text that begins with /");
+    if (!yes && !ctl_confirm (target, text, paths))
+    {
+        // A reply prepared before is not put out of its place by one not sent.
+        if (!ctl_put_draft (target, text, files, FALSE))
+            return 1;
+        return ctl_fail ("Not sent: no --yes; kept as a draft for the %s, in the composer of turbomost",
+                         target->root_id != NULL ? "thread" : "channel");
+    }
+    ids = ctl_upload (target, files);
+    if (ids == NULL)
+        return 1;
+    json_builder_begin_object (builder);
+    json_builder_set_member_name (builder, "channel_id");
+    json_builder_add_string_value (builder, target->channel_id);
+    json_builder_set_member_name (builder, "root_id");
+    json_builder_add_string_value (builder, target->root_id != NULL ? target->root_id : "");
+    json_builder_set_member_name (builder, "message");
+    json_builder_add_string_value (builder, text);
+    if (ids->len != 0)
+    {
+        json_builder_set_member_name (builder, "file_ids");
+        json_builder_begin_array (builder);
+        for (guint i = 0; i < ids->len; i++)
+            json_builder_add_string_value (builder, g_ptr_array_index (ids, i));
+        json_builder_end_array (builder);
+    }
+    json_builder_end_object (builder);
+    root = json_builder_get_root (builder);
+    json_generator_set_root (generator, root);
+    body = json_generator_to_data (generator, NULL);
+    sent = ctl_call (target, "POST", "/posts", body);
+    id = ctl_object (sent) != NULL ? mm_json_string (ctl_object (sent), "id") : NULL;
+    if (id == NULL)
+        return 1;
+    {
+        g_autofree char *base = ctl_link_base (target->host);
+
+        printf ("Sent: %s/_redirect/pl/%s\n", base, id);
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Another text of a message of the user's own, by its link; its files stay */
+static int
+ctl_edit (const ctl_target_t *target, const char *given)
+{
+    g_autofree char *text = NULL;
+    g_autofree char *me = NULL;
+    g_autofree char *part = NULL;
+    g_autofree char *path = NULL;
+    g_autofree char *body = NULL;
+    g_autoptr (JsonParser) post = NULL;
+    g_autoptr (JsonParser) done = NULL;
+
+    if (target->post_id == NULL)
+        return ctl_fail ("edit takes a link to a message: https://host/team/pl/ID, as read prints");
+    part = g_uri_escape_string (target->post_id, NULL, FALSE);
+    path = g_strdup_printf ("/posts/%s", part);
+    post = ctl_call (target, "GET", path, NULL);
+    me = ctl_object (post) != NULL ? ctl_me (target) : NULL;
+    if (me == NULL)
+        return 1;
+    if (g_strcmp0 (mm_json_string (ctl_object (post), "user_id"), me) != 0)
+        return ctl_fail ("the message is not yours: only your own can be edited");
+    text = ctl_text (given);
+    if (text == NULL)
+        return 1;
+    if (*text == '\0')
+        return ctl_fail ("there is no text: give --text or write it to stdin");
+    body = mm_json_edit_body (text);
+    g_free (path);
+    path = g_strdup_printf ("/posts/%s/patch", part);
+    done = ctl_call (target, "PUT", path, body);
+    if (ctl_object (done) == NULL)
+        return 1;
+    {
+        g_autofree char *base = ctl_link_base (target->host);
+
+        printf ("Changed: %s/_redirect/pl/%s\n", base, target->post_id);
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* One put off, by the ID scheduled shows, kept here or on a server: another time with @when, another
    text with @given, or taken away with @remove */
 static int
@@ -1297,12 +1554,14 @@ typedef struct
 
 static const ctl_command_t ctl_commands[] = {
     { "read", " limit files json server team ", 1, 1, TRUE, "which conversation?" },
-    { "draft", " text server team ", 1, 1, TRUE, "which conversation?" },
+    { "draft", " file text server team ", 1, 1, TRUE, "which conversation?" },
     { "schedule", " at file text server team ", 1, 1, TRUE, "which conversation?" },
     { "scheduled", " server json ", 0, 0, FALSE, NULL },
     { "reschedule", " at text server ", 1, 1, FALSE, "which one? Its ID is in turbomost ctl scheduled." },
     { "unschedule", " server ", 1, 1, FALSE, "which one? Its ID is in turbomost ctl scheduled." },
     { "react", " remove ", 2, 2, TRUE, "give the link to the message and the emoji" },
+    { "send", " file text yes server team ", 1, 1, TRUE, "which conversation?" },
+    { "edit", " text ", 1, 1, TRUE, "give the link to your message" },
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1313,7 +1572,7 @@ int
 ctl_main (int argc, char **argv)
 {
     int limit = G_MININT;  // not given
-    gboolean files = FALSE, json = FALSE, remove = FALSE;
+    gboolean files = FALSE, json = FALSE, remove = FALSE, yes = FALSE;
     g_autofree char *text = NULL;
     g_autofree char *at = NULL;
     g_autofree char *server = NULL;
@@ -1329,6 +1588,7 @@ ctl_main (int argc, char **argv)
         { "server", 0, 0, G_OPTION_ARG_STRING, &server, "The server, for ~channel and @user", "HOST" },
         { "team", 0, 0, G_OPTION_ARG_STRING, &team, "The team of ~channel", "NAME" },
         { "remove", 0, 0, G_OPTION_ARG_NONE, &remove, "Take the reaction away", NULL },
+        { "yes", 0, 0, G_OPTION_ARG_NONE, &yes, "Send with no question", NULL },
         { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL },
     };
     g_autoptr (GOptionContext) context = g_option_context_new ("COMMAND [TARGET]");
@@ -1339,6 +1599,28 @@ ctl_main (int argc, char **argv)
 
     g_option_context_add_main_entries (context, entries, NULL);
     g_option_context_set_help_enabled (context, FALSE);
+    // GLib takes --yes=false for --yes: what sends at once is the word alone. The value of an option
+    // is not one, as the text of --text.
+    for (int i = 1; i < argc && strcmp (argv[i], "--") != 0; i++)
+    {
+        static const char *const valued[] = { "--text", "--at", "--file", "--server", "--team", "--limit" };
+        static const char *const flags[] = { "--yes=", "--remove=", "--json=", "--files=" };
+        gboolean value_next = FALSE;
+
+        for (guint k = 0; k < G_N_ELEMENTS (valued); k++)
+            value_next |= strcmp (argv[i], valued[k]) == 0;
+        if (value_next)
+        {
+            i++;
+            continue;
+        }
+        for (guint k = 0; k < G_N_ELEMENTS (flags); k++)
+            if (g_str_has_prefix (argv[i], flags[k]))
+            {
+                fprintf (stderr, "turbomost ctl: %s: give the option alone, with no value\n%s", argv[i], CTL_USAGE);
+                return 2;
+            }
+    }
     // The emoji -1 is not an option: as :-1: it is not taken for one.
     if (argc > 1 && strcmp (argv[1], "react") == 0)
         for (int i = 2; i < argc; i++)
@@ -1369,7 +1651,7 @@ ctl_main (int argc, char **argv)
         const char *given[] = { limit != G_MININT ? " limit " : NULL, files ? " files " : NULL, json ? " json " : NULL,
                                 text != NULL ? " text " : NULL, at != NULL ? " at " : NULL,
                                 paths != NULL ? " file " : NULL, server != NULL ? " server " : NULL,
-                                team != NULL ? " team " : NULL, remove ? " remove " : NULL };
+                                team != NULL ? " team " : NULL, remove ? " remove " : NULL, yes ? " yes " : NULL };
 
         for (guint i = 0; i < G_N_ELEMENTS (given); i++)
             if (given[i] != NULL && strstr (command->options, given[i]) == NULL)
@@ -1398,11 +1680,11 @@ ctl_main (int argc, char **argv)
     }
     // A reaction is on a message: nothing else is looked for, as a conversation with a person that
     // would be begun for it.
-    if (strcmp (command->name, "react") == 0
+    if ((strcmp (command->name, "react") == 0 || strcmp (command->name, "edit") == 0)
         && !ctl_is_message_link (argv[2]))
     {
-        fprintf (stderr, "turbomost ctl react: %s is not a link to a message (https://host/team/pl/ID, as read "
-                 "prints)\n", argv[2]);
+        fprintf (stderr, "turbomost ctl %s: %s is not a link to a message (https://host/team/pl/ID, as read "
+                 "prints)\n", command->name, argv[2]);
         return 2;
     }
     ctl_headless = headless_new ();
@@ -1417,9 +1699,13 @@ ctl_main (int argc, char **argv)
     else if (strcmp (command->name, "read") == 0)
         code = ctl_read (&target, argv[2], server, team, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), files, json);
     else if (strcmp (command->name, "draft") == 0)
-        code = ctl_draft (&target, text);
+        code = ctl_draft (&target, paths, text);
     else if (strcmp (command->name, "react") == 0)
         code = ctl_react (&target, argv[3], remove);
+    else if (strcmp (command->name, "send") == 0)
+        code = ctl_send (&target, paths, text, yes);
+    else if (strcmp (command->name, "edit") == 0)
+        code = ctl_edit (&target, text);
     else
         code = ctl_schedule (&target, at, paths, text);
     ctl_target_free (&target);

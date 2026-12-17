@@ -481,6 +481,10 @@ chat_save_draft (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+static void chat_attach (GPtrArray *files, gboolean focus);
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* A reply prepared outside, by turbomost ctl draft, for the channel or the thread of the composer:
    it goes in when the composer is empty, else it waits and is told of once. */
 void
@@ -502,12 +506,72 @@ chat_take_prepared (void)
     // Files attached are a message being written too.
     if (*g_strstrip (written) == '\0' && chat_attached () == NULL)
     {
+        GPtrArray *paths = NULL;
+        g_autofree char *kept = NULL;
+
         g_free (text);
-        text = drafts_take (server->host, chat.channel->id, root_id);
+        text = drafts_take (server->host, chat.channel->id, root_id, &paths, &kept);
         if (text == NULL)
             return;
         textarea_set_text (chat.area, text);
         textarea_move_end (chat.area);
+        // Its files, attached as by Message > Attach file
+        if (paths != NULL || kept != NULL)
+        {
+            g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+            g_autoptr (GString) failed = g_string_new (NULL);
+
+            if (kept != NULL)
+                g_string_append_printf (failed, "%s\n%s", _ ("Some files of the reply could not be read. They are kept in:"),
+                                        kept);
+
+            // Only those read go from where they were: the others stay, and are told of, as
+            // they may be the only copy.
+            GPtrArray *read = g_ptr_array_new_with_free_func (g_free);
+            gboolean unread = FALSE;
+
+            for (guint i = 0; paths != NULL && i < paths->len; i++)
+            {
+                g_autoptr (GError) error = NULL;
+                post_file_t *file = attachment_read (g_ptr_array_index (paths, i), &error);
+
+                if (file != NULL)
+                {
+                    g_ptr_array_add (files, file);
+                    g_ptr_array_add (read, g_strdup (g_ptr_array_index (paths, i)));
+                }
+                else
+                {
+                    g_string_append_printf (failed, "%s%s", failed->len != 0 ? "\n" : "",
+                                            error != NULL ? error->message : "?");
+                    unread = TRUE;
+                }
+            }
+            if (unread && kept == NULL)
+            {
+                g_autofree char *slot = g_path_get_dirname (g_ptr_array_index (paths, 0));
+                g_autofree char *all = g_path_get_dirname (slot);
+                g_autofree char *dir = g_path_get_dirname (all);
+
+                g_string_append_printf (failed, "\n\n%s\n%s", _ ("The files not read are kept in:"), dir);
+            }
+            if (read->len != 0)
+                drafts_files_done (read);
+            else
+                g_ptr_array_unref (read);
+            if (paths != NULL)
+                g_ptr_array_unref (paths);
+            chat_attach (files, FALSE);
+            if (failed->len != 0)
+            {
+                // Told after the change of the channel, as the notice below is
+                g_free (chat.notice_text);
+                chat.notice_text = g_string_free (g_steal_pointer (&failed), FALSE);
+                chat.notice_title = _ ("Prepared reply");
+                chat.notice = chat.notice_text;
+                widget_idle (WIDGET (chat.dlg), TRUE);
+            }
+        }
         g_clear_pointer (&told, g_free);
         chat_layout ();
         widget_draw (WIDGET (chat.dlg));
@@ -741,9 +805,10 @@ chat_reply (WFeed *feed)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Takes the files. */
+/* Takes the files; with @focus the composer is shown and has the focus, as when the user attaches
+   them, else they are added where the focus is not */
 static void
-chat_attach (GPtrArray *files)
+chat_attach (GPtrArray *files, gboolean focus)
 {
     const char *key = chat_composer_key ();
     GPtrArray *attached = chat_attached ();
@@ -757,9 +822,10 @@ chat_attach (GPtrArray *files)
     }
     while (files->len != 0)
         g_ptr_array_add (attached, g_ptr_array_steal_index (files, 0));
-    if (chat.showing_md)
+    if (focus && chat.showing_md)
         chat_toggle_md ();
-    widget_select (WIDGET (chat.area));
+    if (focus)
+        widget_select (WIDGET (chat.area));
     widget_draw (WIDGET (chat.dlg));
 }
 
@@ -795,7 +861,7 @@ chat_attach_file (void)
     else
     {
         g_ptr_array_add (files, file);
-        chat_attach (files);
+        chat_attach (files, TRUE);
     }
 }
 
@@ -816,7 +882,7 @@ chat_paste (void)
             break;
         if (error != NULL)
             message (D_ERROR, _ ("Attach file"), "%s", error->message);
-        chat_attach (files);
+        chat_attach (files, TRUE);
         break;
     case CLIPBOARD_TEXT:
     {

@@ -163,6 +163,19 @@ whether it is muted, and its link; for a thread: the new replies, the mentions,
 its link and the start of its first message. The links go to `read`, `draft`
 and `send`. Nothing is marked as read.
 
+### threads
+
+```sh
+turbomost ctl threads [--unread] [--limit N] [--server HOST] [--json]
+```
+
+Lists the threads you follow, as the Threads view of turbomost does, on every
+server or on `--server`, the newest reply first: the channel, the author and the
+start of the first message, the replies, the new ones and whether you are
+mentioned in them, and the link of the thread. With `--unread` only those with
+something not read. `--limit` is 30 by default. A reply in an old thread shows
+here, not in mentions.
+
 ### search
 
 ```sh

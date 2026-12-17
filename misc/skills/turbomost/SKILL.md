@@ -77,6 +77,16 @@ turbomost ctl unread --json      # channels and followed threads with new messag
 Nothing is marked as read. Muted channels are listed with `"muted": true`; look
 at them last. Pass a link to `read` to see the messages.
 
+## Threads
+
+```sh
+turbomost ctl threads --json             # the threads the user follows, newest reply first
+turbomost ctl threads --unread --json    # only those with new replies
+```
+
+A follow-up question in an old thread ("and one more thing...") shows here, not
+in mentions: look at both.
+
 ## Search
 
 ```sh

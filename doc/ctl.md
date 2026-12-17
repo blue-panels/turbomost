@@ -186,6 +186,20 @@ Tells who a person is on the server (the main one, or `--server`): the full
 name, nickname, position, whether a bot or deactivated, the status and when
 they were last active, the custom status, the time zone and the time there now.
 
+### status
+
+```sh
+turbomost ctl status [online|away|dnd|offline] [--until WHEN]
+turbomost ctl status --custom "On duty" [--emoji eyes] [--until WHEN]
+turbomost ctl status --clear
+```
+
+Sets your status on the server (the main one, or `--server`): `dnd` until
+`--until`, if given. `--custom` sets the custom status, with its emoji
+(💬 by default) and until `--until`, if given; `--clear` takes it away. With
+nothing to set it only tells your status. Afterwards it tells your status as
+`who` does.
+
 ### mark-read
 
 ```sh

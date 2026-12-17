@@ -22,8 +22,10 @@ ctl_parse_when (const char *when, GDateTime *now)
     if (sscanf (when, "+%d%c%c", &a, &unit, &end) == 2 && a > 0)
     {
         const gint64 seconds = unit == 'm' ? 60 : unit == 'h' ? 3600 : unit == 'd' ? 86400 : 0;
+        // Past the dates there are, none
+        g_autoptr (GDateTime) later = seconds != 0 ? g_date_time_add_seconds (now, (gdouble) (seconds * a)) : NULL;
 
-        return seconds == 0 ? -1 : (g_date_time_to_unix (now) + seconds * a) * 1000;
+        return later == NULL ? -1 : g_date_time_to_unix (later) * 1000;
     }
     if (sscanf (when, "tomorrow %d:%d%c", &hour, &minute, &end) == 2)
     {

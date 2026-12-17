@@ -96,6 +96,17 @@ turbomost ctl who @user --json      # name, position, status, time zone and loca
 Look before answering someone you do not know, or to see whether it is a good
 time to write to them.
 
+## Status
+
+```sh
+turbomost ctl status                                        # the user's status now
+turbomost ctl status dnd --until 18:00
+turbomost ctl status --custom "On duty" --emoji eyes --until "tomorrow 09:00"
+turbomost ctl status --clear
+```
+
+Others see it: set it only when the user asked to.
+
 ## Mark as read
 
 ```sh

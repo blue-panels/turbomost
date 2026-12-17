@@ -59,6 +59,7 @@ main (void)
     g_assert_cmpint (ctl_parse_when ("25:00", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("31.02 10:00", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("+3w", now), ==, -1);
+    g_assert_cmpint (ctl_parse_when ("+3000000d", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("soon", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("10:00 tomorrow", now), ==, -1);
 

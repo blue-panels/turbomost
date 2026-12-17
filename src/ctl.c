@@ -39,6 +39,7 @@
     "  unread [--server HOST] [--json]          (channels and threads; nothing is marked read)\n"   \
     "  threads [--unread] [--limit N] [--server HOST] [--json]   (the threads you follow)\n"          \
     "  who @USER [--server HOST] [--json]       (name, position, status, time zone)\n"             \
+    "  status [online|away|dnd|offline] [--custom TEXT [--emoji EMOJI]] [--until WHEN] [--clear]\n"  \
     "  mark-read TARGET                         (a link to a message: its thread if replies are\n"  \
     "                                           collapsed, else its whole channel)\n"               \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
@@ -2861,6 +2862,108 @@ ctl_who (const char *who, const char *server, gboolean json)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The user's own status set: online, away, dnd (until @until_ms, 0 for no end) or offline, NULL to
+   leave it; the custom status with @custom and @emoji (until @until_ms), or taken away with @clear.
+   With nothing to set, the user's status is told, as who tells it. */
+static int
+ctl_status (const char *state, const char *custom, const char *emoji, gint64 until_ms, gboolean clear,
+            const char *server)
+{
+    ctl_target_t target = { 0 };
+    g_autoptr (JsonParser) me_answer = NULL;
+    const char *me, *username;
+    int code = 0;
+
+    target.host = ctl_server (server);
+    if (target.host == NULL)
+        return ctl_fail (server != NULL ? "turbomost is not signed in to %s" : "turbomost is signed in to no server%s",
+                         server != NULL ? server : "");
+    target.token = servers_token_file (target.host);
+    me_answer = ctl_call (&target, "GET", "/users/me", NULL);
+    me = ctl_object (me_answer) != NULL ? mm_json_string (ctl_object (me_answer), "id") : NULL;
+    username = ctl_object (me_answer) != NULL ? mm_json_string (ctl_object (me_answer), "username") : NULL;
+    if (me == NULL || username == NULL)
+    {
+        ctl_target_free (&target);
+        return 1;
+    }
+    if (state != NULL)
+    {
+        g_autoptr (JsonBuilder) builder = json_builder_new ();
+        g_autoptr (JsonGenerator) generator = json_generator_new ();
+        g_autoptr (JsonNode) root = NULL;
+        g_autofree char *body = NULL;
+        g_autofree char *part = g_uri_escape_string (me, NULL, FALSE);
+        g_autofree char *path = g_strdup_printf ("/users/%s/status", part);
+        g_autoptr (JsonParser) done = NULL;
+
+        json_builder_begin_object (builder);
+        json_builder_set_member_name (builder, "user_id");
+        json_builder_add_string_value (builder, me);
+        json_builder_set_member_name (builder, "status");
+        json_builder_add_string_value (builder, state);
+        // Do not disturb until a time, in seconds as the server has it
+        if (strcmp (state, "dnd") == 0 && until_ms > 0)
+        {
+            json_builder_set_member_name (builder, "dnd_end_time");
+            json_builder_add_int_value (builder, until_ms / 1000);
+        }
+        json_builder_end_object (builder);
+        root = json_builder_get_root (builder);
+        json_generator_set_root (generator, root);
+        body = json_generator_to_data (generator, NULL);
+        done = ctl_call (&target, "PUT", path, body);
+        code |= done == NULL;
+    }
+    if (clear)
+    {
+        g_autoptr (JsonParser) done = ctl_call (&target, "DELETE", "/users/me/status/custom", NULL);
+
+        code |= done == NULL;
+    }
+    else if (custom != NULL)
+    {
+        g_autoptr (JsonBuilder) builder = json_builder_new ();
+        g_autoptr (JsonGenerator) generator = json_generator_new ();
+        g_autoptr (JsonNode) root = NULL;
+        g_autofree char *body = NULL;
+        g_autoptr (JsonParser) done = NULL;
+
+        json_builder_begin_object (builder);
+        json_builder_set_member_name (builder, "emoji");
+        json_builder_add_string_value (builder, emoji != NULL ? emoji : "speech_balloon");
+        json_builder_set_member_name (builder, "text");
+        json_builder_add_string_value (builder, custom);
+        if (until_ms > 0)
+        {
+            g_autoptr (GDateTime) until = g_date_time_new_from_unix_utc (until_ms / 1000);
+            g_autofree char *iso = g_date_time_format (until, "%Y-%m-%dT%H:%M:%SZ");
+
+            json_builder_set_member_name (builder, "duration");
+            json_builder_add_string_value (builder, "date_and_time");
+            json_builder_set_member_name (builder, "expires_at");
+            json_builder_add_string_value (builder, iso);
+        }
+        json_builder_end_object (builder);
+        root = json_builder_get_root (builder);
+        json_generator_set_root (generator, root);
+        body = json_generator_to_data (generator, NULL);
+        done = ctl_call (&target, "PUT", "/users/me/status/custom", body);
+        code |= done == NULL;
+    }
+    // What it is now, set or not
+    {
+        g_autofree char *who = g_strconcat ("@", username, (char *) NULL);
+        g_autofree char *host = g_strdup (target.host);
+
+        ctl_target_free (&target);
+        code |= ctl_who (who, host, FALSE);
+    }
+    return code;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* One put off, by the ID scheduled shows, kept here or on a server: another time with @when, another
    text with @given, or taken away with @remove */
 static int
@@ -3014,6 +3117,7 @@ static const ctl_command_t ctl_commands[] = {
     { "threads", " unread server limit json ", 0, 0, FALSE, NULL },
     { "mark-read", " server team ", 1, 1, TRUE, "which conversation?" },
     { "who", " server json ", 1, 1, FALSE, "whom? Give @name" },
+    { "status", " custom emoji until clear server ", 0, 1, FALSE, NULL },
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -3030,6 +3134,10 @@ ctl_main (int argc, char **argv)
     g_autofree char *server = NULL;
     g_autofree char *team = NULL;
     g_autofree char *since = NULL;
+    g_autofree char *custom = NULL;
+    g_autofree char *emoji = NULL;
+    g_autofree char *until = NULL;
+    gboolean clear = FALSE;
     g_auto (GStrv) paths = NULL;
     const GOptionEntry entries[] = {
         { "limit", 0, 0, G_OPTION_ARG_INT, &limit, "Messages of a channel to read", "N" },
@@ -3044,6 +3152,10 @@ ctl_main (int argc, char **argv)
         { "yes", 0, 0, G_OPTION_ARG_NONE, &yes, "Send with no question", NULL },
         { "since", 0, 0, G_OPTION_ARG_STRING, &since, "From when", "SINCE" },
         { "unread", 0, 0, G_OPTION_ARG_NONE, &unread_only, "Only those with something not read", NULL },
+        { "custom", 0, 0, G_OPTION_ARG_STRING, &custom, "The custom status", "TEXT" },
+        { "emoji", 0, 0, G_OPTION_ARG_STRING, &emoji, "The emoji of the custom status", "EMOJI" },
+        { "until", 0, 0, G_OPTION_ARG_STRING, &until, "Until when", "WHEN" },
+        { "clear", 0, 0, G_OPTION_ARG_NONE, &clear, "Take the custom status away", NULL },
         { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL },
     };
     g_autoptr (GOptionContext) context = g_option_context_new ("COMMAND [TARGET]");
@@ -3051,6 +3163,7 @@ ctl_main (int argc, char **argv)
     ctl_target_t target = { 0 };
     const ctl_command_t *command = NULL;
     gint64 from;  // of --since, a day ago by default
+    gint64 until_ms = 0;  // of --until, 0 for none
     int code;
 
     g_option_context_add_main_entries (context, entries, NULL);
@@ -3059,8 +3172,9 @@ ctl_main (int argc, char **argv)
     // is not one, as the text of --text.
     for (int i = 1; i < argc && strcmp (argv[i], "--") != 0; i++)
     {
-        static const char *const valued[] = { "--text", "--at", "--file", "--server", "--team", "--limit", "--since" };
-        static const char *const flags[] = { "--yes=", "--remove=", "--json=", "--files=", "--unread=" };
+        static const char *const valued[] = { "--text", "--at", "--file", "--server", "--team", "--limit", "--since",
+                                              "--custom", "--emoji", "--until" };
+        static const char *const flags[] = { "--yes=", "--remove=", "--json=", "--files=", "--unread=", "--clear=" };
         gboolean value_next = FALSE;
 
         for (guint k = 0; k < G_N_ELEMENTS (valued); k++)
@@ -3108,7 +3222,9 @@ ctl_main (int argc, char **argv)
                                 text != NULL ? " text " : NULL, at != NULL ? " at " : NULL,
                                 paths != NULL ? " file " : NULL, server != NULL ? " server " : NULL,
                                 team != NULL ? " team " : NULL, remove ? " remove " : NULL, yes ? " yes " : NULL,
-                                since != NULL ? " since " : NULL, unread_only ? " unread " : NULL };
+                                since != NULL ? " since " : NULL, unread_only ? " unread " : NULL,
+                                custom != NULL ? " custom " : NULL, emoji != NULL ? " emoji " : NULL,
+                                until != NULL ? " until " : NULL, clear ? " clear " : NULL };
 
         for (guint i = 0; i < G_N_ELEMENTS (given); i++)
             if (given[i] != NULL && strstr (command->options, given[i]) == NULL)
@@ -3159,6 +3275,54 @@ ctl_main (int argc, char **argv)
     }
     else
         from = g_get_real_time () / 1000 - 86400000;
+    // The status and its options, understood before any server is asked
+    if (strcmp (command->name, "status") == 0)
+    {
+        static const char *const states[] = { "online", "away", "dnd", "offline" };
+        gboolean known = argc < 3;
+
+        for (guint i = 0; !known && i < G_N_ELEMENTS (states); i++)
+            known = strcmp (argv[2], states[i]) == 0;
+        if (!known)
+        {
+            fprintf (stderr, "turbomost ctl status: %s is none of online, away, dnd, offline\n%s", argv[2], CTL_USAGE);
+            return 2;
+        }
+        if (clear && custom != NULL)
+        {
+            fprintf (stderr, "turbomost ctl status: --clear or --custom, not both\n%s", CTL_USAGE);
+            return 2;
+        }
+        if ((emoji != NULL && custom == NULL) || (until != NULL && custom == NULL && (argc < 3 || strcmp (argv[2], "dnd") != 0)))
+        {
+            fprintf (stderr, "turbomost ctl status: --emoji goes with --custom, --until with --custom or dnd\n%s",
+                     CTL_USAGE);
+            return 2;
+        }
+        if (emoji != NULL)
+        {
+            g_autofree char *name = ctl_emoji_name (emoji);
+
+            if (name == NULL)
+            {
+                fprintf (stderr, "turbomost ctl status: %s is not an emoji\n%s", emoji, CTL_USAGE);
+                return 2;
+            }
+            g_free (emoji);
+            emoji = g_steal_pointer (&name);
+        }
+        if (until != NULL)
+        {
+            g_autoptr (GDateTime) now = g_date_time_new_now_local ();
+
+            until_ms = ctl_parse_when (until, now);
+            if (until_ms <= g_date_time_to_unix (now) * 1000)
+            {
+                fprintf (stderr, "turbomost ctl status: --until %s is not a time to come\n%s", until, CTL_USAGE);
+                return 2;
+            }
+        }
+    }
     // A name not given is a word not understood: 2
     if (strcmp (command->name, "who") == 0 && (strcmp (argv[2], "@") == 0 || *argv[2] == '\0'))
     {
@@ -3176,6 +3340,8 @@ ctl_main (int argc, char **argv)
         code = ctl_unread (server, json);
     else if (strcmp (command->name, "who") == 0)
         code = ctl_who (argv[2], server, json);
+    else if (strcmp (command->name, "status") == 0)
+        code = ctl_status (argc > 2 ? argv[2] : NULL, custom, emoji, until_ms, clear, server);
     else if (strcmp (command->name, "threads") == 0)
         code = ctl_threads (server, unread_only, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
     else if (strcmp (command->name, "search") == 0)

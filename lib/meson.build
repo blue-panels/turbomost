@@ -64,6 +64,7 @@ libmc_sources = files(
   'widget/button.c',
   'widget/buttonbar.c',
   'widget/check.c',
+  'widget/maskinput.c',
   'widget/dialog-switch.c',
   'widget/dialog.c',
   'widget/filechooser.c',

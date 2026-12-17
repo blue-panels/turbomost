@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -954,6 +955,60 @@ scheduled_queue_unwake (void)
     (void) queue_wake_systemd (none, program);
     (void) queue_wake_cron (none, program);
     queue_woken = FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+scheduled_waker_t
+scheduled_queue_waker (gint64 *next_ms)
+{
+    g_autofree char *scheduler =
+        mc_config_get_string (mc_global.main_config, CONFIG_APP_SECTION, "scheduler", "systemd");
+    g_autofree char *timer =
+        g_build_filename (g_get_user_config_dir (), "systemd", "user", QUEUE_UNIT ".timer", (char *) NULL);
+
+    // Looked at, not set: the timer is as the last change of the queue left it.
+    if (strcmp (scheduler, "cron") == 0)
+    {
+        g_autofree char *table = NULL;
+
+        return queue_read_crontab (&table) && strstr (table, QUEUE_CRON_MARK) != NULL ? SCHEDULED_WAKER_CRON
+                                                                                       : SCHEDULED_WAKER_NONE;
+    }
+    *next_ms = 0;
+    // On only if systemd says it is, and when it is set for is what its file says.
+    if (strcmp (scheduler, "none") != 0 && g_file_test (timer, G_FILE_TEST_EXISTS))
+    {
+        const char *const active[] = { "systemctl", "--user", "is-active", "--quiet", QUEUE_UNIT ".timer", NULL };
+        g_autofree char *text = NULL;
+
+        if (!queue_run (active, NULL, NULL))
+            return SCHEDULED_WAKER_NONE;
+        if (g_file_get_contents (timer, &text, NULL, NULL))
+        {
+            const char *line = strstr (text, "OnCalendar=");
+            int year, month, day, hour, minute, second;
+
+            if (line != NULL
+                && sscanf (line, "OnCalendar=%d-%d-%d %d:%d:%d UTC", &year, &month, &day, &hour, &minute, &second) == 6)
+            {
+                g_autoptr (GDateTime) at = g_date_time_new_utc (year, month, day, hour, minute, second);
+
+                if (at != NULL)
+                    *next_ms = g_date_time_to_unix (at) * 1000;
+            }
+        }
+        return SCHEDULED_WAKER_SYSTEMD;
+    }
+    return SCHEDULED_WAKER_NONE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+scheduled_queue_path (void)
+{
+    return queue_file ();
 }
 
 /* --------------------------------------------------------------------------------------------- */

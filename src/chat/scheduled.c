@@ -37,6 +37,7 @@ typedef struct scheduled_window
     const chat_server_t *server;  // NULL for all
     WListbox *list;
     GPtrArray *rows;  // scheduled_row_t
+    WLabel *status;   // who sends them, and where they are kept
 } scheduled_window_t;
 
 static int scheduled_timer = -1;
@@ -46,6 +47,7 @@ static GPtrArray *scheduled_local = NULL;  // scheduled_t kept here, as read las
 static struct scheduled_window *scheduled_open = NULL;  // the list open, NULL for none
 
 static void scheduled_window_fill (struct scheduled_window *window);
+static char *scheduled_status (const struct scheduled_window *window);
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -789,12 +791,86 @@ scheduled_window_fill (scheduled_window_t *window)
             }
         }
     }
+    if (window->status != NULL)
+    {
+        g_autofree char *status = scheduled_status (window);
+
+        label_set_text (window->status, str_trunc (status, WIDGET (window->list)->rect.cols));
+    }
     for (guint i = 0; on != NULL && i < window->rows->len; i++)
         if (g_strcmp0 (((const scheduled_row_t *) g_ptr_array_index (window->rows, i))->id, on) == 0)
             current = (int) i;
     if (window->rows->len == 0)
         listbox_add_item (window->list, LISTBOX_APPEND_AT_END, 0, _ ("No scheduled messages"), NULL, FALSE);
     listbox_set_current (window->list, CLAMP (current, 0, MAX (0, (int) window->rows->len - 1)));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Who sends them: the server, a timer of systemd with the time of the next one, cron, or this
+   program while it runs; and where those kept here are. */
+static char *
+scheduled_status (const scheduled_window_t *window)
+{
+    g_autoptr (GString) status = g_string_new (_ ("Sent by: "));
+    gboolean remote = FALSE, here = chat.servers->len == 0;
+    const scheduled_t *next = NULL;
+
+    for (guint k = 0; k < chat.servers->len; k++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, k);
+
+        if (window->server != NULL && server != window->server)
+            continue;
+        if (server->session != NULL && mm_session_schedules (server->session))
+            remote = TRUE;
+        else
+            here = TRUE;
+        // Kept here from before the server had them, they are still sent from here.
+        for (guint i = 0; scheduled_local != NULL && i < scheduled_local->len; i++)
+            here |= g_strcmp0 (((const scheduled_t *) g_ptr_array_index (scheduled_local, i))->host, server->host) == 0;
+    }
+    for (guint i = 0; scheduled_local != NULL && i < scheduled_local->len && next == NULL; i++)
+    {
+        const scheduled_t *s = g_ptr_array_index (scheduled_local, i);
+
+        if (s->error == NULL && *s->host != '\0')
+            next = s;
+    }
+    if (remote)
+        g_string_append (status, _ ("the server"));
+    if (here)
+    {
+        // The file as it is, the home shown as ~
+        g_autofree char *path = scheduled_queue_path ();
+        const char *home = g_get_home_dir ();
+        const gsize home_len = home != NULL ? strlen (home) : 0;
+        g_autofree char *queue = home_len != 0 && g_str_has_prefix (path, home) && path[home_len] == G_DIR_SEPARATOR
+            ? g_strconcat ("~", path + home_len, (char *) NULL) : g_strdup (path);
+        gint64 next_ms = 0;
+        const scheduled_waker_t waker = chat.servers->len == 0 ? SCHEDULED_WAKER_NONE : scheduled_queue_waker (&next_ms);
+
+        if (remote)
+            g_string_append (status, _ (", where it cannot: "));
+        if (chat.servers->len == 0)
+            g_string_append (status, _ ("turbomost (the demo)"));
+        else if (waker == SCHEDULED_WAKER_CRON)
+            g_string_append (status, _ ("cron, every minute"));
+        else if (waker == SCHEDULED_WAKER_SYSTEMD && next_ms != 0)
+        {
+            // When the timer is set for, which is a minute on for a try again
+            g_autoptr (GDateTime) at = when_from_ms (next_ms);
+            g_autofree char *when = g_date_time_format (at, "%a %d.%m %H:%M");
+
+            g_string_append_printf (status, _ ("a timer of systemd, next %s"), when);
+        }
+        else if (waker == SCHEDULED_WAKER_SYSTEMD)
+            g_string_append (status, _ ("a timer of systemd"));
+        else
+            g_string_append (status, _ ("turbomost, only while it runs"));
+        g_string_append_printf (status, " · %s", queue);
+    }
+    return g_string_free (g_steal_pointer (&status), FALSE);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -920,22 +996,24 @@ scheduled_window_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm
 void
 chat_scheduled_window (const chat_server_t *server)
 {
-    scheduled_window_t window = { server, NULL, g_ptr_array_new_with_free_func (scheduled_row_free) };
-    const int lines = MAX (5, LINES - 8), cols = MAX (40, COLS - 10);
+    scheduled_window_t window = { server, NULL, g_ptr_array_new_with_free_func (scheduled_row_free), NULL };
+    const int lines = MAX (5, LINES - 9), cols = MAX (40, COLS - 10);
     WDialog *dialog;
-    g_autofree char *keys = NULL;
+    g_autofree char *time_key = keymap_hint (chat_map, CK_Edit, ": ", _ ("time"));
+    g_autofree char *now_key = keymap_hint (chat_map, CK_ChatReply, ": ", _ ("send now"));
+    g_autofree char *delete_key = keymap_hint (chat_map, CK_Delete, ": ", _ ("delete"));
+    g_autofree char *keys =
+        g_strdup_printf ("Enter: %s   %s   %s   %s   Esc", _ ("text"), time_key, now_key, delete_key);
 
-    keys = g_strdup_printf ("Enter: %s   %s   %s   %s   Esc", _ ("text"),
-                            keymap_hint (chat_map, CK_Edit, ": ", _ ("time")),
-                            keymap_hint (chat_map, CK_ChatReply, ": ", _ ("send now")),
-                            keymap_hint (chat_map, CK_Delete, ": ", _ ("delete")));
-    // Compact: the frame on its edge, the keys on the row under the list
-    dialog = dlg_create (TRUE, MAX (0, (LINES - lines - 3) / 2), MAX (0, (COLS - cols - 2) / 2), lines + 3,
+    // Compact: the frame on its edge; under the list who sends them, then the keys
+    dialog = dlg_create (TRUE, MAX (0, (LINES - lines - 4) / 2), MAX (0, (COLS - cols - 2) / 2), lines + 4,
                          cols + 2, WPOS_KEEP_DEFAULT, TRUE, dialog_colors, scheduled_window_callback, NULL, NULL,
                          _ ("Scheduled messages"));
     window.list = listbox_new (1, 1, lines, cols, FALSE, NULL);
     group_add_widget (GROUP (dialog), window.list);
-    group_add_widget (GROUP (dialog), label_new (lines + 1, 1, keys));
+    window.status = label_new (lines + 1, 1, "");
+    group_add_widget (GROUP (dialog), window.status);
+    group_add_widget (GROUP (dialog), label_new (lines + 2, 1, keys));
     dialog->data.p = &window;
     scheduled_window_fill (&window);
     scheduled_open = &window;

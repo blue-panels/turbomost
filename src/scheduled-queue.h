@@ -47,6 +47,18 @@ gboolean scheduled_queue_wake (void);
 char *scheduled_queue_program (void);
 /* Take off the timer of systemd and the line of cron: nothing outside sends them */
 void scheduled_queue_unwake (void);
+typedef enum
+{
+    SCHEDULED_WAKER_NONE,     // only the program while it runs sends them
+    SCHEDULED_WAKER_SYSTEMD,  // a timer of systemd for the user
+    SCHEDULED_WAKER_CRON,     // a line of crontab
+} scheduled_waker_t;
+
+/* What sends them while the program is closed, as it is now, and for a timer of systemd when it
+   runs next (@next_ms, 0 if not known); nothing is changed */
+scheduled_waker_t scheduled_queue_waker (gint64 *next_ms);
+/* The file of the queue */
+char *scheduled_queue_path (void);
 /* Whether the last scheduled_queue_wake() had something to wake with */
 gboolean scheduled_queue_woken (void);
 

@@ -376,6 +376,9 @@ chat_cancel (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The rows the window of a message takes besides its text: frames, the gap and the button */
+#define HELP_WINDOW_ROWS 7
+
 static void
 chat_help (void)
 {
@@ -400,7 +403,16 @@ chat_help (void)
         { CK_Quit, N_ ("Quit") },
         { 0, NULL },
     };
-    g_autofree char *text = keymap_help (chat_map, items);
+    g_autofree char *keys = keymap_help (chat_map, items);
+    // Where to read of the scheduled messages, which have no key of their own: where there is room,
+    // as the window of a message has its frame, a gap and its button over the text.
+    int rows = 3;  // the last line of the keys and these two
+
+    for (const char *p = keys; *p != '\0'; p++)
+        rows += *p == '\n';
+    g_autofree char *text = rows + HELP_WINDOW_ROWS <= LINES
+        ? g_strdup_printf ("%s\n---\n%s", keys, _ ("Read more about Scheduled messages in \"scheduled-messages.md\""))
+        : g_strdup (keys);
 
     message (0, _("Help"), "%s", text);
 }

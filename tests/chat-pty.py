@@ -1411,6 +1411,11 @@ def exercise_scheduled(executable, skins):
 
         try:
             chat.header("# general")
+            # F1 tells of the commands with no key, where there is room
+            chat.send("\x1bOP")
+            shown('Read more about Scheduled messages in "scheduled-messages.md"')
+            chat.send("\r")
+            shown("Read more about", False)
             chat.send("later text")
             chat.expect("input", "later text")
             menu("Message", "l", "Schedule message...")
@@ -1455,6 +1460,8 @@ def exercise_scheduled(executable, skins):
             shown("Scheduled messages")
             shown("later text")
             assert "local" in screen()
+            # Who sends them, and where they are kept
+            shown("Sent by: turbomost (the demo) · ~/turbomost/scheduled.json")  # XDG_DATA_HOME is the home here
             chat.send("\r")
             shown("Scheduled message")
             chat.send("new ")

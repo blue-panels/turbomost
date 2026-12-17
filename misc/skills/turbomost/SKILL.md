@@ -68,6 +68,15 @@ Each mention has the link of the message and of its thread, and `answered`:
 whether the user wrote in that thread after it. Read the thread by its link
 before preparing a reply.
 
+## Unread
+
+```sh
+turbomost ctl unread --json      # channels and followed threads with new messages
+```
+
+Nothing is marked as read. Muted channels are listed with `"muted": true`; look
+at them last. Pass a link to `read` to see the messages.
+
 ## Search
 
 ```sh

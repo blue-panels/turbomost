@@ -150,6 +150,19 @@ message, and whether you wrote in its thread after it (`answered`). `--since` is
 `30m`, `2h`, `1d` (1 day by default), `DD.MM`, `DD.MM.YYYY` or `YYYY-MM-DD`;
 `--limit` is 30 by default. Nothing is marked as read.
 
+### unread
+
+```sh
+turbomost ctl unread [--server HOST] [--json]
+```
+
+Lists the channels with messages you have not read, and the threads you follow
+with replies you have not read, on every server or on `--server`; those with
+mentions first, then the newest. For a channel: how many are new, the mentions,
+whether it is muted, and its link; for a thread: the new replies, the mentions,
+its link and the start of its first message. The links go to `read`, `draft`
+and `send`. Nothing is marked as read.
+
 ### search
 
 ```sh

@@ -36,6 +36,7 @@
     "  edit LINK [--text TEXT]                  (your own message)\n"                             \
     "  mentions [--since SINCE] [--limit N] [--server HOST] [--json]   (1d by default)\n"            \
     "  search \"TERMS\" [--since SINCE] [--limit N] [--server HOST] [--json]   (as in Mattermost)\n"  \
+    "  unread [--server HOST] [--json]          (channels and threads; nothing is marked read)\n"   \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
     "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "SINCE: 30m, 2h, 1d, DD.MM, DD.MM.YYYY, YYYY-MM-DD\n"                                         \
@@ -1921,6 +1922,461 @@ ctl_search (const char *terms, const char *server, gint64 since_ms, int limit, g
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* A request of what a server may not have, as threads with no collapsed threads: its JSON, NULL for
+   none; @failed set when it is a failure and not that */
+static JsonParser *
+ctl_call_optional (const ctl_target_t *target, const char *path, gboolean *failed)
+{
+    http_response_t *response =
+        headless_request (ctl_headless, mm_api_request_new (target->host, target->token, "GET", path, NULL, NULL));
+    const gboolean done = response != NULL && response->state == HTTP_STATE_COMPLETE;
+    const int status = done ? response->status : 0;
+    JsonParser *parser = done && status == 200 ? mm_json_response (response, NULL) : NULL;
+
+    *failed = parser == NULL && status != 403 && status != 404 && status != 501;
+    if (*failed)
+        (void) ctl_fail ("GET %s: %s", path, done ? "not understood" : "no answer");
+    g_clear_pointer (&response, http_response_free);
+    return parser;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+typedef struct
+{
+    char *server;
+    char *name;
+    char *channel_id;
+    char *link;
+    gint64 unread, mentions, last_ms;
+    gboolean muted;
+    char *text;  // of the first message of a thread, NULL for a channel
+} ctl_unread_t;
+
+static void
+ctl_unread_free (gpointer data)
+{
+    ctl_unread_t *u = data;
+
+    g_free (u->server);
+    g_free (u->name);
+    g_free (u->channel_id);
+    g_free (u->link);
+    g_free (u->text);
+    g_free (u);
+}
+
+static gint
+ctl_unread_order (gconstpointer a, gconstpointer b)
+{
+    const ctl_unread_t *x = *(const ctl_unread_t *const *) a;
+    const ctl_unread_t *y = *(const ctl_unread_t *const *) b;
+
+    // Mentions first, then the newest
+    if ((x->mentions != 0) != (y->mentions != 0))
+        return x->mentions != 0 ? -1 : 1;
+    return x->last_ms < y->last_ms ? 1 : x->last_ms > y->last_ms ? -1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The names of the conversations with a person among @channels (JsonObject), @person each, asked
+   for in one request, put in @names by the channel; the others by ctl_channel_title () */
+static void
+ctl_name_channels (const ctl_server_t *server, GPtrArray *channels, GHashTable *names)
+{
+    g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
+    g_autoptr (GHashTable) peer_of = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    g_autoptr (JsonParser) users = NULL;
+    JsonArray *array;
+
+    for (guint i = 0; i < channels->len; i++)
+    {
+        JsonObject *channel = g_ptr_array_index (channels, i);
+        const char *id = mm_json_string (channel, "id");
+        const char *name = mm_json_string (channel, "name");
+        const char *display = mm_json_string (channel, "display_name");
+
+        if (id == NULL || g_hash_table_contains (names, id))
+            continue;
+        if (g_strcmp0 (mm_json_string (channel, "type"), "D") == 0 && (display == NULL || *display == '\0')
+            && name != NULL && strstr (name, "__") != NULL)
+        {
+            g_auto (GStrv) pair = g_strsplit (name, "__", 2);
+            const char *other = g_strcmp0 (pair[0], server->me) == 0 ? pair[1] : pair[0];
+
+            g_hash_table_replace (peer_of, g_strdup (id), g_strdup (other));
+            g_ptr_array_add (ids, g_strdup (other));
+        }
+        else
+            g_hash_table_insert (names, g_strdup (id), ctl_channel_title (&server->target, channel));
+    }
+    if (ids->len == 0)
+        return;
+    {
+        g_autofree char *body = mm_json_ids_body (ids);
+
+        users = ctl_call (&server->target, "POST", "/users/ids", body);
+    }
+    array = ctl_array (users);
+    for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+    {
+        JsonObject *user = json_array_get_object_element (array, i);
+        const char *user_id = mm_json_string (user, "id");
+        const char *username = mm_json_string (user, "username");
+        GHashTableIter iter;
+        gpointer channel, peer;
+
+        g_hash_table_iter_init (&iter, peer_of);
+        while (user_id != NULL && username != NULL && g_hash_table_iter_next (&iter, &channel, &peer))
+            if (strcmp (peer, user_id) == 0)
+                g_hash_table_replace (names, g_strdup (channel), g_strdup_printf ("@%s", username));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Whether the user has the replies of threads collapsed, which the channels then count apart: the
+   setting of the server, and the user's own where the server lets it be chosen */
+static gboolean
+ctl_collapsed (const ctl_server_t *server, int *failed)
+{
+    g_autoptr (JsonParser) config = ctl_call (&server->target, "GET", "/config/client?format=old", NULL);
+    const char *setting = ctl_object (config) != NULL ? mm_json_string (ctl_object (config), "CollapsedThreads") : NULL;
+    g_autoptr (JsonParser) preferences = NULL;
+    JsonArray *array;
+
+    // Not known is told: the counts may be of the other kind.
+    if (ctl_object (config) == NULL)
+        (*failed)++;
+    if (setting == NULL || *setting == '\0' || strcmp (setting, "disabled") == 0)
+        return FALSE;
+    if (strcmp (setting, "always_on") == 0)
+        return TRUE;
+    preferences = ctl_call (&server->target, "GET", "/users/me/preferences/display_settings", NULL);
+    array = ctl_array (preferences);
+    if (array == NULL)
+        (*failed)++;
+    for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+    {
+        JsonObject *each = json_array_get_object_element (array, i);
+
+        if (g_strcmp0 (mm_json_string (each, "name"), "collapsed_reply_threads") == 0)
+            return g_strcmp0 (mm_json_string (each, "value"), "on") == 0;
+    }
+    return strcmp (setting, "default_on") == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The channels and the threads with messages not read, of all servers or of @server, as turbomost
+   counts them; nothing is marked as read */
+static int
+ctl_unread (const char *server, gboolean json)
+{
+    int failed = 0;
+    g_autoptr (GPtrArray) servers = ctl_servers_open (server, &failed);
+    g_autoptr (GPtrArray) channels = g_ptr_array_new_with_free_func (ctl_unread_free);
+    g_autoptr (GPtrArray) threads = g_ptr_array_new_with_free_func (ctl_unread_free);
+
+    if (servers == NULL)
+        return 1;
+    for (guint k = 0; k < servers->len; k++)
+    {
+        ctl_server_t *each = g_ptr_array_index (servers, k);
+        JsonArray *teams = ctl_array (each->teams);
+        g_autoptr (GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+        // With the replies collapsed the channels count their first messages, the threads the replies.
+        const gboolean collapsed = ctl_collapsed (each, &failed);
+        // The channels as they came, for their names: no request more for each
+        g_autoptr (GHashTable) known =
+            g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) json_object_unref);
+
+        for (guint i = 0; i < json_array_get_length (teams); i++)
+        {
+            JsonObject *team = json_array_get_object_element (teams, i);
+            const char *team_id = mm_json_string (team, "id");
+            const char *team_name = mm_json_string (team, "name");
+            g_autofree char *part = team_id != NULL ? g_uri_escape_string (team_id, NULL, FALSE) : NULL;
+            g_autofree char *path = NULL;
+            g_autoptr (JsonParser) list = NULL;
+            g_autoptr (JsonParser) members = NULL;
+            g_autoptr (JsonParser) unread_threads = NULL;
+            g_autoptr (GHashTable) member_of = g_hash_table_new (g_str_hash, g_str_equal);
+            JsonArray *array;
+            gboolean optional_failed;
+
+            if (team_id == NULL || team_name == NULL)
+                continue;
+            path = g_strdup_printf ("/users/me/teams/%s/channels/members", part);
+            members = ctl_call (&each->target, "GET", path, NULL);
+            g_free (path);
+            path = g_strdup_printf ("/users/me/teams/%s/channels", part);
+            list = members != NULL ? ctl_call (&each->target, "GET", path, NULL) : NULL;
+            if (ctl_array (members) == NULL || ctl_array (list) == NULL)
+            {
+                failed++;
+                continue;
+            }
+            array = ctl_array (members);
+            for (guint j = 0; j < json_array_get_length (array); j++)
+            {
+                JsonObject *member = json_array_get_object_element (array, j);
+                const char *id = member != NULL ? mm_json_string (member, "channel_id") : NULL;
+
+                if (id != NULL)
+                    g_hash_table_insert (member_of, (gpointer) id, member);
+            }
+            // The direct messages come with each team: once
+            array = ctl_array (list);
+            for (guint j = 0; j < json_array_get_length (array); j++)
+            {
+                JsonObject *channel = json_array_get_object_element (array, j);
+                const char *id = channel != NULL ? mm_json_string (channel, "id") : NULL;
+                const char *name = channel != NULL ? mm_json_string (channel, "name") : NULL;
+                JsonObject *member = id != NULL ? g_hash_table_lookup (member_of, id) : NULL;
+                JsonNode *props = member != NULL ? json_object_get_member (member, "notify_props") : NULL;
+                gint64 unread, mentions;
+                ctl_unread_t *u;
+
+                if (id != NULL && !g_hash_table_contains (known, id))
+                    g_hash_table_insert (known, g_strdup (id), json_object_ref (channel));
+                if (member == NULL || name == NULL || g_hash_table_contains (seen, id)
+                    || mm_json_integer (channel, "delete_at") != 0)
+                    continue;
+                g_hash_table_add (seen, g_strdup (id));
+                if (collapsed && json_object_has_member (channel, "total_msg_count_root")
+                    && json_object_has_member (member, "msg_count_root"))
+                {
+                    unread = MAX (0, mm_json_integer (channel, "total_msg_count_root")
+                                         - MAX (0, mm_json_integer (member, "msg_count_root")));
+                    mentions = MAX (0, mm_json_integer (member, "mention_count_root"));
+                }
+                else
+                {
+                    unread = MAX (0, mm_json_integer (channel, "total_msg_count")
+                                         - MAX (0, mm_json_integer (member, "msg_count")));
+                    mentions = MAX (0, mm_json_integer (member, "mention_count"));
+                }
+                if (unread == 0 && mentions == 0)
+                    continue;
+                u = g_new0 (ctl_unread_t, 1);
+                u->server = g_strdup (each->base);
+                u->channel_id = g_strdup (id);
+                // As Copy link gives it: read, draft and send take it.
+                u->link = g_strdup_printf ("%s/%s/channels/%s", each->base, team_name, name);
+                u->unread = unread;
+                u->mentions = mentions;
+                u->last_ms = mm_json_integer (channel, "last_post_at");
+                u->muted = props != NULL && JSON_NODE_HOLDS_OBJECT (props)
+                    && g_strcmp0 (mm_json_string (json_node_get_object (props), "mark_unread"), "mention") == 0;
+                g_ptr_array_add (channels, u);
+            }
+            // The threads followed with replies not read, a page at a time, the next before the last
+            // of the one before; a server with none of them has none.
+            {
+                g_autofree char *before = NULL;
+
+                for (int page = 0; page < 200; page++)
+                {
+                    g_autofree char *where = before != NULL ? g_uri_escape_string (before, NULL, FALSE) : NULL;
+                    guint count;
+
+                    g_free (path);
+                    path = g_strdup_printf ("/users/me/teams/%s/threads?unread=true&extended=true&deleted=false"
+                                            "&per_page=50%s%s", part, where != NULL ? "&before=" : "",
+                                            where != NULL ? where : "");
+                    g_clear_object (&unread_threads);
+                    unread_threads = ctl_call_optional (&each->target, path, &optional_failed);
+                    failed += optional_failed;
+                    // Only the first page may tell that the server has no threads; a later one not.
+                    if (unread_threads == NULL && !optional_failed && page != 0)
+                    {
+                        failed += ctl_fail ("GET %s: the next page of the threads did not come; not all are here", path);
+                        break;
+                    }
+                    array = ctl_object (unread_threads) != NULL ? mm_json_array (ctl_object (unread_threads), "threads")
+                                                                : NULL;
+                    // An answer with no list of threads, which may be null for none, is not an empty one.
+                    if (unread_threads != NULL && array == NULL)
+                    {
+                        JsonNode *member = ctl_object (unread_threads) != NULL
+                            ? json_object_get_member (ctl_object (unread_threads), "threads") : NULL;
+
+                        if (member == NULL || !JSON_NODE_HOLDS_NULL (member))
+                        {
+                            failed += ctl_fail ("GET %s: there is no list of threads in the answer", path);
+                            break;
+                        }
+                    }
+                    count = array != NULL ? json_array_get_length (array) : 0;
+                    for (guint j = 0; j < count; j++)
+                    {
+                        JsonObject *thread = json_array_get_object_element (array, j);
+                        const char *id = thread != NULL ? mm_json_string (thread, "id") : NULL;
+                        JsonNode *node = id != NULL ? json_object_get_member (thread, "post") : NULL;
+                        JsonObject *post = node != NULL && JSON_NODE_HOLDS_OBJECT (node) ? json_node_get_object (node)
+                                                                                          : NULL;
+                        const char *channel = post != NULL ? mm_json_string (post, "channel_id") : NULL;
+                        const char *message = post != NULL ? mm_json_string (post, "message") : NULL;
+                        g_autofree char *key = id != NULL ? g_strconcat ("thread:", id, (char *) NULL) : NULL;
+                        ctl_unread_t *u;
+
+                        // Read when both are none, as turbomost counts them
+                        if (channel == NULL
+                            || (mm_json_integer (thread, "unread_replies") <= 0
+                                && mm_json_integer (thread, "unread_mentions") <= 0)
+                            || g_hash_table_contains (seen, key))
+                            continue;
+                        g_hash_table_add (seen, g_steal_pointer (&key));
+                        u = g_new0 (ctl_unread_t, 1);
+                        u->server = g_strdup (each->base);
+                        u->channel_id = g_strdup (channel);
+                        u->link = g_strdup_printf ("%s/_redirect/pl/%s", each->base, id);
+                        u->unread = MAX (0, mm_json_integer (thread, "unread_replies"));
+                        u->mentions = MAX (0, mm_json_integer (thread, "unread_mentions"));
+                        u->last_ms = mm_json_integer (thread, "last_reply_at");
+                        u->text = g_strdup (message != NULL ? message : "");
+                        g_ptr_array_add (threads, u);
+                    }
+                    // A page not full is the last; one that gives the same again ends it too.
+                    if (count < 50)
+                        break;
+                    {
+                        const char *last = mm_json_string (json_array_get_object_element (array, count - 1), "id");
+
+                        if (last == NULL || g_strcmp0 (last, before) == 0 || page == 199)
+                        {
+                            failed += ctl_fail ("GET %s: the pages of the threads do not end; not all are here", path);
+                            break;
+                        }
+                        g_free (before);
+                        before = g_strdup (last);
+                    }
+                }
+            }
+        }
+        // Their names, the conversations with people in one request
+        {
+            g_autoptr (GPtrArray) wanted = g_ptr_array_new ();
+
+            for (int part = 0; part < 2; part++)
+            {
+                GPtrArray *list = part == 0 ? channels : threads;
+
+                for (guint i = 0; i < list->len; i++)
+                {
+                    ctl_unread_t *u = g_ptr_array_index (list, i);
+                    JsonObject *channel = g_hash_table_lookup (known, u->channel_id);
+
+                    if (u->name == NULL && strcmp (u->server, each->base) == 0 && channel != NULL)
+                        g_ptr_array_add (wanted, channel);
+                }
+            }
+            ctl_name_channels (each, wanted, each->names);
+            for (int part = 0; part < 2; part++)
+            {
+                GPtrArray *list = part == 0 ? channels : threads;
+
+                for (guint i = 0; i < list->len; i++)
+                {
+                    ctl_unread_t *u = g_ptr_array_index (list, i);
+
+                    if (u->name == NULL && strcmp (u->server, each->base) == 0)
+                        u->name = g_strdup (ctl_channel_name (&each->target, each->names, u->channel_id));
+                }
+            }
+        }
+    }
+    g_ptr_array_sort (channels, ctl_unread_order);
+    g_ptr_array_sort (threads, ctl_unread_order);
+    if (json)
+    {
+        g_autoptr (JsonBuilder) builder = json_builder_new ();
+        g_autoptr (JsonGenerator) generator = json_generator_new ();
+        g_autoptr (JsonNode) root = NULL;
+        g_autofree char *out = NULL;
+
+        json_builder_begin_object (builder);
+        for (int part = 0; part < 2; part++)
+        {
+            GPtrArray *list = part == 0 ? channels : threads;
+
+            json_builder_set_member_name (builder, part == 0 ? "channels" : "threads");
+            json_builder_begin_array (builder);
+            for (guint i = 0; i < list->len; i++)
+            {
+                const ctl_unread_t *u = g_ptr_array_index (list, i);
+
+                json_builder_begin_object (builder);
+                json_builder_set_member_name (builder, "server");
+                json_builder_add_string_value (builder, u->server);
+                json_builder_set_member_name (builder, "channel");
+                json_builder_add_string_value (builder, u->name);
+                json_builder_set_member_name (builder, "channel_id");
+                json_builder_add_string_value (builder, u->channel_id);
+                json_builder_set_member_name (builder, "link");
+                json_builder_add_string_value (builder, u->link);
+                json_builder_set_member_name (builder, "unread");
+                json_builder_add_int_value (builder, u->unread);
+                json_builder_set_member_name (builder, "mentions");
+                json_builder_add_int_value (builder, u->mentions);
+                json_builder_set_member_name (builder, "time");
+                json_builder_add_int_value (builder, u->last_ms);
+                if (part == 0)
+                {
+                    json_builder_set_member_name (builder, "muted");
+                    json_builder_add_boolean_value (builder, u->muted);
+                }
+                else
+                {
+                    json_builder_set_member_name (builder, "text");
+                    json_builder_add_string_value (builder, u->text);
+                }
+                json_builder_end_object (builder);
+            }
+            json_builder_end_array (builder);
+        }
+        json_builder_end_object (builder);
+        root = json_builder_get_root (builder);
+        json_generator_set_root (generator, root);
+        json_generator_set_pretty (generator, TRUE);
+        out = json_generator_to_data (generator, NULL);
+        printf ("%s\n", out);
+    }
+    else
+    {
+        for (guint i = 0; i < channels->len; i++)
+        {
+            const ctl_unread_t *u = g_ptr_array_index (channels, i);
+
+            g_autofree char *mentions = u->mentions != 0
+                ? g_strdup_printf (", %" G_GINT64_FORMAT " mention%s", u->mentions, u->mentions == 1 ? "" : "s")
+                : g_strdup ("");
+
+            ctl_print ("%s  %" G_GINT64_FORMAT " new%s%s  %s\n", u->name, u->unread, mentions,
+                       u->muted ? ", muted" : "", u->link);
+        }
+        for (guint i = 0; i < threads->len; i++)
+        {
+            const ctl_unread_t *u = g_ptr_array_index (threads, i);
+            g_autofree char *line = g_utf8_validate (u->text, -1, NULL)
+                ? g_utf8_substring (u->text, 0, MIN (80, g_utf8_strlen (u->text, -1))) : g_strdup ("?");
+
+            g_autofree char *mentions = u->mentions != 0
+                ? g_strdup_printf (", %" G_GINT64_FORMAT " mention%s", u->mentions, u->mentions == 1 ? "" : "s")
+                : g_strdup ("");
+
+            g_strdelimit (line, "\n\t", ' ');
+            ctl_print ("thread in %s  %" G_GINT64_FORMAT " new repl%s%s  %s\n  %s\n", u->name, u->unread,
+                       u->unread == 1 ? "y" : "ies", mentions, u->link, line);
+        }
+    }
+    return failed != 0 ? 1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* One put off, by the ID scheduled shows, kept here or on a server: another time with @when, another
    text with @given, or taken away with @remove */
 static int
@@ -2070,6 +2526,7 @@ static const ctl_command_t ctl_commands[] = {
     { "edit", " text ", 1, 1, TRUE, "give the link to your message" },
     { "mentions", " server since limit json ", 0, 0, FALSE, NULL },
     { "search", " server since limit json ", 1, 1, FALSE, "what to look for? Give the words in one argument." },
+    { "unread", " server json ", 0, 0, FALSE, NULL },
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2221,6 +2678,8 @@ ctl_main (int argc, char **argv)
         code = ctl_scheduled (server, json);
     else if (strcmp (command->name, "mentions") == 0)
         code = ctl_mentions (server, from, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
+    else if (strcmp (command->name, "unread") == 0)
+        code = ctl_unread (server, json);
     else if (strcmp (command->name, "search") == 0)
         code = ctl_search (argv[2], server, since != NULL ? from : -1,
                            limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);

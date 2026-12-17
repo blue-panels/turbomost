@@ -18,4 +18,11 @@ gint64 ctl_parse_when (const char *when, GDateTime *now);
    group) ~NAME; with the name of the team. FALSE for another path. */
 gboolean ctl_parse_conversation_link (const char *path, char **team, char **named);
 
+/* Whether @text is a link to a message: https://host/.../pl/ID, by its path, not its query */
+gboolean ctl_is_message_link (const char *text);
+
+/* The name Mattermost gives an emoji: ":eyes:" and "eyes" give "eyes", the character itself the
+   first name it has in the table; NULL for a character not known or a name that cannot be one */
+char *ctl_emoji_name (const char *given);
+
 #endif

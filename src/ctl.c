@@ -29,6 +29,7 @@
     "  scheduled [--server HOST] [--json]       (with their IDs; JSON with the whole text)\n"      \
     "  reschedule ID [--at WHEN] [--text TEXT] [--server HOST]\n"                                \
     "  unschedule ID [--server HOST]\n"                                                          \
+    "  react LINK EMOJI [--remove]              (EMOJI: eyes, :white_check_mark: or the emoji)\n"  \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
     "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "WHEN: HH:MM, DD.MM HH:MM, DD.MM.YYYY HH:MM, YYYY-MM-DD HH:MM, tomorrow HH:MM, +15m, +2h, +1d\n"
@@ -40,6 +41,7 @@ typedef struct
     char *token;
     char *channel_id;
     char *root_id;  // of the thread, NULL for the channel
+    char *post_id;  // of the message a link leads to, NULL for another target
     char *title;    // "~it-office", "@anna"
 } ctl_target_t;
 
@@ -54,6 +56,7 @@ ctl_target_free (ctl_target_t *target)
     g_free (target->token);
     g_free (target->channel_id);
     g_free (target->root_id);
+    g_free (target->post_id);
     g_free (target->title);
 }
 
@@ -275,6 +278,7 @@ ctl_resolve (const char *text, const char *server, const char *team, ctl_target_
             root = mm_json_string (ctl_object (post), "root_id");
             target->channel_id = g_strdup (mm_json_string (ctl_object (post), "channel_id"));
             target->root_id = g_strdup (root != NULL && *root != '\0' ? root : id);
+            target->post_id = g_strdup (id);
             return target->channel_id != NULL && target->root_id != NULL;
         }
     }
@@ -524,6 +528,7 @@ ctl_read (const ctl_target_t *target, const char *text, const char *server, cons
 
     if (json)
     {
+        g_autofree char *base = ctl_link_base (target->host);
         g_autoptr (JsonBuilder) builder = json_builder_new ();
         g_autoptr (JsonGenerator) generator = json_generator_new ();
         g_autoptr (JsonNode) root = NULL;
@@ -548,9 +553,13 @@ ctl_read (const ctl_target_t *target, const char *text, const char *server, cons
             const post_t *post = g_ptr_array_index (posts, i);
             g_autofree char *whole = post_whole_text (post);
 
+            g_autofree char *link = g_strdup_printf ("%s/_redirect/pl/%s", base, post->id);
+
             json_builder_begin_object (builder);
             json_builder_set_member_name (builder, "id");
             json_builder_add_string_value (builder, post->id);
+            json_builder_set_member_name (builder, "link");
+            json_builder_add_string_value (builder, link);
             json_builder_set_member_name (builder, "author");
             json_builder_add_string_value (builder, post->named ? post->author
                                                                 : g_hash_table_lookup (people, post->user_id));
@@ -625,12 +634,13 @@ ctl_read (const ctl_target_t *target, const char *text, const char *server, cons
         g_autofree char *whole = post_whole_text (post);
         const char *author = post->named ? post->author : g_hash_table_lookup (people, post->user_id);
 
-        // In a channel the replies of threads lead to their thread.
+        // Each with its link, for react and edit; in a channel the replies of threads lead to their
+        // thread too.
         if (target->root_id == NULL && post->root_id != NULL)
-            ctl_print ("%s %s (reply in the thread %s/_redirect/pl/%s)\n", author != NULL ? author : "?", when,
-                    base, post->root_id);
+            ctl_print ("%s %s  %s/_redirect/pl/%s (reply in the thread %s/_redirect/pl/%s)\n",
+                       author != NULL ? author : "?", when, base, post->id, base, post->root_id);
         else
-            ctl_print ("%s %s\n", author != NULL ? author : "?", when);
+            ctl_print ("%s %s  %s/_redirect/pl/%s\n", author != NULL ? author : "?", when, base, post->id);
         if (*whole != '\0')
             ctl_print ("%s\n", whole);
         for (guint j = 0; post->files != NULL && j < post->files->len; j++)
@@ -1083,6 +1093,71 @@ ctl_scheduled (const char *server, gboolean json)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The ID of the user signed in to the target's server; NULL with the reason told */
+static char *
+ctl_me (const ctl_target_t *target)
+{
+    g_autoptr (JsonParser) me = ctl_call (target, "GET", "/users/me", NULL);
+    const char *id = ctl_object (me) != NULL ? mm_json_string (ctl_object (me), "id") : NULL;
+
+    return g_strdup (id);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A reaction of the user on the message of a link, or with @remove that one taken away */
+static int
+ctl_react (const ctl_target_t *target, const char *emoji, gboolean remove)
+{
+    g_autofree char *name = ctl_emoji_name (emoji);
+    g_autofree char *me = NULL;
+    g_autoptr (JsonParser) done = NULL;
+
+    if (target->post_id == NULL)
+        return ctl_fail ("react takes a link to a message: https://host/team/pl/ID, as read prints");
+    if (name == NULL)
+        return ctl_fail ("%s is not an emoji: give its name, as eyes or :white_check_mark:, or the emoji itself",
+                         emoji);
+    me = ctl_me (target);
+    if (me == NULL)
+        return 1;
+    if (remove)
+    {
+        g_autofree char *user = g_uri_escape_string (me, NULL, FALSE);
+        g_autofree char *post = g_uri_escape_string (target->post_id, NULL, FALSE);
+        g_autofree char *part = g_uri_escape_string (name, NULL, FALSE);
+        g_autofree char *path = g_strdup_printf ("/users/%s/posts/%s/reactions/%s", user, post, part);
+
+        done = ctl_call (target, "DELETE", path, NULL);
+    }
+    else
+    {
+        g_autoptr (JsonBuilder) builder = json_builder_new ();
+        g_autoptr (JsonGenerator) generator = json_generator_new ();
+        g_autoptr (JsonNode) root = NULL;
+        g_autofree char *body = NULL;
+
+        json_builder_begin_object (builder);
+        json_builder_set_member_name (builder, "user_id");
+        json_builder_add_string_value (builder, me);
+        json_builder_set_member_name (builder, "post_id");
+        json_builder_add_string_value (builder, target->post_id);
+        json_builder_set_member_name (builder, "emoji_name");
+        json_builder_add_string_value (builder, name);
+        json_builder_end_object (builder);
+        root = json_builder_get_root (builder);
+        json_generator_set_root (generator, root);
+        body = json_generator_to_data (generator, NULL);
+        done = ctl_call (target, "POST", "/reactions", body);
+    }
+    if (done == NULL)
+        return 1;
+    printf (remove ? "Took :%s: away.\n" : "Put :%s: on it.\n", name);
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* One put off, by the ID scheduled shows, kept here or on a server: another time with @when, another
    text with @given, or taken away with @remove */
 static int
@@ -1210,6 +1285,26 @@ ctl_change_scheduled (const char *id, const char *server, const char *when, cons
                      failed != 0 ? " (some lists could not be read)" : "");
 }
 
+/* What each command takes: its options, and the words after it; a conversation first for @target */
+typedef struct
+{
+    const char *name;
+    const char *options;  // " limit files " and so on, with a space around each
+    int least, most;      // the words after the command
+    gboolean target;
+    const char *words;    // told when they are not there
+} ctl_command_t;
+
+static const ctl_command_t ctl_commands[] = {
+    { "read", " limit files json server team ", 1, 1, TRUE, "which conversation?" },
+    { "draft", " text server team ", 1, 1, TRUE, "which conversation?" },
+    { "schedule", " at file text server team ", 1, 1, TRUE, "which conversation?" },
+    { "scheduled", " server json ", 0, 0, FALSE, NULL },
+    { "reschedule", " at text server ", 1, 1, FALSE, "which one? Its ID is in turbomost ctl scheduled." },
+    { "unschedule", " server ", 1, 1, FALSE, "which one? Its ID is in turbomost ctl scheduled." },
+    { "react", " remove ", 2, 2, TRUE, "give the link to the message and the emoji" },
+};
+
 /* --------------------------------------------------------------------------------------------- */
 /*** public functions ****************************************************************************/
 /* --------------------------------------------------------------------------------------------- */
@@ -1217,8 +1312,8 @@ ctl_change_scheduled (const char *id, const char *server, const char *when, cons
 int
 ctl_main (int argc, char **argv)
 {
-    int limit = -1;  // not given
-    gboolean files = FALSE, json = FALSE;
+    int limit = G_MININT;  // not given
+    gboolean files = FALSE, json = FALSE, remove = FALSE;
     g_autofree char *text = NULL;
     g_autofree char *at = NULL;
     g_autofree char *server = NULL;
@@ -1233,16 +1328,22 @@ ctl_main (int argc, char **argv)
         { "file", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &paths, "A file to send with it", "PATH" },
         { "server", 0, 0, G_OPTION_ARG_STRING, &server, "The server, for ~channel and @user", "HOST" },
         { "team", 0, 0, G_OPTION_ARG_STRING, &team, "The team of ~channel", "NAME" },
+        { "remove", 0, 0, G_OPTION_ARG_NONE, &remove, "Take the reaction away", NULL },
         { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL },
     };
     g_autoptr (GOptionContext) context = g_option_context_new ("COMMAND [TARGET]");
     g_autoptr (GError) error = NULL;
     ctl_target_t target = { 0 };
-    const char *command;
+    const ctl_command_t *command = NULL;
     int code;
 
     g_option_context_add_main_entries (context, entries, NULL);
     g_option_context_set_help_enabled (context, FALSE);
+    // The emoji -1 is not an option: as :-1: it is not taken for one.
+    if (argc > 1 && strcmp (argv[1], "react") == 0)
+        for (int i = 2; i < argc; i++)
+            if (strcmp (argv[i], "-1") == 0)
+                argv[i] = (char *) ":-1:";
     if (!g_option_context_parse (context, &argc, &argv, &error) || argc < 2)
     {
         if (error != NULL)
@@ -1250,68 +1351,75 @@ ctl_main (int argc, char **argv)
         fputs (CTL_USAGE, stderr);
         return 2;
     }
-    command = argv[1];
-    if (strcmp (command, "help") == 0)
+    if (strcmp (argv[1], "help") == 0)
     {
         fputs (CTL_USAGE, stdout);
         return 0;
     }
+    for (guint i = 0; i < G_N_ELEMENTS (ctl_commands) && command == NULL; i++)
+        if (strcmp (argv[1], ctl_commands[i].name) == 0)
+            command = &ctl_commands[i];
+    if (command == NULL)
+    {
+        fprintf (stderr, "turbomost ctl: there is no command %s\n%s", argv[1], CTL_USAGE);
+        return 2;
+    }
     // Each command takes its own: one of another, as --files for --file, is a mistake, not ignored.
     {
-        const gboolean read = strcmp (command, "read") == 0, draft = strcmp (command, "draft") == 0;
-        const gboolean schedule = strcmp (command, "schedule") == 0, scheduled = strcmp (command, "scheduled") == 0;
-        const gboolean reschedule = strcmp (command, "reschedule") == 0;
-        const gboolean unschedule = strcmp (command, "unschedule") == 0;
-        const char *wrong = (limit >= 0 && !read) ? "--limit" : (files && !read) ? "--files"
-            : (json && !read && !scheduled) ? "--json" : (text != NULL && !draft && !schedule && !reschedule) ? "--text"
-            : (at != NULL && !schedule && !reschedule) ? "--at" : (paths != NULL && !schedule) ? "--file"
-            : (team != NULL && (scheduled || reschedule || unschedule)) ? "--team" : NULL;
+        const char *given[] = { limit != G_MININT ? " limit " : NULL, files ? " files " : NULL, json ? " json " : NULL,
+                                text != NULL ? " text " : NULL, at != NULL ? " at " : NULL,
+                                paths != NULL ? " file " : NULL, server != NULL ? " server " : NULL,
+                                team != NULL ? " team " : NULL, remove ? " remove " : NULL };
 
-        if ((read || draft || schedule || scheduled || reschedule || unschedule) && wrong != NULL)
-        {
-            fprintf (stderr, "turbomost ctl %s: %s is not for this command\n%s", command, wrong, CTL_USAGE);
-            return 2;
-        }
-        if (reschedule && at == NULL && text == NULL)
-        {
-            fprintf (stderr, "turbomost ctl reschedule: give --at, --text or both\n%s", CTL_USAGE);
-            return 2;
-        }
-        if ((reschedule || unschedule) && argc < 3)
-        {
-            fprintf (stderr, "turbomost ctl %s: which one? Its ID is in turbomost ctl scheduled.\n%s", command,
-                     CTL_USAGE);
-            return 2;
-        }
-        if (argc > (scheduled ? 2 : 3))
-        {
-            fprintf (stderr, "turbomost ctl %s: %s is too much\n%s", command, argv[scheduled ? 2 : 3], CTL_USAGE);
-            return 2;
-        }
+        for (guint i = 0; i < G_N_ELEMENTS (given); i++)
+            if (given[i] != NULL && strstr (command->options, given[i]) == NULL)
+            {
+                g_autofree char *option = g_strstrip (g_strdup (given[i]));
+
+                fprintf (stderr, "turbomost ctl %s: --%s is not for this command\n%s", command->name, option,
+                         CTL_USAGE);
+                return 2;
+            }
+    }
+    if (argc - 2 < command->least)
+    {
+        fprintf (stderr, "turbomost ctl %s: %s\n%s", command->name, command->words, CTL_USAGE);
+        return 2;
+    }
+    if (argc - 2 > command->most)
+    {
+        fprintf (stderr, "turbomost ctl %s: %s is too much\n%s", command->name, argv[2 + command->most], CTL_USAGE);
+        return 2;
+    }
+    if (strcmp (command->name, "reschedule") == 0 && at == NULL && text == NULL)
+    {
+        fprintf (stderr, "turbomost ctl reschedule: give --at, --text or both\n%s", CTL_USAGE);
+        return 2;
+    }
+    // A reaction is on a message: nothing else is looked for, as a conversation with a person that
+    // would be begun for it.
+    if (strcmp (command->name, "react") == 0
+        && !ctl_is_message_link (argv[2]))
+    {
+        fprintf (stderr, "turbomost ctl react: %s is not a link to a message (https://host/team/pl/ID, as read "
+                 "prints)\n", argv[2]);
+        return 2;
     }
     ctl_headless = headless_new ();
     if (ctl_headless == NULL)
         return ctl_fail ("turbomost needs a supported libcurl");
-    if (strcmp (command, "scheduled") == 0)
+    if (strcmp (command->name, "scheduled") == 0)
         code = ctl_scheduled (server, json);
-    else if (strcmp (command, "reschedule") == 0 || strcmp (command, "unschedule") == 0)
-        code = ctl_change_scheduled (argv[2], server, at, text, strcmp (command, "unschedule") == 0);
-    else if (strcmp (command, "read") != 0 && strcmp (command, "draft") != 0 && strcmp (command, "schedule") != 0)
-    {
-        fprintf (stderr, "turbomost ctl: there is no command %s\n%s", command, CTL_USAGE);
-        code = 2;
-    }
-    else if (argc < 3)
-    {
-        fprintf (stderr, "turbomost ctl %s: which conversation?\n%s", command, CTL_USAGE);
-        code = 2;
-    }
+    else if (strcmp (command->name, "reschedule") == 0 || strcmp (command->name, "unschedule") == 0)
+        code = ctl_change_scheduled (argv[2], server, at, text, strcmp (command->name, "unschedule") == 0);
     else if (!ctl_resolve (argv[2], server, team, &target))
         code = 1;
-    else if (strcmp (command, "read") == 0)
-        code = ctl_read (&target, argv[2], server, team, limit < 0 ? CTL_LIMIT : MAX (1, MIN (limit, 200)), files, json);
-    else if (strcmp (command, "draft") == 0)
+    else if (strcmp (command->name, "read") == 0)
+        code = ctl_read (&target, argv[2], server, team, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), files, json);
+    else if (strcmp (command->name, "draft") == 0)
         code = ctl_draft (&target, text);
+    else if (strcmp (command->name, "react") == 0)
+        code = ctl_react (&target, argv[3], remove);
     else
         code = ctl_schedule (&target, at, paths, text);
     ctl_target_free (&target);

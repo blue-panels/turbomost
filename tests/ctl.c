@@ -76,6 +76,30 @@ main (void)
         }
     }
 
+    // Links to a message, by their path
+    g_assert_true (ctl_is_message_link ("https://chat.example.com/core/pl/abc"));
+    g_assert_true (ctl_is_message_link ("https://chat.example.com/mm/_redirect/pl/abc/"));
+    g_assert_false (ctl_is_message_link ("https://chat.example.com/core/messages/@anna?next=/pl/abc"));
+    g_assert_false (ctl_is_message_link ("https://chat.example.com/core/pl/"));
+    g_assert_false (ctl_is_message_link ("http://chat.example.com/core/pl/abc"));
+    g_assert_false (ctl_is_message_link ("@anna"));
+
+    // Emoji as people write them
+    {
+        static const char *const pairs[][2] = {
+            { "eyes", "eyes" }, { ":white_check_mark:", "white_check_mark" }, { "\xf0\x9f\x91\x80", "eyes" },
+            { "\xf0\x9f\x91\x8d", "+1" }, { "\xe2\x9c\x94\xef\xb8\x8f", "heavy_check_mark" },
+            { "custom-one_2", "custom-one_2" }, { "::", NULL }, { "", NULL }, { "Eyes", NULL }, { "a b", NULL },
+        };
+
+        for (guint i = 0; i < G_N_ELEMENTS (pairs); i++)
+        {
+            g_autofree char *name = ctl_emoji_name (pairs[i][0]);
+
+            g_assert_cmpstr (name, ==, pairs[i][1]);
+        }
+    }
+
     // --server as people write it: with or with no https://, any letters, a "/" at the end
     g_assert_true (servers_same ("https://Chat.example.com/", "chat.example.com"));
     g_assert_true (servers_same ("https://chat.example.com/mm", "CHAT.example.com/mm/"));

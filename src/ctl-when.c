@@ -7,6 +7,7 @@
 #include "lib/global.h"
 
 #include "ctl.h"
+#include "emoji-names.h"
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -80,4 +81,58 @@ ctl_parse_conversation_link (const char *path, char **team, char **named)
     *team = g_strdup (parts[count - 3]);
     *named = *name == '@' ? g_strdup (name) : g_strconcat ("~", name, (char *) NULL);
     return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+ctl_emoji_name (const char *given)
+{
+    g_autofree char *name = NULL;
+    g_autofree char *bare = NULL;
+    gsize length;
+    const char *symbol;
+
+    if (given == NULL)
+        return NULL;
+    name = g_strdup (given);
+    length = strlen (name);
+    // :eyes: as written in a message
+    if (length > 2 && name[0] == ':' && name[length - 1] == ':')
+    {
+        memmove (name, name + 1, length - 2);
+        name[length - 2] = '\0';
+    }
+    if (*name == '\0')
+        return NULL;
+    // A name, of the table or of a custom emoji of the server
+    if (strspn (name, "abcdefghijklmnopqrstuvwxyz0123456789_+-") == strlen (name))
+        return g_steal_pointer (&name);
+    // The character, with no variation selector, which a keyboard may add
+    bare = g_strdup (name);
+    {
+        char *selector;
+
+        while ((selector = strstr (bare, "\xef\xb8\x8f")) != NULL)
+            memmove (selector, selector + 3, strlen (selector + 3) + 1);
+    }
+    for (gsize i = 0; emoji_name_at (i, &symbol) != NULL; i++)
+        if (strcmp (symbol, name) == 0 || strcmp (symbol, bare) == 0)
+            return g_strdup (emoji_name_at (i, &symbol));
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+ctl_is_message_link (const char *text)
+{
+    g_autoptr (GUri) link = text != NULL && g_str_has_prefix (text, "https://")
+        ? g_uri_parse (text, G_URI_FLAGS_NONE, NULL) : NULL;
+    g_auto (GStrv) parts = link != NULL ? g_strsplit (g_uri_get_path (link), "/", -1) : NULL;
+    guint count = parts != NULL ? g_strv_length (parts) : 0;
+
+    if (count != 0 && *parts[count - 1] == '\0')
+        count--;
+    return count >= 3 && strcmp (parts[count - 2], "pl") == 0 && *parts[count - 1] != '\0';
 }

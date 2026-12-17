@@ -40,10 +40,10 @@ that name.
 turbomost ctl read TARGET [--limit N] [--files] [--json]
 ```
 
-Prints the messages with their author, time, files and reactions. For a link it
-prints the whole thread; for a channel or a person, the last N messages (30 by
-default). A reply in a channel shows a link to its thread, which you can pass
-to `read` again.
+Prints the messages with their author, time, link, files and reactions. For a
+link it prints the whole thread; for a channel or a person, the last N messages
+(30 by default). The link of each message is for `react`; a reply in a channel
+also shows a link to its thread, which you can pass to `read` again.
 
 `--files` downloads the attachments into the cache of turbomost
 (`~/.cache/turbomost/files/`) and prints the path of each one. `--json` prints
@@ -103,6 +103,16 @@ being sent at that moment cannot be changed.
 
 Do not edit `~/.local/share/turbomost/scheduled.json` by hand: these commands
 change it under its lock and set the timer again.
+
+### react
+
+```sh
+turbomost ctl react LINK EMOJI [--remove]
+```
+
+Puts your reaction on the message of `LINK`, as read prints it, or with
+`--remove` takes it away. `EMOJI` is a name as Mattermost has it (`eyes`,
+`:white_check_mark:`, `-1`, a custom emoji of the server) or the emoji itself (👀).
 
 ## Exit codes
 

@@ -45,6 +45,17 @@ thread or the channel. Prefer this unless the user asked to schedule. Use the
 link you read, so the reply goes to the same place: a link to a message answers
 in its thread, a link to a channel or a person writes in the channel.
 
+## React
+
+```sh
+turbomost ctl react LINK eyes                 # 👀: taken
+turbomost ctl react LINK white_check_mark     # ✅: done
+turbomost ctl react LINK eyes --remove
+```
+
+`LINK` is the link of the message, as `read` prints it after the author and time.
+React only when the user asked to.
+
 ## Schedule a message
 
 ```sh

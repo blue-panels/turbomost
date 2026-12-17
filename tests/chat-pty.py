@@ -240,7 +240,8 @@ def exercise(executable, skins, cols, rows):
             chat.send("\x01\x1b[3~")
             chat.until(lambda: chat.text("input").strip() in ("", "Message"), "Ctrl-A did not mark all the text")
             chat.header("# general")
-            chat.until(lambda: lefttop + " # general \u2500" in chat.screen.display[1],
+            # [i], or the sign of the skin in it
+            chat.until(lambda: re.search(re.escape(lefttop) + r"\[.\] # general \u2500", chat.screen.display[1]),
                        "The channel title needs spaces on both sides")
             chat.expect("input", "Message")
             chat.until(lambda: all(label in chat.screen.display[-1]
@@ -1411,6 +1412,45 @@ def exercise_scheduled(executable, skins):
 
         try:
             chat.header("# general")
+            # A link to a message, and to its thread: the demo has none to give.
+            shown("Всем привет")
+            y = next(y for y, line in enumerate(chat.screen.display) if "Всем привет" in line)
+            chat.click(30, y + 1)
+            chat.settle()
+            for letter, item in (("k", "Copy link to message"), ("y", "Copy link to thread")):
+                menu("Message", letter, item)
+                shown("The messages of the demo have no links.")
+                chat.send("\r")
+                shown("The messages of the demo have no links.", False)
+            # The [i] on the frame of the channel, before its name, and the link to the channel
+            top = chat.screen.display[1]
+            assert re.search(r"╭\[.\] # general ", top), top
+            # Yellow, apart from the frame
+            info = chat.screen.buffer[1][top.index("╭[") + 2]
+            assert hue(info) in ("yellow", "brown") and bold(info), info
+            chat.click(top.index("╭[") + 3, 2)
+            shown("Copy link")
+            chat.send("\r")
+            shown("The channels of the demo have no links.")
+            chat.send("\r")
+            shown("The channels of the demo have no links.", False)
+            # A click past the list closes it, as a menu.
+            chat.click(top.index("╭[") + 3, 2)
+            shown("Edit header...")
+            assert "│ Notifications... │" in screen(), screen()
+            chat.click(110, 30)
+            shown("Edit header...", False)
+            # The header of the channel, second in the list
+            chat.click(top.index("╭[") + 3, 2)
+            shown("Edit header...")
+            chat.send("\x1b[B\r")
+            shown("The channels of the demo have no header.")
+            chat.send("\r")
+            shown("The channels of the demo have no header.", False)
+            # Back to the composer, which the click on the message took the focus from
+            y = next(y for y, line in enumerate(chat.screen.display) if "Compose" in line)
+            chat.click(30, y + 2)
+            chat.settle()
             # F1 tells of the commands with no key, where there is room
             chat.send("\x1bOP")
             shown('Read more about Scheduled messages in "scheduled-messages.md"')

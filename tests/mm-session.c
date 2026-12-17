@@ -1100,6 +1100,51 @@ test_outsiders (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+/* The header of a channel: changed here, and by others, as the server tells */
+static void
+test_header (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const char *body;
+    gsize len;
+
+    memset (events, 0, sizeof (events));
+    g_assert_null (general->header);
+    g_assert_true (mm_session_set_header (session, general, "Release \"7\""));
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_cmpmem (body, len, "{\"header\":\"Release \\\"7\\\"\"}",
+                     strlen ("{\"header\":\"Release \\\"7\\\"\"}"));
+    respond ("PUT", "/channels/general/patch", 200,
+             "{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\",\"header\":\"Release \\\"7\\\"\"}");
+    g_assert_cmpstr (general->header, ==, "Release \"7\"");
+    g_assert_cmpuint (events[MM_CHANNELS], ==, 1);
+    // Refused: the header stays, and the session goes on.
+    g_assert_true (mm_session_set_header (session, general, "no"));
+    respond ("PUT", "/channels/general/patch", 403, "{}");
+    g_assert_cmpstr (general->header, ==, "Release \"7\"");
+    g_assert_true (mm_session_ready (session));
+    g_assert_nonnull (strstr (mm_session_status (session), "header"));
+    // Changed by another: the channel comes as JSON in a string; empty is none.
+    ws_notify (WS_TEXT, "{\"event\":\"channel_updated\",\"data\":{\"channel\":"
+               "\"{\\\"id\\\":\\\"general\\\",\\\"header\\\":\\\"Freeze\\\"}\"}}", ws_data);
+    g_assert_cmpstr (general->header, ==, "Freeze");
+    g_assert_cmpstr (general->handle, ==, "general");
+    // A new address with it
+    ws_notify (WS_TEXT, "{\"event\":\"channel_updated\",\"data\":{\"channel\":"
+               "\"{\\\"id\\\":\\\"general\\\",\\\"name\\\":\\\"town-square\\\",\\\"header\\\":\\\"Freeze\\\"}\"}}", ws_data);
+    g_assert_cmpstr (general->handle, ==, "town-square");
+    g_assert_cmpstr (general->header, ==, "Freeze");
+    ws_notify (WS_TEXT, "{\"event\":\"channel_updated\",\"data\":{\"channel\":"
+               "\"{\\\"id\\\":\\\"general\\\",\\\"header\\\":\\\"\\\"}\"}}", ws_data);
+    g_assert_null (general->header);
+    // Of a channel not in the list, and not JSON: nothing
+    ws_notify (WS_TEXT, "{\"event\":\"channel_updated\",\"data\":{\"channel\":\"{\\\"id\\\":\\\"x\\\"}\"}}", ws_data);
+    ws_notify (WS_TEXT, "{\"event\":\"channel_updated\",\"data\":{\"channel\":\"[\"}}", ws_data);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
 #define SCHEDULED(id, at, message) \
     "{\"id\":\"" id "\",\"channel_id\":\"general\",\"root_id\":\"\",\"message\":\"" message "\"," \
     "\"scheduled_at\":" at ",\"update_at\":" at "}"
@@ -2135,6 +2180,7 @@ main (void)
     test_threads (dir, token);
     test_commands (dir, token);
     test_outsiders (dir, token);
+    test_header (dir, token);
     test_scheduled (dir, token);
     test_presence (dir, token);
     test_locate (dir, token);

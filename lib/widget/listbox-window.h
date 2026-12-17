@@ -29,6 +29,7 @@ typedef struct
 Listbox *listbox_window_centered_new (int center_y, int center_x, int lines, int cols,
                                       const char *title, const char *help);
 Listbox *listbox_window_new (int lines, int cols, const char *title, const char *help);
+Listbox *listbox_window_dropdown_new (int y, int x, int lines, int cols, const char *help);
 int listbox_run (Listbox *l);
 void *listbox_run_with_data (Listbox *l, const void *select);
 

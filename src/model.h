@@ -179,6 +179,7 @@ typedef struct
     guint sync_epoch;
     char *name;
     char *title;     // over the messages, NULL for the name: the full name of the person
+    char *header;    // what the channel is about now, as its members wrote; NULL for none
     char *draft;
     GPtrArray *posts;
     char *oldest_id; // Where the next page of history ends.

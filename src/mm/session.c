@@ -9,7 +9,7 @@ static const char *
 mm_job_method (const mm_job_t *job)
 {
     return job->operation == MM_EDIT || job->operation == MM_SET_STATUS || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW
-            || job->operation == MM_RESCHEDULE ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+            || job->operation == MM_RESCHEDULE || job->operation == MM_HEADER ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
             || job->operation == MM_UNREACT || job->operation == MM_UNFOLLOW || job->operation == MM_UNSCHEDULE
         ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
@@ -30,7 +30,7 @@ mm_job_is_read (const mm_job_t *job)
         && job->operation != MM_COMMANDS && job->operation != MM_STATUSES  // these hold nothing up
         && job->operation != MM_OUTSIDERS
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
-        && job->operation != MM_DIRECT && job->operation != MM_LEAVE;
+        && job->operation != MM_DIRECT && job->operation != MM_LEAVE && job->operation != MM_HEADER;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -70,7 +70,7 @@ mm_job_may_be_denied (const mm_job_t *job)
         || job->operation == MM_LOCATE || job->operation == MM_COMMANDS || job->operation == MM_COMMAND
         || job->operation == MM_OUTSIDERS
         || job->operation == MM_SCHEDULED || job->operation == MM_SCHEDULE || job->operation == MM_RESCHEDULE
-        || job->operation == MM_UNSCHEDULE
+        || job->operation == MM_UNSCHEDULE || job->operation == MM_HEADER
         || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
@@ -434,6 +434,7 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                     : job != NULL && job->operation == MM_EDIT ? "Message update failed."
                     : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
                     : job != NULL && job->operation == MM_SET_STATUS ? "Status change failed."
+                    : job != NULL && job->operation == MM_HEADER ? "Channel header change failed."
                     : job != NULL && (job->operation == MM_COMMAND || job->operation == MM_COMMANDS) ? "Command failed."
                     : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
                     : job != NULL && job->reaction != NULL ? "Reaction failed."

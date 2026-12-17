@@ -198,6 +198,17 @@ mm_ws_message (mm_session_t *session, const char *payload)
         }
         return;
     }
+    // Its header or name changed: the channel comes whole, as JSON in a string.
+    if (strcmp (event, "channel_updated") == 0)
+    {
+        const char *text = mm_json_string (data, "channel");
+        g_autoptr (JsonParser) channel_parser = json_parser_new ();
+        JsonObject *updated = text != NULL ? mm_ws_object (channel_parser, text) : NULL;
+
+        if (updated != NULL)
+            mm_channel_updated (session, updated);
+        return;
+    }
     // Marked not read here or on another device
     if (strcmp (event, "post_unread") == 0)
     {

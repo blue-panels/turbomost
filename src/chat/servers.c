@@ -608,6 +608,69 @@ chat_new_channel (void)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+/* What the channel is about, over its messages in the web client; empty for none */
+
+void
+chat_edit_header (void)
+{
+    channel_t *channel = chat.showing_threads ? NULL : chat.channel;
+    mm_session_t *session = channel != NULL ? chat_session_of_channel (channel) : NULL;
+    const char *title = _ ("Channel header");
+    g_autofree char *header = NULL;
+    g_autofree char *before = NULL;
+
+    if (channel == NULL)
+    {
+        message (0, title, "%s", _ ("Select a channel first."));
+        return;
+    }
+    if (session == NULL)
+    {
+        message (0, title, "%s", _ ("The channels of the demo have no header."));
+        return;
+    }
+    // Another may change it while the dialog is open: only what is changed here is sent.
+    before = g_strdup (channel->header != NULL ? channel->header : "");
+    header = input_dialog (title, _ ("What the channel is about (empty for none):"), NULL, before,
+                           INPUT_COMPLETE_NONE);
+    if (header == NULL)
+        return;
+    g_strstrip (header);
+    {
+        g_autofree char *kept = g_strstrip (g_strdup (before));
+
+        if (strcmp (header, kept) == 0)
+            return;
+    }
+    if (g_utf8_strlen (header, -1) > 1024)
+        message (D_ERROR, title, "%s", _ ("The header may have at most 1024 letters."));
+    else if (chat_session_of_channel (channel) != session)
+        message (D_ERROR, title, "%s", _ ("There is no connection."));
+    else
+    {
+        // Another changed it while the dialog was open.
+        const char *now = channel->header != NULL ? channel->header : "";
+
+        if (strcmp (now, before) != 0)
+        {
+            g_autofree char *question = g_strdup_printf ("%s\n\n%s", _ ("Another has changed the header meanwhile:"),
+                                                         *now != '\0' ? now : _ ("(none)"));
+
+            query_set_sel (1);
+            if (query_dialog (title, question, D_ERROR, 2, _ ("&Replace"), _ ("&Cancel")) != 0)
+                return;
+            if (chat_session_of_channel (channel) != session)
+            {
+                message (D_ERROR, title, "%s", _ ("There is no connection."));
+                return;
+            }
+        }
+        if (!mm_session_set_header (session, channel, header))
+            message (D_ERROR, title, "%s", _ ("There is no connection."));
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
 
 void
 chat_leave (void)

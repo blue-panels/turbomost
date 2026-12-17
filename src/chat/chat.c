@@ -236,6 +236,151 @@ chat_copy (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The link to the message selected, or to the first of its thread, as Mattermost gives it:
+   https://host/team/pl/ID; a conversation with people, which has no team, has _redirect there. */
+/* The address of the server for links, with no "/" at its end */
+
+static char *
+chat_link_host (const chat_server_t *server)
+{
+    char *host = g_strdup (server->host);
+
+    while (*host != '\0' && host[strlen (host) - 1] == '/')
+        host[strlen (host) - 1] = '\0';
+    return host;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_copy_link (gboolean thread)
+{
+    const post_t *post = chat_selected_post ();
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+    const chat_server_t *server = session != NULL ? chat_server_of_session (session) : NULL;
+    const char *title = thread ? _ ("Copy link to thread") : _ ("Copy link to message");
+    const char *id;
+    g_autofree char *team = NULL;
+    g_autofree char *host = NULL;
+    g_autofree char *link = NULL;
+
+    if (post == NULL || post->id == NULL)
+    {
+        message (0, title, "%s", post == NULL ? _ ("Select a message first.") : _ ("The message is not sent yet."));
+        return;
+    }
+    if (server == NULL)
+    {
+        message (0, title, "%s", _ ("The messages of the demo have no links."));
+        return;
+    }
+    id = thread && post->root_id != NULL ? post->root_id : post->id;
+    team = mm_session_team_name (session, chat.channel->team_id);
+    host = chat_link_host (server);
+    link = g_strdup_printf ("%s/%s/pl/%s", host, team != NULL ? team : "_redirect", id);
+    chat_copy_text (link);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* The address of the channel, as the web client has it: /team/channels/name. A direct message
+   has the names of the two in it, which the web client turns into /team/messages/@name. */
+
+static void
+chat_copy_channel_link (void)
+{
+    channel_t *channel = chat.showing_threads ? NULL : chat.channel;
+    mm_session_t *session = channel != NULL ? chat_session_of_channel (channel) : NULL;
+    const chat_server_t *server = session != NULL ? chat_server_of_session (session) : NULL;
+    g_autofree char *team = NULL;
+    g_autofree char *host = NULL;
+    g_autofree char *link = NULL;
+
+    if (channel == NULL || channel->handle == NULL)
+    {
+        message (0, _ ("Copy link"), "%s", _ ("Select a channel first."));
+        return;
+    }
+    if (server == NULL)
+    {
+        message (0, _ ("Copy link"), "%s", _ ("The channels of the demo have no links."));
+        return;
+    }
+    team = mm_session_team_name (session, channel->team_id);
+    if (team == NULL)
+        team = mm_session_team_name (session, NULL);
+    if (team == NULL)
+    {
+        message (0, _ ("Copy link"), "%s", _ ("The team of the channel is not known yet."));
+        return;
+    }
+    host = chat_link_host (server);
+    link = g_strdup_printf ("%s/%s/channels/%s", host, team, channel->handle);
+    chat_copy_text (link);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static cb_ret_t chat_execute (long command);
+
+/* --------------------------------------------------------------------------------------------- */
+/* The list under [i] goes as a menu does, at the press of the mouse past it */
+
+static void
+chat_info_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
+{
+    if (msg == MSG_MOUSE_DOWN
+        && (event->y < 0 || event->y >= w->rect.lines || event->x < 0 || event->x >= w->rect.cols))
+    {
+        DIALOG (w)->ret_value = B_CANCEL;
+        dlg_close (DIALOG (w));
+        return;
+    }
+    dlg_default_mouse_callback (w, msg, event);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* What is done with the channel, in a list under its [i] */
+
+void
+chat_channel_info (void)
+{
+    static const struct
+    {
+        const char *label;
+        long command;
+    } items[] = {
+        { N_ ("Copy link"), CK_ChatCopyChannelLink },
+        { N_ ("Edit header..."), CK_ChatEditHeader },
+        { N_ ("Members"), CK_ChatMembers },
+        { N_ ("Files"), CK_ChatFiles },
+        { N_ ("Pin or unpin"), CK_ChatPin },
+        { N_ ("Notifications..."), CK_ChatNotifyRules },
+    };
+    const WRect *b = &WIDGET (chat.info_button)->rect;
+    int cols = 0;
+    const int lines = (int) G_N_ELEMENTS (items);
+    channel_t *channel = chat.channel;
+    Listbox *list;
+    const long *chosen;
+
+    // As wide as the longest, with the space the list keeps on each side of it
+    for (guint i = 0; i < G_N_ELEMENTS (items); i++)
+        cols = MAX (cols, str_term_width1 (_ (items[i].label)) + 2);
+    // Right under the button, as a menu under its name
+    list = listbox_window_dropdown_new (b->y + 1, b->x, lines, cols, NULL);
+    for (guint i = 0; i < G_N_ELEMENTS (items); i++)
+        LISTBOX_APPEND_TEXT (list, 0, _ (items[i].label), (void *) &items[i].command, FALSE);
+    WIDGET (list->dlg)->mouse.forced_capture = TRUE;
+    WIDGET (list->dlg)->mouse_callback = chat_info_mouse;
+    chosen = listbox_run_with_data (list, NULL);
+    widget_draw (WIDGET (chat.dlg));
+    // The network goes on while the list is open: another channel may be shown now.
+    if (chosen != NULL && chat.channel == channel && !chat.showing_threads)
+        (void) chat_execute (*chosen);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 post_t *
 chat_find_post (const char *id)
 {
@@ -495,6 +640,24 @@ chat_execute (long command)
 
     case CK_Copy:
         chat_copy ();
+        return MSG_HANDLED;
+
+    case CK_ChatCopyLink:
+    case CK_ChatCopyThreadLink:
+        chat_copy_link (command == CK_ChatCopyThreadLink);
+        return MSG_HANDLED;
+
+    case CK_ChatCopyChannelLink:
+        chat_copy_channel_link ();
+        return MSG_HANDLED;
+
+    case CK_ChatEditHeader:
+        chat_edit_header ();
+        return MSG_HANDLED;
+
+    case CK_ChatChannelInfo:
+        if (widget_get_state (WIDGET (chat.info_button), WST_VISIBLE))
+            chat_channel_info ();
         return MSG_HANDLED;
 
     case CK_ChatAttach:
@@ -1030,6 +1193,7 @@ chat_run (void)
     WIDGET (chat.tabs)->get_colors = chat_tab_colors;
     chat.emoji_button = chat_button_new ("Emoji");
     chat.md_button = chat_button_new ("MD");
+    chat.info_button = chat_button_new (chat.glyph_info);
     chat.keybar = chat_keybar_new (chat.dlg);
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     chat_load_colors ();
@@ -1052,6 +1216,7 @@ chat_run (void)
     chat_hints_new (g);
     group_add_widget (g, chat.emoji_button);
     group_add_widget (g, chat.md_button);
+    group_add_widget (g, chat.info_button);
     group_add_widget (g, chat.list->bar);
     group_add_widget (g, feed_scrollbar (chat.feed));
     group_add_widget (g, feed_scrollbar (chat.thread_feed));

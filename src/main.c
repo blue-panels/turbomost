@@ -23,6 +23,7 @@
 #include "key-learn.h"
 #include "keymap.h"
 #include "login.h"
+#include "scheduled-send.h"
 
 int
 main (int argc, char **argv)
@@ -31,6 +32,7 @@ main (int argc, char **argv)
     const gboolean login_oauth = argc == 2 && strcmp (argv[1], "--login-oauth") == 0;
     const gboolean login_token = argc == 2 && strcmp (argv[1], "--login-token") == 0;
     const gboolean password = argc == 2 && strcmp (argv[1], "--login-password") == 0;
+    const gboolean send_scheduled = argc == 2 && strcmp (argv[1], "--send-scheduled") == 0;
     GError *error = NULL;
     const char *datadir = g_getenv ("TURBOMOST_DATADIR");
 
@@ -41,12 +43,12 @@ main (int argc, char **argv)
     }
     if (argc == 2 && strcmp (argv[1], "--help") == 0)
     {
-        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --version]");
+        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version]");
         return EXIT_SUCCESS;
     }
-    if (argc != 1 && !login && !login_oauth && !login_token && !password)
+    if (argc != 1 && !login && !login_oauth && !login_token && !password && !send_scheduled)
     {
-        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --version]\n", stderr);
+        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version]\n", stderr);
         return EXIT_FAILURE;
     }
 
@@ -60,6 +62,16 @@ main (int argc, char **argv)
 
         mc_global.main_config = mc_config_init (ini, FALSE);
         g_free (ini);
+    }
+    // From a timer, with no terminal
+    if (send_scheduled)
+    {
+        const int code = scheduled_send_main ();
+
+        mc_config_deinit (mc_global.main_config);
+        mc_config_deinit_config_paths ();
+        str_uninit_strings ();
+        return code;
     }
     if (login || login_oauth)
     {

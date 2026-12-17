@@ -5,6 +5,7 @@
 #include "src/chat/private.h"
 
 #define THREADS_KEY "threads:"  // no name of a branch
+#define SCHEDULED_KEY "scheduled:"
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -79,6 +80,31 @@ chat_tree_add_threads (mctree_node_t *parent, const chat_server_t *server)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The node of the messages sent later of a server */
+gboolean
+chat_tree_is_scheduled (const mctree_node_t *node, const chat_server_t **server)
+{
+    if (node == NULL || node->data != NULL || g_strcmp0 (node->key, SCHEDULED_KEY) != 0)
+        return FALSE;
+    if (server != NULL)
+        *server = chat.servers->len == 0 ? NULL
+            : chat_many_servers () ? chat_tree_server (node->parent) : g_ptr_array_index (chat.servers, 0);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Only while there are some */
+static void
+chat_tree_add_scheduled (mctree_node_t *parent, const chat_server_t *server)
+{
+    // NULL: the demo, which keeps them with no server
+    if ((server != NULL || chat.servers->len == 0) && chat_scheduled_count (server, NULL) != 0)
+        (void) mctree_model_add_node (chat.tree, parent, MCTREE_NODE_SCALAR, SCHEDULED_KEY, _ ("Scheduled"));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* What stands after the name of a channel or a server; "!" for a server with no connection */
 static char *
 chat_tree_badge (const mctree_node_t *node)
@@ -147,10 +173,19 @@ chat_tree_refresh (const mctree_node_t *selected)
         // A channel starts with the count of the messages written to the user, ❸, a ● for others
         // not read, or as wide a gap.
         const chat_server_t *server = NULL;
-        const gboolean threads = chat_tree_is_threads (node, &server);
+        gboolean late = FALSE;
+        const gboolean scheduled = chat_tree_is_scheduled (node, &server);
+        const gboolean threads = scheduled || chat_tree_is_threads (node, &server);
         gint64 unread = 0, mentions = 0;
 
-        if (threads)
+        // The count of those to be sent later, black if one of them could not go
+        if (scheduled)
+        {
+            const guint count = chat_scheduled_count (server, &late);
+
+            *(late ? &mentions : &unread) = count;
+        }
+        else if (threads)
             chat_threads_count (server, &unread, &mentions);
 
         // What is written to the user is black, ❸; the rest light, ⑦.
@@ -469,8 +504,12 @@ chat_tree_build (void)
                         mctree_model_add_node (chat.tree, NULL, MCTREE_NODE_ROOT, NULL, NULL));
 
     if (!chat_many_servers ())
+    {
         chat_tree_add_threads (chat.tree->root,
                                chat.servers->len != 0 ? g_ptr_array_index (chat.servers, 0) : NULL);
+        chat_tree_add_scheduled (chat.tree->root,
+                                 chat.servers->len != 0 ? g_ptr_array_index (chat.servers, 0) : NULL);
+    }
     chat_tree_add_pinned (pinned);
     chat.team = NULL;
     if (chat.servers->len == 0)
@@ -485,6 +524,7 @@ chat_tree_build (void)
         {
             root = chat_tree_branch (root, server->host, server->name);
             chat_tree_add_threads (root, server);
+            chat_tree_add_scheduled (root, server);
         }
         else if (channels != NULL)
             chat.team = chat_only_team (channels);
@@ -671,7 +711,11 @@ lcback_ret_t
 chat_channel_action (WListbox *list)
 {
     (void) list;
-    if (chat_tree_is_threads (chat_tree_current (), NULL))
+    const chat_server_t *server = NULL;
+
+    if (chat_tree_is_scheduled (chat_tree_current (), &server))
+        chat_scheduled_window (server);
+    else if (chat_tree_is_threads (chat_tree_current (), NULL))
         widget_select (WIDGET (chat.threads));
     else if (!chat_tree_toggle (chat_tree_current ()))
         widget_select (WIDGET (chat.area));

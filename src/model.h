@@ -191,6 +191,27 @@ typedef struct
     GPtrArray *members; // member_t by name, NULL until asked for; never changed, only replaced
 } channel_t;
 
+/* A message to be sent later, by the server or, where it cannot, by this program */
+typedef struct
+{
+    char *id;
+    char *channel_id;
+    char *root_id;   // the thread it goes to, NULL for none
+    char *message;
+    GPtrArray *file_ids;  // of the files on the server, NULL for none
+    gint64 at_ms;    // when, in the time of the server
+    gint64 update_ms;
+    char *error;     // why it was not sent, NULL for none
+    gboolean local;  // kept here: the server has none
+    char *host;      // of the server, of one kept here
+    GPtrArray *paths; // the copies of its files, of one kept here; NULL for none
+    gboolean sending; // of one kept here: taken to be sent
+    int tries;        // of one kept here: the times it could not go for a while, as with no connection
+} scheduled_t;
+
+scheduled_t *scheduled_new (void);
+void scheduled_free (gpointer scheduled);
+
 channel_t *channel_new (const char *name);
 void channel_free (gpointer channel);
 /* The replies go with the post that starts a thread. */

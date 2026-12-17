@@ -20,6 +20,8 @@ like them: skins, menus, customizable key bindings and mouse support.
 - Send and receive files (via clipboard or file picker), browse channel files
   in a dedicated tab, and view images in the terminal with kitty graphics or
   sixel; the arrow keys step through the images of a channel.
+- Scheduled messages, stored by the server or, if the server does not support
+  them, by turbomost, which sends them with a systemd timer or cron when closed.
 - Join, create, and leave channels, or start direct messages with anyone; the
   channel list syncs in real time.
 - Desktop notifications with per-conversation rules (every message, mentions
@@ -85,6 +87,9 @@ a person online, a yellow `●` for one away, `⊖` for one not to be disturbed 
 `○` for one offline. Options > My status sets your own; with "do not disturb"
 turbomost shows no notifications. Before a channel `❸` counts the messages to
 you and `⑦` the others not read.
+
+To send a message later, choose Message > Schedule message. See
+[doc/scheduled-messages.md](doc/scheduled-messages.md).
 
 Settings are stored in `~/.config/turbomost/ini` and key bindings in
 `~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >

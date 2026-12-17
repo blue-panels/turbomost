@@ -222,6 +222,7 @@ chat_presence_tick (int fd, void *data)
     if (chat_typing_changed ())
         do_refresh ();
     chat_load_statuses ();
+    chat_scheduled_tick ();
     return 1;
 }
 

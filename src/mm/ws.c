@@ -208,7 +208,8 @@ mm_ws_message (mm_session_t *session, const char *payload)
         return;
     }
     if (mm_ws_membership (session, event, root, data) || mm_ws_thread (session, event, root, data)
-        || mm_ws_presence (session, event, root, data) || mm_ws_ephemeral (session, event, data))
+        || mm_ws_presence (session, event, root, data) || mm_ws_ephemeral (session, event, data)
+        || mm_ws_scheduled (session, event, data))
         return;
     if (strcmp (event, "reaction_added") == 0 || strcmp (event, "reaction_removed") == 0)
     {

@@ -130,7 +130,7 @@ mm_session_command (mm_session_t *session, channel_t *channel, const char *text,
 void
 mm_command_failed (mm_session_t *session, const mm_job_t *job, gboolean unknown)
 {
-    session->refused = (mm_refused_t) { job->notice, job->post_id, unknown };
+    session->refused = (mm_refused_t) { job->notice, job->post_id, unknown, NULL };
     session->notify (MM_COMMAND_FAILED, job->channel, session->notify_data);
     session->refused = (mm_refused_t) { 0 };
 }

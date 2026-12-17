@@ -34,6 +34,9 @@ void http_worker_free (http_worker_t *worker);
 void http_worker_start (http_worker_t *worker, guint64 id, http_request_t *request);
 /* A completion already queued takes precedence over cancellation. */
 void http_worker_cancel (http_worker_t *worker, guint64 id);
+/* With no screen and its loop: wait up to @timeout_ms for answers and hand them over as the loop
+   does. FALSE if none came. */
+gboolean http_worker_wait (http_worker_t *worker, int timeout_ms);
 
 void http_done_free (gpointer data);
 

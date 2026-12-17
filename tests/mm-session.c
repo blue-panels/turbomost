@@ -1100,6 +1100,145 @@ test_outsiders (const char *dir, const char *token)
     mm_session_free (session);
 }
 
+#define SCHEDULED(id, at, message) \
+    "{\"id\":\"" id "\",\"channel_id\":\"general\",\"root_id\":\"\",\"message\":\"" message "\"," \
+    "\"scheduled_at\":" at ",\"update_at\":" at "}"
+
+static const scheduled_t *
+nth_scheduled (const mm_session_t *session, guint i)
+{
+    return g_ptr_array_index ((GPtrArray *) mm_session_scheduled (session), i);
+}
+
+/* Messages the server sends later: there only with a license, their list, kept as the server tells */
+static void
+test_scheduled (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    const char *body;
+    gsize len;
+
+    // A server with no license has no such key: nothing is asked.
+    mm_session_load_threads (session);
+    respond ("GET", "/config/client?format=old", 200, "{\"CollapsedThreads\":\"disabled\"}");
+    g_assert_false (mm_session_schedules (session));
+    g_assert_null (worker->request);
+    g_assert_false (mm_session_schedule (session, general, "later", NULL, NULL, 1900000000000));
+    mm_session_free (session);
+
+    session = session_begin (dir, token);
+    general = session_finish (session);
+    mm_session_load_threads (session);
+    respond ("GET", "/config/client?format=old", 200,
+             "{\"CollapsedThreads\":\"disabled\",\"ScheduledPosts\":\"true\"}");
+    g_assert_true (mm_session_schedules (session));
+    memset (events, 0, sizeof (events));
+    respond ("GET", "/posts/scheduled/team/core?includeDirectChannels=true", 200,
+             "{\"core\":[" SCHEDULED ("s2", "1900000002000", "second") ",{\"id\":\"bad\"},null],"
+             "\"directChannels\":[" SCHEDULED ("s1", "1900000001000", "first") "]}");
+    g_assert_null (worker->request);
+    g_assert_cmpuint (events[MM_SCHEDULED_CHANGED], ==, 1);
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 2);
+    g_assert_cmpstr (nth_scheduled (session, 0)->id, ==, "s1");
+    g_assert_cmpstr (nth_scheduled (session, 1)->message, ==, "second");
+
+    // Put off in a thread: the server has it once it answers.
+    g_assert_true (mm_session_schedule (session, general, "in a thread", "root", NULL, 1900000003000));
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"scheduled_at\":1900000003000"));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"root_id\":\"root\""));
+    respond ("POST", "/posts/schedule", 201,
+             "{\"id\":\"s3\",\"channel_id\":\"general\",\"root_id\":\"root\",\"message\":\"in a thread\","
+             "\"scheduled_at\":1900000003000,\"update_at\":1}");
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 3);
+    g_assert_cmpstr (nth_scheduled (session, 2)->root_id, ==, "root");
+
+    // Refused, its text comes back.
+    memset (events, 0, sizeof (events));
+    g_assert_true (mm_session_schedule (session, general, "refused", NULL, NULL, 1900000004000));
+    respond ("POST", "/posts/schedule", 400, "{}");
+    g_assert_cmpuint (events[MM_SCHEDULE_FAILED], ==, 1);
+    g_assert_true (mm_session_ready (session));
+
+    // With files, sent first; the message is put off after them.
+    g_ptr_array_add (files, post_file_new (NULL, "a.txt", 4));
+    ((post_file_t *) g_ptr_array_index (files, 0))->data = g_bytes_new_static ("text", 4);
+    g_assert_true (mm_session_schedule (session, general, "with a file", NULL, files, 1900000005000));
+    g_assert_null (worker->request);
+    g_assert_cmpuint (general->posts->len, ==, 0);
+    respond ("POST", "/files?channel_id=general&filename=a.txt", 201, "{\"file_infos\":[{\"id\":\"f1\"}]}");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"file_ids\":[\"f1\"]"));
+    respond ("POST", "/posts/schedule", 201,
+             "{\"id\":\"s4\",\"channel_id\":\"general\",\"message\":\"with a file\",\"file_ids\":[\"f1\"],"
+             "\"scheduled_at\":1900000005000,\"update_at\":1}");
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 4);
+
+    // Another text and time, shown at once; the files stay.
+    g_assert_true (mm_session_reschedule (session, "s4", "changed", 1900000000500));
+    g_assert_cmpstr (nth_scheduled (session, 0)->id, ==, "s4");
+    g_assert_cmpstr (worker->request->method, ==, "PUT");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"file_ids\":[\"f1\"]"));
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"message\":\"changed\""));
+    respond ("PUT", "/posts/schedule/s4", 200,
+             "{\"id\":\"s4\",\"channel_id\":\"general\",\"message\":\"changed\",\"file_ids\":[\"f1\"],"
+             "\"scheduled_at\":1900000000500,\"update_at\":2}");
+
+    // Taken away at once; sent now is a message of the channel.
+    g_assert_true (mm_session_unschedule (session, "s3"));
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 3);
+    respond ("DELETE", "/posts/schedule/s3", 200, "{}");
+    g_assert_true (mm_session_send_scheduled (session, "s1"));
+    g_assert_cmpuint (general->posts->len, ==, 1);
+    respond ("POST", "/posts", 201,
+             "{\"id\":\"m\",\"channel_id\":\"general\",\"user_id\":\"me\",\"create_at\":1700000001000,"
+             "\"message\":\"first\"}");
+    respond ("DELETE", "/posts/schedule/s1", 200, "{}");
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 2);
+    // Not sent, it stays put off.
+    g_assert_true (mm_session_send_scheduled (session, "s2"));
+    respond ("POST", "/posts", 403, "{}");
+    g_assert_true (mm_session_ready (session));
+    g_assert_null (worker->request);
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 2);
+
+    // From another device; an old copy does not win.
+    memset (events, 0, sizeof (events));
+    ws_notify (WS_TEXT, "{\"event\":\"scheduled_post_created\",\"data\":{\"scheduledPost\":"
+                        "\"{\\\"id\\\":\\\"s5\\\",\\\"channel_id\\\":\\\"general\\\",\\\"message\\\":\\\"elsewhere\\\","
+                        "\\\"scheduled_at\\\":1900000009000,\\\"update_at\\\":5}\"}}", ws_data);
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 3);
+    ws_notify (WS_TEXT, "{\"event\":\"scheduled_post_updated\",\"data\":{\"scheduledPost\":"
+                        "\"{\\\"id\\\":\\\"s5\\\",\\\"channel_id\\\":\\\"general\\\",\\\"message\\\":\\\"old\\\","
+                        "\\\"scheduled_at\\\":1900000009000,\\\"update_at\\\":4}\"}}", ws_data);
+    g_assert_cmpstr (nth_scheduled (session, 2)->message, ==, "elsewhere");
+    ws_notify (WS_TEXT, "{\"event\":\"scheduled_post_updated\",\"data\":{\"scheduledPost\":"
+                        "\"{\\\"id\\\":\\\"s5\\\",\\\"channel_id\\\":\\\"general\\\",\\\"message\\\":\\\"x\\\","
+                        "\\\"error_code\\\":\\\"channel_archived\\\",\\\"scheduled_at\\\":1900000009000,"
+                        "\\\"update_at\\\":6}\"}}", ws_data);
+    g_assert_cmpstr (nth_scheduled (session, 2)->error, ==, "channel_archived");
+    ws_notify (WS_TEXT, "{\"event\":\"scheduled_post_deleted\",\"data\":{\"scheduledPost\":"
+                        "\"{\\\"id\\\":\\\"s5\\\",\\\"channel_id\\\":\\\"general\\\"}\"}}", ws_data);
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 2);
+    g_assert_cmpuint (events[MM_SCHEDULED_CHANGED], ==, 4);
+    g_assert_null (worker->request);
+
+    // After a break the list comes again, as the threads do: those it does not have were sent
+    // meanwhile.
+    ws_reconnect ();
+    relist ();
+    while (worker->request != NULL)
+        respond (worker->request->method, strstr (worker->request->url, "/api/v4") + strlen ("/api/v4"), 200, "[]");
+    mm_session_load_threads (session);
+    respond ("GET", "/posts/scheduled/team/core?includeDirectChannels=true", 200,
+             "{\"core\":[" SCHEDULED ("s2", "1900000002000", "second") "],\"directChannels\":[]}");
+    g_assert_cmpuint (mm_session_scheduled (session)->len, ==, 1);
+    mm_session_free (session);
+}
+
 static void
 typing_event (const char *user, const char *root)
 {
@@ -1996,6 +2135,7 @@ main (void)
     test_threads (dir, token);
     test_commands (dir, token);
     test_outsiders (dir, token);
+    test_scheduled (dir, token);
     test_presence (dir, token);
     test_locate (dir, token);
     test_unseen (dir, token);

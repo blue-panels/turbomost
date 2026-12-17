@@ -32,6 +32,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 #include "lib/global.h"
@@ -817,3 +818,18 @@ http_done_free (gpointer data)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+http_worker_wait (http_worker_t *worker, int timeout_ms)
+{
+    fd_set fds;
+    struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+
+    FD_ZERO (&fds);
+    FD_SET (worker->fds[0], &fds);
+    if (select (worker->fds[0] + 1, &fds, NULL, NULL, &tv) <= 0)
+        return FALSE;
+    return http_worker_woken (worker->fds[0], worker) != 0;
+}

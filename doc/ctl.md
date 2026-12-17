@@ -176,6 +176,16 @@ mentioned in them, and the link of the thread. With `--unread` only those with
 something not read. `--limit` is 30 by default. A reply in an old thread shows
 here, not in mentions.
 
+### who
+
+```sh
+turbomost ctl who @USER [--server HOST] [--json]
+```
+
+Tells who a person is on the server (the main one, or `--server`): the full
+name, nickname, position, whether a bot or deactivated, the status and when
+they were last active, the custom status, the time zone and the time there now.
+
 ### mark-read
 
 ```sh

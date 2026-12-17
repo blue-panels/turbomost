@@ -87,6 +87,15 @@ turbomost ctl threads --unread --json    # only those with new replies
 A follow-up question in an old thread ("and one more thing...") shows here, not
 in mentions: look at both.
 
+## Who is it
+
+```sh
+turbomost ctl who @user --json      # name, position, status, time zone and local time
+```
+
+Look before answering someone you do not know, or to see whether it is a good
+time to write to them.
+
 ## Mark as read
 
 ```sh

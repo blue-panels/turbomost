@@ -107,6 +107,17 @@ turbomost ctl status --clear
 
 Others see it: set it only when the user asked to.
 
+## Wait for mentions
+
+```sh
+turbomost ctl watch --mentions --json --until +2h   # one JSON object a line, as they come
+```
+
+Run it in the background and read its output as it grows: each line is a
+mention or a direct message, with its link. A break of the connection is told
+on stderr; then run `mentions --since` for the mentions of that time and
+`unread` for direct messages, which mentions does not find.
+
 ## Mark as read
 
 ```sh

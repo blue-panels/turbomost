@@ -200,6 +200,20 @@ Sets your status on the server (the main one, or `--server`): `dnd` until
 nothing to set it only tells your status. Afterwards it tells your status as
 `who` does.
 
+### watch
+
+```sh
+turbomost ctl watch [--mentions] [--until WHEN] [--server HOST] [--json]
+```
+
+Prints the messages of others as they come, on every server or on `--server`,
+until Ctrl-C or `--until`. With `--mentions` only those that mention you and
+those in conversations with you. Each is printed at once: time, channel, author,
+its link and that of its thread; with `--json` one JSON object a line. On stderr
+it tells when it listens to a server and when a connection breaks. What comes
+while it is broken is not told: `mentions --since` finds the mentions of that
+time, `unread` the conversations with new messages.
+
 ### mark-read
 
 ```sh

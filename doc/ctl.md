@@ -176,6 +176,16 @@ mentioned in them, and the link of the thread. With `--unread` only those with
 something not read. `--limit` is 30 by default. A reply in an old thread shows
 here, not in mentions.
 
+### mark-read
+
+```sh
+turbomost ctl mark-read TARGET
+```
+
+Marks a conversation as read, as opening it in turbomost does. For a link to a
+message it marks its thread if you have the replies of threads collapsed, else
+its channel; for a channel or a person, the channel.
+
 ### search
 
 ```sh

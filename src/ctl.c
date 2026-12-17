@@ -38,6 +38,8 @@
     "  search \"TERMS\" [--since SINCE] [--limit N] [--server HOST] [--json]   (as in Mattermost)\n"  \
     "  unread [--server HOST] [--json]          (channels and threads; nothing is marked read)\n"   \
     "  threads [--unread] [--limit N] [--server HOST] [--json]   (the threads you follow)\n"          \
+    "  mark-read TARGET                         (a link to a message: its thread if replies are\n"  \
+    "                                           collapsed, else its whole channel)\n"               \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
     "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "SINCE: 30m, 2h, 1d, DD.MM, DD.MM.YYYY, YYYY-MM-DD\n"                                         \
@@ -2054,9 +2056,9 @@ ctl_name_channels (const ctl_server_t *server, GPtrArray *channels, GHashTable *
 /* Whether the user has the replies of threads collapsed, which the channels then count apart: the
    setting of the server, and the user's own where the server lets it be chosen */
 static gboolean
-ctl_collapsed (const ctl_server_t *server, int *failed)
+ctl_collapsed (const ctl_target_t *target, int *failed)
 {
-    g_autoptr (JsonParser) config = ctl_call (&server->target, "GET", "/config/client?format=old", NULL);
+    g_autoptr (JsonParser) config = ctl_call (target, "GET", "/config/client?format=old", NULL);
     const char *setting = ctl_object (config) != NULL ? mm_json_string (ctl_object (config), "CollapsedThreads") : NULL;
     g_autoptr (JsonParser) preferences = NULL;
     JsonArray *array;
@@ -2068,7 +2070,7 @@ ctl_collapsed (const ctl_server_t *server, int *failed)
         return FALSE;
     if (strcmp (setting, "always_on") == 0)
         return TRUE;
-    preferences = ctl_call (&server->target, "GET", "/users/me/preferences/display_settings", NULL);
+    preferences = ctl_call (target, "GET", "/users/me/preferences/display_settings", NULL);
     array = ctl_array (preferences);
     if (array == NULL)
         (*failed)++;
@@ -2204,7 +2206,7 @@ ctl_unread (const char *server, gboolean json)
         JsonArray *teams = ctl_array (each->teams);
         g_autoptr (GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
         // With the replies collapsed the channels count their first messages, the threads the replies.
-        const gboolean collapsed = ctl_collapsed (each, &failed);
+        const gboolean collapsed = ctl_collapsed (&each->target, &failed);
         // The channels as they came, for their names: no request more for each
         g_autoptr (GHashTable) known =
             g_hash_table_new_full (g_str_hash, g_str_equal, g_free, (GDestroyNotify) json_object_unref);
@@ -2593,6 +2595,77 @@ ctl_threads (const char *server, gboolean unread_only, int limit, gboolean json)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* What @target leads to marked as read, as when it is opened in turbomost: the thread of a link to a
+   message where the replies are collapsed, else its channel */
+static int
+ctl_mark_read (const ctl_target_t *target)
+{
+    int failed = 0;
+    const gboolean collapsed = target->root_id != NULL && ctl_collapsed (target, &failed);
+    g_autoptr (JsonParser) done = NULL;
+
+    if (failed != 0)
+        return 1;
+    if (collapsed)
+    {
+        g_autofree char *channel_part = g_uri_escape_string (target->channel_id, NULL, FALSE);
+        g_autofree char *channel_path = g_strdup_printf ("/channels/%s", channel_part);
+        g_autoptr (JsonParser) channel = ctl_call (target, "GET", channel_path, NULL);
+        const char *team = ctl_object (channel) != NULL ? mm_json_string (ctl_object (channel), "team_id") : NULL;
+        g_autoptr (JsonParser) teams = NULL;
+        g_autofree char *team_part = NULL;
+        g_autofree char *root_part = NULL;
+        g_autofree char *path = NULL;
+
+        if (ctl_object (channel) == NULL)
+            return 1;
+        // A conversation with a person has no team: any of the user's will do.
+        if (team == NULL || *team == '\0')
+        {
+            JsonArray *array;
+
+            teams = ctl_call (target, "GET", "/users/me/teams", NULL);
+            array = ctl_array (teams);
+            team = array != NULL && json_array_get_length (array) != 0
+                ? mm_json_string (json_array_get_object_element (array, 0), "id") : NULL;
+            if (team == NULL)
+                return ctl_fail ("the user is in no team, which a thread is marked read in");
+        }
+        team_part = g_uri_escape_string (team, NULL, FALSE);
+        root_part = g_uri_escape_string (target->root_id, NULL, FALSE);
+        // Read up to its last reply, by the clock of the server, as turbomost marks it
+        {
+            g_autofree char *thread_path = g_strdup_printf ("/posts/%s/thread", root_part);
+            g_autoptr (JsonParser) answer = ctl_call (target, "GET", thread_path, NULL);
+            g_autoptr (GPtrArray) posts = answer != NULL ? mm_json_posts (json_parser_get_root (answer), NULL) : NULL;
+            gint64 last = 0;
+
+            for (guint i = 0; posts != NULL && i < posts->len; i++)
+                last = MAX (last, ((const post_t *) g_ptr_array_index (posts, i))->time_ms);
+            if (last == 0)
+                return answer != NULL ? ctl_fail ("%s: no messages in the thread", thread_path) : 1;
+            path = g_strdup_printf ("/users/me/teams/%s/threads/%s/read/%" G_GINT64_FORMAT, team_part, root_part,
+                                    last);
+        }
+        done = ctl_call (target, "PUT", path, NULL);
+        if (done == NULL)
+            return 1;
+        printf ("The thread is read.\n");
+        return 0;
+    }
+    {
+        g_autofree char *body = mm_json_view_body (target->channel_id);
+
+        done = ctl_call (target, "POST", "/channels/members/me/view", body);
+    }
+    if (done == NULL)
+        return 1;
+    printf ("The channel is read.\n");
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* One put off, by the ID scheduled shows, kept here or on a server: another time with @when, another
    text with @given, or taken away with @remove */
 static int
@@ -2744,6 +2817,7 @@ static const ctl_command_t ctl_commands[] = {
     { "search", " server since limit json ", 1, 1, FALSE, "what to look for? Give the words in one argument." },
     { "unread", " server json ", 0, 0, FALSE, NULL },
     { "threads", " unread server limit json ", 0, 0, FALSE, NULL },
+    { "mark-read", " server team ", 1, 1, TRUE, "which conversation?" },
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2917,6 +2991,8 @@ ctl_main (int argc, char **argv)
         code = ctl_send (&target, paths, text, yes);
     else if (strcmp (command->name, "edit") == 0)
         code = ctl_edit (&target, text);
+    else if (strcmp (command->name, "mark-read") == 0)
+        code = ctl_mark_read (&target);
     else
         code = ctl_schedule (&target, at, paths, text);
     ctl_target_free (&target);

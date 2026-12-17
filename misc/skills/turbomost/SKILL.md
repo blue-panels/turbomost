@@ -87,6 +87,15 @@ turbomost ctl threads --unread --json    # only those with new replies
 A follow-up question in an old thread ("and one more thing...") shows here, not
 in mentions: look at both.
 
+## Mark as read
+
+```sh
+turbomost ctl mark-read LINK
+```
+
+Only when the user asked for it, for example after going through a channel
+with them: the other commands never mark anything as read.
+
 ## Search
 
 ```sh

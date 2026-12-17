@@ -35,6 +35,7 @@
     "  send TARGET [--file PATH]... [--text TEXT] [--yes]   (no --yes, no terminal: kept as a draft)\n" \
     "  edit LINK [--text TEXT]                  (your own message)\n"                             \
     "  mentions [--since SINCE] [--limit N] [--server HOST] [--json]   (1d by default)\n"            \
+    "  search \"TERMS\" [--since SINCE] [--limit N] [--server HOST] [--json]   (as in Mattermost)\n"  \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
     "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "SINCE: 30m, 2h, 1d, DD.MM, DD.MM.YYYY, YYYY-MM-DD\n"                                         \
@@ -1540,6 +1541,8 @@ typedef struct
     GHashTable *names;    // of the channels
     GHashTable *threads;  // root -> GPtrArray of its posts, NULL for one not read
     GHashTable *people;
+    JsonParser *user;     // /users/me
+    JsonParser *teams;    // /users/me/teams
 } ctl_server_t;
 
 typedef struct
@@ -1567,6 +1570,8 @@ ctl_server_free (gpointer data)
     g_hash_table_unref (server->threads);
     if (server->people != NULL)
         g_hash_table_unref (server->people);
+    g_clear_object (&server->user);
+    g_clear_object (&server->teams);
     g_free (server);
 }
 
@@ -1590,19 +1595,17 @@ ctl_found_newest (gconstpointer a, gconstpointer b)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The messages of a team found by one word since @since_ms, a page at a time, added to @found once
-   each: of others, and that do mention the user by it, as the search finds words, not mentions */
+/* The messages of a team the search of the server finds for @query since @since_ms, a page at a
+   time, added to @found once each. For mentions, @word: of others, and that do mention the user by
+   it, as the search finds words, not mentions; NULL for all. */
 static int
-ctl_search_word (ctl_server_t *server, const char *team, const char *word, gboolean exact, const char *after,
+ctl_search_team (ctl_server_t *server, const char *team, const char *query, const char *word, gboolean exact,
                  gint64 since_ms, int limit, GHashTable *seen, GPtrArray *found)
 {
     int taken = 0;  // by this search: past the limit the older ones cannot be among the newest
 
     g_autofree char *part = g_uri_escape_string (team, NULL, FALSE);
     g_autofree char *path = g_strdup_printf ("/teams/%s/posts/search", part);
-    // In quotes: a word of the settings is words, not a filter of the search, as from:anna would be
-    g_autofree char *bare = g_strdup (word);
-    g_autofree char *query = g_strdup_printf ("\"%s\" after:%s", g_strdelimit (bare, "\"", ' '), after);
     const int per_page = 100;
 
     g_autofree char *last_first = NULL;  // the first of the page before
@@ -1624,6 +1627,13 @@ ctl_search_word (ctl_server_t *server, const char *team, const char *word, gbool
         json_builder_add_string_value (body, query);
         json_builder_set_member_name (body, "is_or_search");
         json_builder_add_boolean_value (body, FALSE);
+        // before: and after: are days here, as in the web client, not in UTC
+        {
+            g_autoptr (GDateTime) now = g_date_time_new_now_local ();
+
+            json_builder_set_member_name (body, "time_zone_offset");
+            json_builder_add_int_value (body, g_date_time_get_utc_offset (now) / G_USEC_PER_SEC);
+        }
         json_builder_set_member_name (body, "include_deleted_channels");
         json_builder_add_boolean_value (body, FALSE);
         json_builder_set_member_name (body, "page");
@@ -1655,9 +1665,10 @@ ctl_search_word (ctl_server_t *server, const char *team, const char *word, gbool
 
             recent += post->time_ms >= since_ms;
             // A webhook of the user posts as the user: what it says is not the user's own.
-            if (post->id != NULL && post->channel_id != NULL
-                && (g_strcmp0 (post->user_id, server->me) != 0 || post->webhook) && post->time_ms >= since_ms
-                && !g_hash_table_contains (seen, post->id) && ctl_text_mentions (whole, word, exact))
+            if (post->id != NULL && post->channel_id != NULL && post->time_ms >= since_ms
+                && !g_hash_table_contains (seen, post->id)
+                && (word == NULL || ((g_strcmp0 (post->user_id, server->me) != 0 || post->webhook)
+                                     && ctl_text_mentions (whole, word, exact))))
             {
                 ctl_found_t *each = g_new0 (ctl_found_t, 1);
 
@@ -1678,73 +1689,55 @@ ctl_search_word (ctl_server_t *server, const char *team, const char *word, gbool
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The messages that mention the user since @since_ms, newest first, of all servers or of @server:
-   who, where, the link, and whether the user wrote in that thread after it */
-static int
-ctl_mentions (const char *server, gint64 since_ms, int limit, gboolean json)
+/* The servers asked for, each with the user and the teams: NULL with the reason told for a server
+   not signed in to; @failed counts those that did not answer */
+static GPtrArray *
+ctl_servers_open (const char *server, int *failed)
 {
     g_autoptr (GPtrArray) hosts = servers_load ();
-    g_autoptr (GPtrArray) servers = g_ptr_array_new_with_free_func (ctl_server_free);
-    g_autoptr (GPtrArray) found = g_ptr_array_new_with_free_func (ctl_found_free);
-    g_autoptr (JsonBuilder) builder = json ? json_builder_new () : NULL;
-    g_autofree char *after = NULL;
-    int failed = 0;
+    GPtrArray *servers = g_ptr_array_new_with_free_func (ctl_server_free);
 
-    // The day before, as the server takes after: by days; the time is looked at here.
-    {
-        g_autoptr (GDateTime) day = g_date_time_new_from_unix_local (since_ms / 1000 - 86400);
-
-        after = g_date_time_format (day, "%Y-%m-%d");
-    }
     for (guint k = 0; k < hosts->len; k++)
     {
         ctl_server_t *each;
-        g_autoptr (JsonParser) me = NULL;
-        g_autoptr (JsonParser) teams = NULL;
-        g_autoptr (GPtrArray) words = NULL;
-        g_autoptr (GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
-        g_autofree char *first = NULL;
-        JsonArray *array;
 
         if (server != NULL && !servers_same (g_ptr_array_index (hosts, k), server))
             continue;
         each = g_new0 (ctl_server_t, 1);
-        g_ptr_array_add (servers, each);
         each->target.host = g_strdup (g_ptr_array_index (hosts, k));
         each->target.token = servers_token_file (each->target.host);
         each->base = ctl_link_base (each->target.host);
         each->names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
         each->threads = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, ctl_thread_free);
-        me = ctl_call (&each->target, "GET", "/users/me", NULL);
-        each->me = ctl_object (me) != NULL ? g_strdup (mm_json_string (ctl_object (me), "id")) : NULL;
-        teams = each->me != NULL ? ctl_call (&each->target, "GET", "/users/me/teams", NULL) : NULL;
-        array = ctl_array (teams);
-        if (each->me == NULL || array == NULL)
+        each->user = ctl_call (&each->target, "GET", "/users/me", NULL);
+        each->me = ctl_object (each->user) != NULL ? g_strdup (mm_json_string (ctl_object (each->user), "id")) : NULL;
+        each->teams = each->me != NULL ? ctl_call (&each->target, "GET", "/users/me/teams", NULL) : NULL;
+        if (each->me == NULL || ctl_array (each->teams) == NULL)
         {
-            failed++;
+            (*failed)++;
+            ctl_server_free (each);
             continue;
         }
-        {
-            gboolean groups_failed;
-
-            words = ctl_mention_words (&each->target, ctl_object (me), &first, &groups_failed);
-            failed += groups_failed;
-        }
-        // In each team, a word at a time: the search of the server finds none for several words
-        // with "or". The direct messages, which have no team, come with each, and are taken once.
-        for (guint i = 0; i < json_array_get_length (array); i++)
-        {
-            const char *team = mm_json_string (json_array_get_object_element (array, i), "id");
-
-            for (guint w = 0; team != NULL && w < words->len; w++)
-                failed += ctl_search_word (each, team, g_ptr_array_index (words, w),
-                                           g_strcmp0 (g_ptr_array_index (words, w), first) == 0, after, since_ms,
-                                           limit, seen, found);
-        }
+        g_ptr_array_add (servers, each);
     }
-    if (server != NULL && servers->len == 0)
-        return ctl_fail ("turbomost is not signed in to %s", server);
-    // The newest of all servers, as many as asked for
+    if (server != NULL && servers->len == 0 && *failed == 0)
+    {
+        (void) ctl_fail ("turbomost is not signed in to %s", server);
+        g_clear_pointer (&servers, g_ptr_array_unref);
+    }
+    return servers;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages found, the newest @limit of all servers: time, channel, author, the links, and with
+   @answered whether the user wrote in the thread after each; @failed counts what could not be had */
+static void
+ctl_print_found (GPtrArray *servers, GPtrArray *found, int limit, gboolean answered_too, gboolean json,
+                 int *failed)
+{
+    g_autoptr (JsonBuilder) builder = json ? json_builder_new () : NULL;
+
     g_ptr_array_sort (found, ctl_found_newest);
     if (found->len > (guint) limit)
         g_ptr_array_set_size (found, (guint) limit);
@@ -1772,9 +1765,9 @@ ctl_mentions (const char *server, gint64 since_ms, int limit, gboolean json)
                                                    post->root_id != NULL ? post->root_id : post->id);
         const char *author = post->named ? post->author : g_hash_table_lookup (each->people, post->user_id);
         const char *channel = ctl_channel_name (&each->target, each->names, post->channel_id);
-        const int answered = ctl_answered (&each->target, each->threads, post, each->me);
+        const int answered = answered_too ? ctl_answered (&each->target, each->threads, post, each->me) : -2;
 
-        failed += answered < 0;
+        *failed += answered == -1;
         if (builder != NULL)
         {
             json_builder_begin_object (builder);
@@ -1808,8 +1801,12 @@ ctl_mentions (const char *server, gint64 since_ms, int limit, gboolean json)
             g_autofree char *line = g_utf8_substring (whole, 0, MIN (300, g_utf8_strlen (whole, -1)));
 
             g_strdelimit (line, "\n\t", ' ');
-            ctl_print ("%s  %s  %s  %s  [%s]\n  %s\n", when, channel, author != NULL ? author : "?", link,
-                       answered == 1 ? "answered" : answered == 0 ? "not answered" : "?", line);
+            // A reply leads to its thread too, as read prints it
+            ctl_print ("%s  %s  %s  %s%s%s%s%s%s%s\n  %s\n", when, channel, author != NULL ? author : "?", link,
+                       post->root_id != NULL ? " (reply in the thread " : "", post->root_id != NULL ? thread : "",
+                       post->root_id != NULL ? ")" : "", answered_too ? "  [" : "",
+                       answered == 1 ? "answered" : answered == 0 ? "not answered" : answered == -1 ? "?" : "",
+                       answered_too ? "]" : "", line);
         }
     }
     if (builder != NULL)
@@ -1825,6 +1822,100 @@ ctl_mentions (const char *server, gint64 since_ms, int limit, gboolean json)
         out = json_generator_to_data (generator, NULL);
         printf ("%s\n", out);
     }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The day before @since_ms, as the search takes after:, by days; the time is looked at here */
+static char *
+ctl_search_after (gint64 since_ms)
+{
+    g_autoptr (GDateTime) day = g_date_time_new_from_unix_local (since_ms / 1000 - 86400);
+
+    return g_date_time_format (day, "%Y-%m-%d");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages that mention the user since @since_ms, newest first, of all servers or of @server:
+   who, where, the link, and whether the user wrote in that thread after it */
+static int
+ctl_mentions (const char *server, gint64 since_ms, int limit, gboolean json)
+{
+    int failed = 0;
+    g_autoptr (GPtrArray) servers = ctl_servers_open (server, &failed);
+    g_autoptr (GPtrArray) found = g_ptr_array_new_with_free_func (ctl_found_free);
+    g_autofree char *after = ctl_search_after (since_ms);
+
+    if (servers == NULL)
+        return 1;
+    for (guint k = 0; k < servers->len; k++)
+    {
+        ctl_server_t *each = g_ptr_array_index (servers, k);
+        JsonArray *array = ctl_array (each->teams);
+        g_autoptr (GPtrArray) words = NULL;
+        g_autoptr (GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+        g_autofree char *first = NULL;
+        gboolean groups_failed;
+
+        words = ctl_mention_words (&each->target, ctl_object (each->user), &first, &groups_failed);
+        failed += groups_failed;
+        // In each team, a word at a time: the search of the server finds none for several words
+        // with "or". The direct messages, which have no team, come with each, and are taken once.
+        for (guint i = 0; i < json_array_get_length (array); i++)
+        {
+            const char *team = mm_json_string (json_array_get_object_element (array, i), "id");
+
+            for (guint w = 0; team != NULL && w < words->len; w++)
+            {
+                const char *word = g_ptr_array_index (words, w);
+                // In quotes: a word of the settings is words, not a filter, as from:anna would be
+                g_autofree char *bare = g_strdelimit (g_strdup (word), "\"", ' ');
+                g_autofree char *query = g_strdup_printf ("\"%s\" after:%s", bare, after);
+
+                failed += ctl_search_team (each, team, query, word, g_strcmp0 (word, first) == 0, since_ms, limit,
+                                           seen, found);
+            }
+        }
+    }
+    ctl_print_found (servers, found, limit, TRUE, json, &failed);
+    return failed != 0 ? 1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages the search of the server finds for @terms, as in the web client: words, "a phrase",
+   from:, in:, before:, after:; since @since_ms, or of any time for -1; newest first */
+static int
+ctl_search (const char *terms, const char *server, gint64 since_ms, int limit, gboolean json)
+{
+    int failed = 0;
+    g_autoptr (GPtrArray) servers = ctl_servers_open (server, &failed);
+    g_autoptr (GPtrArray) found = g_ptr_array_new_with_free_func (ctl_found_free);
+    g_autofree char *folded = g_utf8_casefold (terms, -1);
+    // An after: of the terms is kept: the server takes the last one. --since is looked at here anyway.
+    const gboolean own_after = g_str_has_prefix (folded, "after:") || strstr (folded, " after:") != NULL;
+    g_autofree char *after = since_ms >= 0 && !own_after ? ctl_search_after (since_ms) : NULL;
+    g_autofree char *query = after != NULL ? g_strdup_printf ("%s after:%s", terms, after) : g_strdup (terms);
+
+    if (servers == NULL)
+        return 1;
+    for (guint k = 0; k < servers->len; k++)
+    {
+        ctl_server_t *each = g_ptr_array_index (servers, k);
+        JsonArray *array = ctl_array (each->teams);
+        g_autoptr (GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+
+        // The direct messages, which have no team, come with each team, and are taken once.
+        for (guint i = 0; i < json_array_get_length (array); i++)
+        {
+            const char *team = mm_json_string (json_array_get_object_element (array, i), "id");
+
+            if (team != NULL)
+                failed += ctl_search_team (each, team, query, NULL, FALSE, MAX (since_ms, 0), limit, seen, found);
+        }
+    }
+    ctl_print_found (servers, found, limit, FALSE, json, &failed);
     return failed != 0 ? 1 : 0;
 }
 
@@ -1978,6 +2069,7 @@ static const ctl_command_t ctl_commands[] = {
     { "send", " file text yes server team ", 1, 1, TRUE, "which conversation?" },
     { "edit", " text ", 1, 1, TRUE, "give the link to your message" },
     { "mentions", " server since limit json ", 0, 0, FALSE, NULL },
+    { "search", " server since limit json ", 1, 1, FALSE, "what to look for? Give the words in one argument." },
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -2129,6 +2221,9 @@ ctl_main (int argc, char **argv)
         code = ctl_scheduled (server, json);
     else if (strcmp (command->name, "mentions") == 0)
         code = ctl_mentions (server, from, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
+    else if (strcmp (command->name, "search") == 0)
+        code = ctl_search (argv[2], server, since != NULL ? from : -1,
+                           limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
     else if (strcmp (command->name, "reschedule") == 0 || strcmp (command->name, "unschedule") == 0)
         code = ctl_change_scheduled (argv[2], server, at, text, strcmp (command->name, "unschedule") == 0);
     else if (!ctl_resolve (argv[2], server, team, &target))

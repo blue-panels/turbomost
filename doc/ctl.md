@@ -150,6 +150,19 @@ message, and whether you wrote in its thread after it (`answered`). `--since` is
 `30m`, `2h`, `1d` (1 day by default), `DD.MM`, `DD.MM.YYYY` or `YYYY-MM-DD`;
 `--limit` is 30 by default. Nothing is marked as read.
 
+### search
+
+```sh
+turbomost ctl search "TERMS" [--since SINCE] [--limit N] [--server HOST] [--json]
+```
+
+Searches the messages as the search box of Mattermost does, on every server or
+on `--server`, newest first. `TERMS` is one argument and takes what that box
+takes: words, `"a phrase"`, `from:anna`, `in:channel`, `before:`, `after:`. For
+each message: time, channel, author, the link of the message and of its thread.
+`--since` limits it to that time; with none, any time. `--limit` is 30 by
+default.
+
 ## Exit codes
 
 | Code | Meaning |

@@ -68,6 +68,16 @@ Each mention has the link of the message and of its thread, and `answered`:
 whether the user wrote in that thread after it. Read the thread by its link
 before preparing a reply.
 
+## Search
+
+```sh
+turbomost ctl search "words" --since 7d
+turbomost ctl search "from:anna in:cvm-sync scenario" --json
+```
+
+The terms are one argument, as in the search box of Mattermost. Each result
+has the link of the message and of its thread; read the thread to see the rest.
+
 ## React
 
 ```sh

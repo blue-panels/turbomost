@@ -27,7 +27,8 @@
     "  draft TARGET [--text TEXT]               (the text, else from stdin)\n"                     \
     "  schedule TARGET --at WHEN [--file PATH]... [--text TEXT]\n"                                 \
     "  scheduled [--server HOST]\n"                                                                       \
-    "TARGET: https://host/team/pl/POST_ID (its thread), ~channel or @user [--server HOST] [--team NAME]\n" \
+    "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
+    "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "WHEN: HH:MM, DD.MM HH:MM, DD.MM.YYYY HH:MM, YYYY-MM-DD HH:MM, tomorrow HH:MM, +15m, +2h, +1d\n"
 
 /* Where a command reads or writes */
@@ -181,6 +182,22 @@ ctl_server_of_link (GUri *link)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The length of the path of a server's address, with no "/" at its end: what comes before the
+   team in its links */
+static gsize
+ctl_base_length (const char *host)
+{
+    g_autoptr (GUri) uri = g_uri_parse (host, G_URI_FLAGS_NONE, NULL);
+    const char *path = uri != NULL ? g_uri_get_path (uri) : "";
+    gsize length = strlen (path);
+
+    while (length != 0 && path[length - 1] == '/')
+        length--;
+    return length;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The server asked for, else the main one */
 static char *
 ctl_server (const char *asked)
@@ -201,6 +218,9 @@ ctl_server (const char *asked)
 static gboolean
 ctl_resolve (const char *text, const char *server, const char *team, ctl_target_t *target)
 {
+    g_autofree char *link_team = NULL;
+    g_autofree char *link_named = NULL;
+
     memset (target, 0, sizeof (*target));
     if (g_str_has_prefix (text, "https://"))
     {
@@ -213,24 +233,38 @@ ctl_resolve (const char *text, const char *server, const char *team, ctl_target_
 
         if (count != 0 && *parts[count - 1] == '\0')
             count--;
-        if (count < 2 || strcmp (parts[count - 2], "pl") != 0)
-            return ctl_fail ("%s is not a link to a message (https://host/team/pl/ID)", text) == 0;
+        if (link == NULL)
+            return ctl_fail ("%s is not a link", text) == 0;
         target->host = ctl_server_of_link (link);
         if (target->host == NULL)
             return ctl_fail ("%s is not of a server turbomost is signed in to", text) == 0;
-        target->token = servers_token_file (target->host);
-        path = g_strdup_printf ("/posts/%s", parts[count - 1]);
-        post = ctl_call (target, "GET", path, NULL);
-        if (ctl_object (post) == NULL)
-            return FALSE;
-        id = mm_json_string (ctl_object (post), "id");
-        root = mm_json_string (ctl_object (post), "root_id");
-        target->channel_id = g_strdup (mm_json_string (ctl_object (post), "channel_id"));
-        target->root_id = g_strdup (root != NULL && *root != '\0' ? root : id);
-        return target->channel_id != NULL && target->root_id != NULL;
+        // A link to a channel or to a conversation with a person, as Copy link gives it: that
+        // channel, of the team in the link; it is found below as ~NAME or @USER is.
+        if (ctl_parse_conversation_link (g_uri_get_path (link) + ctl_base_length (target->host), &link_team,
+                                         &link_named))
+        {
+            text = link_named;
+            team = link_team;
+        }
+        else
+        {
+            if (count < 2 || strcmp (parts[count - 2], "pl") != 0)
+                return ctl_fail ("%s is not a link to a message, a channel or a person", text) == 0;
+            target->token = servers_token_file (target->host);
+            path = g_strdup_printf ("/posts/%s", parts[count - 1]);
+            post = ctl_call (target, "GET", path, NULL);
+            if (ctl_object (post) == NULL)
+                return FALSE;
+            id = mm_json_string (ctl_object (post), "id");
+            root = mm_json_string (ctl_object (post), "root_id");
+            target->channel_id = g_strdup (mm_json_string (ctl_object (post), "channel_id"));
+            target->root_id = g_strdup (root != NULL && *root != '\0' ? root : id);
+            return target->channel_id != NULL && target->root_id != NULL;
+        }
     }
 
-    target->host = ctl_server (server);
+    if (target->host == NULL)
+        target->host = ctl_server (server);
     if (target->host == NULL)
         return ctl_fail (server != NULL ? "turbomost is not signed in to %s" : "turbomost is signed in to no server%s",
                          server != NULL ? server : "")
@@ -254,8 +288,10 @@ ctl_resolve (const char *text, const char *server, const char *team, ctl_target_
             g_autofree char *path = NULL;
             g_autoptr (JsonParser) channel = NULL;
 
+            // A link names the team by its address only; --team by that or as people see it.
             if (id == NULL || (team != NULL && g_strcmp0 (mm_json_string (each, "name"), team) != 0
-                               && g_strcmp0 (mm_json_string (each, "display_name"), team) != 0))
+                               && (link_team != NULL
+                                   || g_strcmp0 (mm_json_string (each, "display_name"), team) != 0)))
                 continue;
             team_part = g_uri_escape_string (id, NULL, FALSE);
             name_part = g_uri_escape_string (text + 1, NULL, FALSE);
@@ -311,7 +347,7 @@ ctl_resolve (const char *text, const char *server, const char *team, ctl_target_
         target->channel_id = g_strdup (mm_json_string (ctl_object (direct), "id"));
         return target->channel_id != NULL;
     }
-    return ctl_fail ("%s: a link to a message, ~channel or @user", text) == 0;
+    return ctl_fail ("%s: a link, ~channel or @user", text) == 0;
 }
 
 /* --------------------------------------------------------------------------------------------- */

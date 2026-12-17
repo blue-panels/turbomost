@@ -1,4 +1,4 @@
-/* turbomost: the time of turbomost ctl schedule --at, and the replies it prepares. GPL-3.0-or-later, see COPYING. */
+/* turbomost: the time of turbomost ctl schedule --at, the links it takes and the replies it prepares. GPL-3.0-or-later, see COPYING. */
 
 #include <config.h>
 
@@ -45,6 +45,35 @@ main (void)
     g_assert_cmpint (ctl_parse_when ("+3w", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("soon", now), ==, -1);
     g_assert_cmpint (ctl_parse_when ("10:00 tomorrow", now), ==, -1);
+
+    // The links Copy link gives: a channel, a person, a group; with a server under a path too
+    {
+        static const struct
+        {
+            const char *path, *team, *named;
+        } links[] = {
+            { "/core/channels/town-square", "core", "~town-square" },
+            { "/core/channels/dev/", "core", "~dev" },
+            { "/mm/core/channels/dev", NULL, NULL },  // the path of a server is taken away before
+            { "/core/messages/@anna", "core", "@anna" },
+            { "/core/messages/0f3a9c", "core", "~0f3a9c" },
+            { "/core/pl/abc", NULL, NULL },
+            { "/core/channels/@anna", NULL, NULL },
+            { "/core/messages/@", NULL, NULL },
+            { "/channels/dev", NULL, NULL },
+            { "//channels/dev", NULL, NULL },
+        };
+
+        for (guint i = 0; i < G_N_ELEMENTS (links); i++)
+        {
+            g_autofree char *team = NULL;
+            g_autofree char *named = NULL;
+
+            g_assert_cmpint (ctl_parse_conversation_link (links[i].path, &team, &named), ==, links[i].team != NULL);
+            g_assert_cmpstr (team, ==, links[i].team);
+            g_assert_cmpstr (named, ==, links[i].named);
+        }
+    }
 
     // A reply prepared for a thread, apart from one for its channel
     g_setenv ("XDG_DATA_HOME", home, TRUE);

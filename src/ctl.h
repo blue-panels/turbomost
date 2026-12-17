@@ -13,4 +13,9 @@ int ctl_main (int argc, char **argv);
    YYYY-MM-DD HH:MM, +15m, +2h, +1d, tomorrow HH:MM; -1 for one not understood */
 gint64 ctl_parse_when (const char *when, GDateTime *now);
 
+/* The conversation a link of the web client opens, by its path after the address of the server:
+   /TEAM/channels/NAME gives ~NAME, /TEAM/messages/@USER gives @USER, /TEAM/messages/NAME (of a
+   group) ~NAME; with the name of the team. FALSE for another path. */
+gboolean ctl_parse_conversation_link (const char *path, char **team, char **named);
+
 #endif

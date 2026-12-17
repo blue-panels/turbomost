@@ -1,4 +1,4 @@
-/* turbomost: the time of turbomost ctl schedule --at. GPL-3.0-or-later, see COPYING. */
+/* turbomost: the time of turbomost ctl schedule --at, and the links it takes. GPL-3.0-or-later, see COPYING. */
 
 #include <config.h>
 
@@ -53,4 +53,31 @@ ctl_parse_when (const char *when, GDateTime *now)
     if (at == NULL || hour < 0 || hour > 23 || minute < 0 || minute > 59)
         return -1;
     return g_date_time_to_unix (at) * 1000;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+ctl_parse_conversation_link (const char *path, char **team, char **named)
+{
+    g_auto (GStrv) parts = g_strsplit (path != NULL ? path : "", "/", -1);
+    guint count = g_strv_length (parts);
+    const char *kind, *name;
+
+    *team = NULL;
+    *named = NULL;
+    if (count != 0 && *parts[count - 1] == '\0')
+        count--;
+    // "", TEAM, channels or messages, NAME
+    if (count != 4 || *parts[0] != '\0')
+        return FALSE;
+    kind = parts[count - 2];
+    name = parts[count - 1];
+    if (*parts[count - 3] == '\0' || *name == '\0' || strcmp (name, "@") == 0
+        || (strcmp (kind, "channels") != 0 && strcmp (kind, "messages") != 0)
+        || (*name == '@' && strcmp (kind, "messages") != 0))
+        return FALSE;
+    *team = g_strdup (parts[count - 3]);
+    *named = *name == '@' ? g_strdup (name) : g_strconcat ("~", name, (char *) NULL);
+    return TRUE;
 }

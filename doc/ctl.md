@@ -14,9 +14,16 @@ Each command takes the conversation as its first argument:
 
 | Argument | Conversation |
 | --- | --- |
-| `https://host/team/pl/POST_ID` | the thread of that message (copy a link from Mattermost) |
+| `https://host/team/pl/POST_ID` | the thread of that message |
+| `https://host/team/channels/NAME` | that channel |
+| `https://host/team/messages/@USER` | your direct messages with that person |
 | `~channel` | a channel, by the name in its address |
 | `@user` | your direct messages with that person |
+
+turbomost copies these links: Message > Copy link to message or Copy link to
+thread for a thread, and Copy link in the list under `[i]` on the frame of a
+channel for the channel. The same links come from the web client. A link
+chooses the server and the team by itself.
 
 Like the web client, `@user` opens the direct conversation with that person,
 which creates it if you have never written to them.

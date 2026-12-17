@@ -1,6 +1,6 @@
 ---
 name: turbomost
-description: Read Mattermost threads and channels, look at their images, prepare replies for the user to send, and schedule messages, with the turbomost ctl command. Use when the user asks to read, answer or schedule something in Mattermost, or gives a Mattermost link (https://host/team/pl/ID).
+description: Read Mattermost threads and channels, look at their images, prepare replies for the user to send, and schedule messages, with the turbomost ctl command. Use when the user asks to read, answer or schedule something in Mattermost, or gives a Mattermost link (https://host/team/pl/ID, https://host/team/channels/NAME or https://host/team/messages/@USER).
 ---
 
 # Mattermost through turbomost ctl
@@ -15,7 +15,14 @@ turbomost ctl read https://host/team/pl/POST_ID          # the whole thread
 turbomost ctl read https://host/team/pl/POST_ID --files --json   # with its images
 turbomost ctl read '~channel' --limit 30                  # the last messages of a channel
 turbomost ctl read '@user' --limit 30                     # direct messages
+turbomost ctl read https://host/team/channels/NAME        # a channel, by its link
+turbomost ctl read https://host/team/messages/@USER       # a person, by the link
 ```
+
+The user copies these links in turbomost: Message > Copy link to message or to
+thread for one thread, the [i] on the frame of a channel > Copy link for the
+whole channel. When the user gives a link, it names the conversation to read
+and the one to answer in: pass the same link to `draft` or `schedule`.
 
 - Quote `~channel` in the shell.
 - To see images, use `--files --json`. Open with the Read tool only the paths in
@@ -34,8 +41,9 @@ turbomost ctl draft https://host/team/pl/POST_ID < reply.md
 ```
 
 Nothing is sent: the reply appears in the user's message box when they open the
-thread. Prefer this unless the user asked to schedule. Use the link of the
-thread you read, so the reply goes to the same thread.
+thread or the channel. Prefer this unless the user asked to schedule. Use the
+link you read, so the reply goes to the same place: a link to a message answers
+in its thread, a link to a channel or a person writes in the channel.
 
 ## Schedule a message
 

@@ -475,18 +475,23 @@ scheduled_queue_change (const char *id, const char *message, gint64 at_ms)
     // One being sent is not changed under the one sending it; one left taken by one that stopped is.
     if (s != NULL && !(s->sending && queue_sender_busy ()))
     {
-        g_free (s->message);
-        s->message = g_strdup (message);
+        // What is not given stays as it is now, which another may have changed.
+        if (message != NULL)
+        {
+            g_free (s->message);
+            s->message = g_strdup (message);
+        }
         // Left taken by one that stopped, it is free again.
         s->sending = FALSE;
         s->update_ms = 0;
         // Another time, or Send now, is what lets one held or failed go again; the text alone not.
-        if (at_ms != s->at_ms)
+        if (at_ms >= 0 && at_ms != s->at_ms)
         {
             g_clear_pointer (&s->error, g_free);
             s->tries = 0;
         }
-        s->at_ms = at_ms;
+        if (at_ms >= 0)
+            s->at_ms = at_ms;
         ok = queue_save (queue);
     }
     queue_unlock (lock);

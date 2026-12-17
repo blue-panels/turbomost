@@ -929,7 +929,7 @@ scheduled_act (scheduled_window_t *window, long command)
             message (D_ERROR, _ ("Scheduled message"), "%s", _ ("There is nothing to send."));
             return TRUE;
         }
-        ok = row->local ? scheduled_queue_change (id, g_strchomp (text), s->at_ms)
+        ok = row->local ? scheduled_queue_change (id, g_strchomp (text), -1)
                         : mm_session_reschedule (row->server->session, id, g_strchomp (text), s->at_ms);
         break;
     }
@@ -940,7 +940,7 @@ scheduled_act (scheduled_window_t *window, long command)
         s = scheduled_of_row (row);
         if (at == 0 || s == NULL)
             return TRUE;
-        ok = row->local ? scheduled_queue_change (id, s->message, at)
+        ok = row->local ? scheduled_queue_change (id, NULL, at)
                         : mm_session_reschedule (row->server->session, id, s->message, at);
         break;
     }
@@ -948,7 +948,7 @@ scheduled_act (scheduled_window_t *window, long command)
         // Kept here: its time is now, and it goes as the others do, or in the demo at once.
         if (row->local)
         {
-            ok = scheduled_queue_change (id, s->message, g_get_real_time () / 1000);
+            ok = scheduled_queue_change (id, NULL, g_get_real_time () / 1000);
             if (ok)
                 scheduled_tick_now ();
         }

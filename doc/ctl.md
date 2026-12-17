@@ -83,8 +83,24 @@ Schedules a message right away, as Message > Schedule message does; see
 turbomost ctl scheduled [--server HOST]
 ```
 
-Lists the scheduled messages of each server: time, channel, who sends it, any
-error, and the start of the text.
+Lists the scheduled messages of each server: time, channel, who sends it and
+its ID, any error, and the start of the text.
+
+### reschedule and unschedule
+
+```sh
+turbomost ctl reschedule ID [--at WHEN] [--text TEXT] [--server HOST]
+turbomost ctl unschedule ID [--server HOST]
+```
+
+`reschedule` moves a scheduled message to another time, gives it another text,
+or both; its files stay. `unschedule` deletes it, so it is never sent. `ID` is
+the one `scheduled` shows. Both work on the messages turbomost keeps and on
+those a server keeps, as View > Scheduled messages does. A message that is
+being sent at that moment cannot be changed.
+
+Do not edit `~/.local/share/turbomost/scheduled.json` by hand: these commands
+change it under its lock and set the timer again.
 
 ## Exit codes
 

@@ -50,7 +50,10 @@ in its thread, a link to a channel or a person writes in the channel.
 ```sh
 turbomost ctl schedule TARGET --at "tomorrow 09:00" < message.md
 turbomost ctl schedule TARGET --at "18.12 06:10" --file report.pdf < message.md
-turbomost ctl scheduled
+turbomost ctl scheduled                                   # with their IDs
+turbomost ctl reschedule ID --at "18.12 06:55"            # another time
+turbomost ctl reschedule ID --text "new text"             # another text
+turbomost ctl unschedule ID                               # never sent
 ```
 
 `--at` takes `HH:MM`, `tomorrow HH:MM`, `DD.MM HH:MM`, `YYYY-MM-DD HH:MM`, `+15m`,
@@ -58,6 +61,10 @@ turbomost ctl scheduled
 schedule only when the user asked for it, and tell them the time and the
 conversation. They can change or delete it in turbomost under View > Scheduled
 messages.
+
+To change or delete a scheduled message, use `reschedule` or `unschedule` with
+the ID from `scheduled`. Never edit the files of turbomost under
+`~/.local/share/turbomost/` or `~/.config/turbomost/` yourself.
 
 ## Errors
 

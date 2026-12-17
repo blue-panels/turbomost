@@ -17,10 +17,13 @@
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* As it is compared: in small letters, with no "/" at its end; "https://" may be left out. */
 static char *
 servers_normal (const char *host)
 {
-    char *normal = g_ascii_strdown (host, -1);
+    g_autofree char *full = g_ascii_strncasecmp (host, "https://", 8) == 0 || strstr (host, "://") != NULL
+        ? g_strdup (host) : g_strconcat ("https://", host, (char *) NULL);
+    char *normal = g_ascii_strdown (full, -1);
     gsize len = strlen (normal);
 
     while (len > 0 && normal[len - 1] == '/')

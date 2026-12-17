@@ -26,7 +26,7 @@
     "  read TARGET [--limit N] [--files] [--json]\n"                                               \
     "  draft TARGET [--text TEXT]               (the text, else from stdin)\n"                     \
     "  schedule TARGET --at WHEN [--file PATH]... [--text TEXT]\n"                                 \
-    "  scheduled [--server HOST]                (with their IDs)\n"                                 \
+    "  scheduled [--server HOST] [--json]       (with their IDs; JSON with the whole text)\n"      \
     "  reschedule ID [--at WHEN] [--text TEXT] [--server HOST]\n"                                \
     "  unschedule ID [--server HOST]\n"                                                          \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
@@ -180,6 +180,20 @@ ctl_server_of_link (GUri *link)
         }
     }
     return g_strdup (found);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The address of a server for links to it: with no "/" at its end */
+static char *
+ctl_link_base (const char *host)
+{
+    char *base = g_strdup (host);
+    gsize length = strlen (base);
+
+    while (length != 0 && base[length - 1] == '/')
+        base[--length] = '\0';
+    return base;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -601,7 +615,9 @@ ctl_read (const ctl_target_t *target, const char *text, const char *server, cons
         return 0;
     }
 
-    ctl_print ("# %s · %s%s\n\n", name, target->host, target->root_id != NULL ? " · thread" : "");
+    g_autofree char *base = ctl_link_base (target->host);
+
+    ctl_print ("# %s · %s%s\n\n", name, base, target->root_id != NULL ? " · thread" : "");
     for (guint i = 0; i < posts->len; i++)
     {
         const post_t *post = g_ptr_array_index (posts, i);
@@ -612,7 +628,7 @@ ctl_read (const ctl_target_t *target, const char *text, const char *server, cons
         // In a channel the replies of threads lead to their thread.
         if (target->root_id == NULL && post->root_id != NULL)
             ctl_print ("%s %s (reply in the thread %s/_redirect/pl/%s)\n", author != NULL ? author : "?", when,
-                    target->host, post->root_id);
+                    base, post->root_id);
         else
             ctl_print ("%s %s\n", author != NULL ? author : "?", when);
         if (*whole != '\0')
@@ -883,17 +899,60 @@ ctl_channel_name (const ctl_target_t *target, GHashTable *names, const char *id)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* One scheduled message: a line and the start of its text, or with @json an object with all of it */
 static void
-ctl_print_scheduled (const ctl_target_t *target, GHashTable *names, const char *id, gint64 at_ms,
-                     const char *channel_id, const char *message, const char *error, const char *who)
+ctl_print_scheduled (const ctl_target_t *target, GHashTable *names, JsonBuilder *json, const char *id, gint64 at_ms,
+                     const char *channel_id, const char *root_id, const char *message, const char *error,
+                     const char *who)
 {
     g_autofree char *when = ctl_time (at_ms);
-    g_autofree char *line = g_utf8_validate (message, -1, NULL)
-        ? g_utf8_substring (message, 0, MIN (80, g_utf8_strlen (message, -1))) : g_strdup ("?");
 
-    g_strdelimit (line, "\n\t", ' ');
-    ctl_print ("%s  %s  (%s, id %s)%s%s\n  %s\n", when, ctl_channel_name (target, names, channel_id), who,
-               id != NULL ? id : "?", error != NULL ? "  ! " : "", error != NULL ? error : "", line);
+    if (json != NULL)
+    {
+        g_autofree char *base = ctl_link_base (target->host);
+
+        json_builder_begin_object (json);
+        json_builder_set_member_name (json, "id");
+        json_builder_add_string_value (json, id);
+        json_builder_set_member_name (json, "server");
+        json_builder_add_string_value (json, base);
+        json_builder_set_member_name (json, "sender");
+        json_builder_add_string_value (json, who);
+        json_builder_set_member_name (json, "at");
+        json_builder_add_int_value (json, at_ms);
+        json_builder_set_member_name (json, "time");
+        json_builder_add_string_value (json, when);
+        json_builder_set_member_name (json, "channel_id");
+        json_builder_add_string_value (json, channel_id);
+        json_builder_set_member_name (json, "channel");
+        json_builder_add_string_value (json, ctl_channel_name (target, names, channel_id));
+        if (root_id != NULL && *root_id != '\0')
+        {
+            g_autofree char *link = g_strdup_printf ("%s/_redirect/pl/%s", base, root_id);
+
+            json_builder_set_member_name (json, "root_id");
+            json_builder_add_string_value (json, root_id);
+            json_builder_set_member_name (json, "thread");
+            json_builder_add_string_value (json, link);
+        }
+        if (error != NULL)
+        {
+            json_builder_set_member_name (json, "error");
+            json_builder_add_string_value (json, error);
+        }
+        json_builder_set_member_name (json, "text");
+        json_builder_add_string_value (json, message);
+        json_builder_end_object (json);
+        return;
+    }
+    {
+        g_autofree char *line = g_utf8_validate (message, -1, NULL)
+            ? g_utf8_substring (message, 0, MIN (80, g_utf8_strlen (message, -1))) : g_strdup ("?");
+
+        g_strdelimit (line, "\n\t", ' ');
+        ctl_print ("%s  %s  (%s, id %s)%s%s\n  %s\n", when, ctl_channel_name (target, names, channel_id), who,
+                   id != NULL ? id : "?", error != NULL ? "  ! " : "", error != NULL ? error : "", line);
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -939,8 +998,9 @@ ctl_server_scheduled (const ctl_target_t *target, int *failed)
 /* --------------------------------------------------------------------------------------------- */
 
 static int
-ctl_scheduled (const char *server)
+ctl_scheduled (const char *server, gboolean json)
 {
+    g_autoptr (JsonBuilder) builder = json ? json_builder_new () : NULL;
     g_autoptr (GPtrArray) servers = servers_load ();
     g_autoptr (GPtrArray) local = scheduled_queue_read ();
     gboolean matched = FALSE;
@@ -949,6 +1009,8 @@ ctl_scheduled (const char *server)
     // Some missing is a failure: an empty list is not to be taken for it.
     if (local == NULL)
         failed += ctl_fail ("the queue of the scheduled messages could not be read");
+    if (builder != NULL)
+        json_builder_begin_array (builder);
 
     for (guint k = 0; k < servers->len; k++)
     {
@@ -960,13 +1022,19 @@ ctl_scheduled (const char *server)
         matched = TRUE;
         target.host = g_strdup (g_ptr_array_index (servers, k));
         target.token = servers_token_file (target.host);
-        printf ("# %s\n", target.host);
+        if (builder == NULL)
+        {
+            g_autofree char *base = ctl_link_base (target.host);
+
+            printf ("# %s\n", base);
+        }
         for (guint i = 0; local != NULL && i < local->len; i++)
         {
             const scheduled_t *s = g_ptr_array_index (local, i);
 
             if (servers_same (s->host, target.host))
-                ctl_print_scheduled (&target, names, s->id, s->at_ms, s->channel_id, s->message, s->error, "turbomost");
+                ctl_print_scheduled (&target, names, builder, s->id, s->at_ms, s->channel_id, s->root_id, s->message,
+                                     s->error, "turbomost");
         }
         switch (ctl_server_schedules (&target))
         {
@@ -982,8 +1050,9 @@ ctl_scheduled (const char *server)
                 JsonObject *each = g_ptr_array_index (posts, i);
                 const char *error = mm_json_string (each, "error_code");
 
-                ctl_print_scheduled (&target, names, mm_json_string (each, "id"), mm_json_integer (each, "scheduled_at"),
-                                     mm_json_string (each, "channel_id"),
+                ctl_print_scheduled (&target, names, builder, mm_json_string (each, "id"),
+                                     mm_json_integer (each, "scheduled_at"), mm_json_string (each, "channel_id"),
+                                     mm_json_string (each, "root_id"),
                                      mm_json_string (each, "message") != NULL ? mm_json_string (each, "message") : "",
                                      error != NULL && *error != '\0' ? error : NULL, "server");
             }
@@ -996,6 +1065,19 @@ ctl_scheduled (const char *server)
     }
     if (server != NULL && !matched)
         return ctl_fail ("turbomost is not signed in to %s", server);
+    if (builder != NULL)
+    {
+        g_autoptr (JsonGenerator) generator = json_generator_new ();
+        g_autoptr (JsonNode) root = NULL;
+        g_autofree char *out = NULL;
+
+        json_builder_end_array (builder);
+        root = json_builder_get_root (builder);
+        json_generator_set_root (generator, root);
+        json_generator_set_pretty (generator, TRUE);
+        out = json_generator_to_data (generator, NULL);
+        printf ("%s\n", out);
+    }
     return failed != 0 ? 1 : 0;
 }
 
@@ -1181,7 +1263,7 @@ ctl_main (int argc, char **argv)
         const gboolean reschedule = strcmp (command, "reschedule") == 0;
         const gboolean unschedule = strcmp (command, "unschedule") == 0;
         const char *wrong = (limit >= 0 && !read) ? "--limit" : (files && !read) ? "--files"
-            : (json && !read) ? "--json" : (text != NULL && !draft && !schedule && !reschedule) ? "--text"
+            : (json && !read && !scheduled) ? "--json" : (text != NULL && !draft && !schedule && !reschedule) ? "--text"
             : (at != NULL && !schedule && !reschedule) ? "--at" : (paths != NULL && !schedule) ? "--file"
             : (team != NULL && (scheduled || reschedule || unschedule)) ? "--team" : NULL;
 
@@ -1211,7 +1293,7 @@ ctl_main (int argc, char **argv)
     if (ctl_headless == NULL)
         return ctl_fail ("turbomost needs a supported libcurl");
     if (strcmp (command, "scheduled") == 0)
-        code = ctl_scheduled (server);
+        code = ctl_scheduled (server, json);
     else if (strcmp (command, "reschedule") == 0 || strcmp (command, "unschedule") == 0)
         code = ctl_change_scheduled (argv[2], server, at, text, strcmp (command, "unschedule") == 0);
     else if (strcmp (command, "read") != 0 && strcmp (command, "draft") != 0 && strcmp (command, "schedule") != 0)

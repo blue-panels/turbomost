@@ -110,7 +110,8 @@ mm_request_test = executable('mm-request-test', 'mm-request.c', '../src/mm/api.c
 test('mm-request', mm_request_test)
 
 test('fuzzy', executable('fuzzy-test', 'fuzzy.c', '../src/fuzzy.c', dependencies: libmc_dep))
-test('ctl', executable('ctl-test', 'ctl.c', '../src/ctl-when.c', '../src/drafts.c', dependencies: libmc_dep))
+test('ctl', executable('ctl-test', 'ctl.c', '../src/ctl-when.c', '../src/drafts.c', '../src/servers.c',
+    '../src/net/http-file.c', dependencies: libmc_dep))
 test('scheduled-queue', executable('scheduled-queue-test', 'scheduled-queue.c', '../src/scheduled-queue.c',
     '../src/model.c', dependencies: [libmc_dep, json_glib]))
 

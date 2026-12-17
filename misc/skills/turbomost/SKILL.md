@@ -51,6 +51,7 @@ in its thread, a link to a channel or a person writes in the channel.
 turbomost ctl schedule TARGET --at "tomorrow 09:00" < message.md
 turbomost ctl schedule TARGET --at "18.12 06:10" --file report.pdf < message.md
 turbomost ctl scheduled                                   # with their IDs
+turbomost ctl scheduled --json                            # with the whole text
 turbomost ctl reschedule ID --at "18.12 06:55"            # another time
 turbomost ctl reschedule ID --text "new text"             # another text
 turbomost ctl unschedule ID                               # never sent

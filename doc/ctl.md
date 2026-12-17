@@ -29,7 +29,7 @@ Like the web client, `@user` opens the direct conversation with that person,
 which creates it if you have never written to them.
 
 For `~channel` and `@user`, `--server HOST` chooses the server (the main one
-by default), and `--team NAME` the team when several teams have a channel with
+by default; `https://` may be left out), and `--team NAME` the team when several teams have a channel with
 that name.
 
 ## Commands
@@ -80,11 +80,13 @@ Schedules a message right away, as Message > Schedule message does; see
 ### scheduled
 
 ```sh
-turbomost ctl scheduled [--server HOST]
+turbomost ctl scheduled [--server HOST] [--json]
 ```
 
 Lists the scheduled messages of each server: time, channel, who sends it and
-its ID, any error, and the start of the text.
+its ID, any error, and the start of the text. With `--json` it prints a JSON
+array with the whole text of each, its time in milliseconds and as text, and
+the link to its thread if it goes to one.
 
 ### reschedule and unschedule
 

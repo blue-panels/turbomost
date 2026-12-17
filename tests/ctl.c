@@ -1,4 +1,4 @@
-/* turbomost: the time of turbomost ctl schedule --at, the links it takes and the replies it prepares. GPL-3.0-or-later, see COPYING. */
+/* turbomost: the time of turbomost ctl schedule --at, the links and servers it takes and the replies it prepares. GPL-3.0-or-later, see COPYING. */
 
 #include <config.h>
 
@@ -6,6 +6,7 @@
 
 #include "src/ctl.h"
 #include "src/drafts.h"
+#include "src/servers.h"
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -74,6 +75,12 @@ main (void)
             g_assert_cmpstr (named, ==, links[i].named);
         }
     }
+
+    // --server as people write it: with or with no https://, any letters, a "/" at the end
+    g_assert_true (servers_same ("https://Chat.example.com/", "chat.example.com"));
+    g_assert_true (servers_same ("https://chat.example.com/mm", "CHAT.example.com/mm/"));
+    g_assert_false (servers_same ("https://chat.example.com/mm", "chat.example.com"));
+    g_assert_false (servers_same ("https://chat.example.com", "http://chat.example.com"));
 
     // A reply prepared for a thread, apart from one for its channel
     g_setenv ("XDG_DATA_HOME", home, TRUE);

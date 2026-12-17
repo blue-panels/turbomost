@@ -1,0 +1,1031 @@
+/* turbomost: turbomost ctl, the conversations from the command line. GPL-3.0-or-later, see COPYING. */
+
+#include <config.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include <glib/gstdio.h>
+
+#include "lib/global.h"
+#include "lib/mcconfig.h"
+
+#include "attachment.h"
+#include "ctl.h"
+#include "drafts.h"
+#include "headless.h"
+#include "mm/api.h"
+#include "mm/json.h"
+#include "net/http-body.h"
+#include "scheduled-queue.h"
+#include "servers.h"
+
+#define CTL_LIMIT 30  // the messages of a channel read at once
+#define CTL_USAGE                                                                                  \
+    "Usage: turbomost ctl COMMAND ...\n"                                                           \
+    "  read TARGET [--limit N] [--files] [--json]\n"                                               \
+    "  draft TARGET [--text TEXT]               (the text, else from stdin)\n"                     \
+    "  schedule TARGET --at WHEN [--file PATH]... [--text TEXT]\n"                                 \
+    "  scheduled [--server HOST]\n"                                                                       \
+    "TARGET: https://host/team/pl/POST_ID (its thread), ~channel or @user [--server HOST] [--team NAME]\n" \
+    "WHEN: HH:MM, DD.MM HH:MM, DD.MM.YYYY HH:MM, YYYY-MM-DD HH:MM, tomorrow HH:MM, +15m, +2h, +1d\n"
+
+/* Where a command reads or writes */
+typedef struct
+{
+    char *host;
+    char *token;
+    char *channel_id;
+    char *root_id;  // of the thread, NULL for the channel
+    char *title;    // "~it-office", "@anna"
+} ctl_target_t;
+
+static headless_t *ctl_headless = NULL;
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+ctl_target_free (ctl_target_t *target)
+{
+    g_free (target->host);
+    g_free (target->token);
+    g_free (target->channel_id);
+    g_free (target->root_id);
+    g_free (target->title);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+ctl_fail (const char *format, ...) G_GNUC_PRINTF (1, 2);
+
+static int
+ctl_fail (const char *format, ...)
+{
+    va_list args;
+
+    fputs ("turbomost ctl: ", stderr);
+    va_start (args, format);
+    vfprintf (stderr, format, args);
+    va_end (args);
+    fputc ('\n', stderr);
+    return 1;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Text that comes from the server, as other people wrote it, printed with no control characters
+   but the line ends and tabs: an escape sequence of a message is not to drive the terminal. */
+static void
+ctl_print (const char *format, ...) G_GNUC_PRINTF (1, 2);
+
+static void
+ctl_print (const char *format, ...)
+{
+    va_list args;
+    g_autofree char *text = NULL;
+    g_autoptr (GString) clean = g_string_new (NULL);
+
+    va_start (args, format);
+    text = g_strdup_vprintf (format, args);
+    va_end (args);
+    if (!g_utf8_validate (text, -1, NULL))
+    {
+        char *valid = g_utf8_make_valid (text, -1);
+
+        g_free (text);
+        text = valid;
+    }
+    for (const char *p = text; *p != '\0'; p = g_utf8_next_char (p))
+    {
+        const gunichar c = g_utf8_get_char (p);
+
+        if (c == '\n' || c == '\t' || (!g_unichar_iscntrl (c) && g_unichar_type (c) != G_UNICODE_FORMAT)
+            || c == 0x200D)  // the joiner of emoji
+            g_string_append_unichar (clean, c);
+    }
+    fputs (clean->str, stdout);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The JSON of a request to the target's server; NULL with the reason told */
+static JsonParser *
+ctl_call (const ctl_target_t *target, const char *method, const char *path, const char *body)
+{
+    g_autofree char *why = NULL;
+    gboolean passing;
+    JsonParser *parser = headless_call (
+        ctl_headless, mm_api_request_new (target->host, target->token, method, path, body, NULL), &why, &passing);
+
+    if (parser == NULL)
+        (void) ctl_fail ("%s %s: %s", method, path, why != NULL ? why : "failed");
+    return parser;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static JsonObject *
+ctl_object (JsonParser *parser)
+{
+    JsonNode *root = parser != NULL ? json_parser_get_root (parser) : NULL;
+
+    return root != NULL && JSON_NODE_HOLDS_OBJECT (root) ? json_node_get_object (root) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static JsonArray *
+ctl_array (JsonParser *parser)
+{
+    JsonNode *root = parser != NULL ? json_parser_get_root (parser) : NULL;
+
+    return root != NULL && JSON_NODE_HOLDS_ARRAY (root) ? json_node_get_array (root) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The server signed in to that a link is of: the longest base the link is in */
+static char *
+ctl_server_of_link (GUri *link)
+{
+    g_autoptr (GPtrArray) servers = servers_load ();
+    const char *found = NULL;
+    gsize found_length = 0;
+
+    for (guint i = 0; i < servers->len; i++)
+    {
+        const char *host = g_ptr_array_index (servers, i);
+        g_autoptr (GUri) uri = g_uri_parse (host, G_URI_FLAGS_NONE, NULL);
+        g_autofree char *base = NULL;
+        gsize length;
+
+        if (uri == NULL || g_uri_get_host (uri) == NULL
+            || g_ascii_strcasecmp (g_uri_get_host (uri), g_uri_get_host (link)) != 0
+            || g_uri_get_port (uri) != g_uri_get_port (link))
+            continue;
+        base = g_strdup (g_uri_get_path (uri));
+        length = strlen (base);
+        while (length != 0 && base[length - 1] == '/')
+            base[--length] = '\0';
+        if (strncmp (g_uri_get_path (link), base, length) != 0 || g_uri_get_path (link)[length] != '/')
+            continue;
+        if (found == NULL || length > found_length)
+        {
+            found = host;
+            found_length = length;
+        }
+    }
+    return g_strdup (found);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The server asked for, else the main one */
+static char *
+ctl_server (const char *asked)
+{
+    g_autoptr (GPtrArray) servers = servers_load ();
+
+    if (asked == NULL)
+        return servers->len != 0 ? g_strdup (g_ptr_array_index (servers, 0)) : NULL;
+    for (guint i = 0; i < servers->len; i++)
+        if (servers_same (g_ptr_array_index (servers, i), asked))
+            return g_strdup (g_ptr_array_index (servers, i));
+    return NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The channel, and the thread, a target names; FALSE with the reason told */
+static gboolean
+ctl_resolve (const char *text, const char *server, const char *team, ctl_target_t *target)
+{
+    memset (target, 0, sizeof (*target));
+    if (g_str_has_prefix (text, "https://"))
+    {
+        g_autoptr (GUri) link = g_uri_parse (text, G_URI_FLAGS_NONE, NULL);
+        g_auto (GStrv) parts = link != NULL ? g_strsplit (g_uri_get_path (link), "/", -1) : NULL;
+        guint count = parts != NULL ? g_strv_length (parts) : 0;
+        g_autoptr (JsonParser) post = NULL;
+        g_autofree char *path = NULL;
+        const char *id, *root;
+
+        if (count != 0 && *parts[count - 1] == '\0')
+            count--;
+        if (count < 2 || strcmp (parts[count - 2], "pl") != 0)
+            return ctl_fail ("%s is not a link to a message (https://host/team/pl/ID)", text) == 0;
+        target->host = ctl_server_of_link (link);
+        if (target->host == NULL)
+            return ctl_fail ("%s is not of a server turbomost is signed in to", text) == 0;
+        target->token = servers_token_file (target->host);
+        path = g_strdup_printf ("/posts/%s", parts[count - 1]);
+        post = ctl_call (target, "GET", path, NULL);
+        if (ctl_object (post) == NULL)
+            return FALSE;
+        id = mm_json_string (ctl_object (post), "id");
+        root = mm_json_string (ctl_object (post), "root_id");
+        target->channel_id = g_strdup (mm_json_string (ctl_object (post), "channel_id"));
+        target->root_id = g_strdup (root != NULL && *root != '\0' ? root : id);
+        return target->channel_id != NULL && target->root_id != NULL;
+    }
+
+    target->host = ctl_server (server);
+    if (target->host == NULL)
+        return ctl_fail (server != NULL ? "turbomost is not signed in to %s" : "turbomost is signed in to no server%s",
+                         server != NULL ? server : "")
+            == 0;
+    target->token = servers_token_file (target->host);
+    target->title = g_strdup (text);
+
+    if (*text == '~' && text[1] != '\0')
+    {
+        g_autoptr (JsonParser) teams = ctl_call (target, "GET", "/users/me/teams", NULL);
+        JsonArray *array = ctl_array (teams);
+        g_autoptr (GString) found_in = g_string_new (NULL);  // the teams that have one of the name
+
+        // In each team, or in the one named: one of the name in two teams is not guessed between.
+        for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+        {
+            JsonObject *each = json_array_get_object_element (array, i);
+            const char *id = mm_json_string (each, "id");
+            g_autofree char *team_part = NULL;
+            g_autofree char *name_part = NULL;
+            g_autofree char *path = NULL;
+            g_autoptr (JsonParser) channel = NULL;
+
+            if (id == NULL || (team != NULL && g_strcmp0 (mm_json_string (each, "name"), team) != 0
+                               && g_strcmp0 (mm_json_string (each, "display_name"), team) != 0))
+                continue;
+            team_part = g_uri_escape_string (id, NULL, FALSE);
+            name_part = g_uri_escape_string (text + 1, NULL, FALSE);
+            path = g_strdup_printf ("/teams/%s/channels/name/%s", team_part, name_part);
+            // Only "not found" lets it look on: a team not looked into may have one of the name.
+            {
+                http_response_t *response = headless_request (
+                    ctl_headless, mm_api_request_new (target->host, target->token, "GET", path, NULL, NULL));
+                const gboolean none = response != NULL && response->state == HTTP_STATE_COMPLETE
+                    && response->status == 404;
+
+                if (!none)
+                    channel = response != NULL ? mm_json_response (response, NULL) : NULL;
+                if (!none && channel == NULL)
+                {
+                    g_autofree char *summary = response != NULL ? mm_api_response_summary (response) : NULL;
+
+                    g_clear_pointer (&response, http_response_free);
+                    return ctl_fail ("%s: %s", path, summary != NULL ? summary : "no answer") == 0;
+                }
+                g_clear_pointer (&response, http_response_free);
+            }
+            if (ctl_object (channel) != NULL && mm_json_string (ctl_object (channel), "id") != NULL)
+            {
+                g_string_append_printf (found_in, "%s%s", found_in->len != 0 ? ", " : "",
+                                        mm_json_string (each, "name") != NULL ? mm_json_string (each, "name") : id);
+                if (target->channel_id == NULL)
+                    target->channel_id = g_strdup (mm_json_string (ctl_object (channel), "id"));
+            }
+        }
+        if (strchr (found_in->str, ',') != NULL)
+            return ctl_fail ("%s is in more than one team (%s): give --team", text, found_in->str) == 0;
+        if (target->channel_id != NULL)
+            return TRUE;
+        return array != NULL && ctl_fail ("there is no channel %s%s%s", text, team != NULL ? " in " : "",
+                                          team != NULL ? team : "") == 0;
+    }
+    if (*text == '@' && text[1] != '\0')
+    {
+        g_autofree char *name = g_uri_escape_string (text + 1, NULL, FALSE);
+        g_autofree char *path = g_strdup_printf ("/users/username/%s", name);
+        g_autoptr (JsonParser) user = ctl_call (target, "GET", path, NULL);
+        g_autoptr (JsonParser) me = user != NULL ? ctl_call (target, "GET", "/users/me", NULL) : NULL;
+        g_autofree char *body = NULL;
+        g_autoptr (JsonParser) direct = NULL;
+
+        if (ctl_object (user) == NULL || ctl_object (me) == NULL)
+            return FALSE;
+        body = mm_json_direct_body (mm_json_string (ctl_object (me), "id"), mm_json_string (ctl_object (user), "id"));
+        direct = ctl_call (target, "POST", "/channels/direct", body);
+        if (ctl_object (direct) == NULL)
+            return FALSE;
+        target->channel_id = g_strdup (mm_json_string (ctl_object (direct), "id"));
+        return target->channel_id != NULL;
+    }
+    return ctl_fail ("%s: a link to a message, ~channel or @user", text) == 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The name of a channel as people know it: its display name, or @someone for a conversation with a
+   person, which has none */
+static char *
+ctl_channel_title (const ctl_target_t *target, JsonObject *channel)
+{
+    const char *display = channel != NULL ? mm_json_string (channel, "display_name") : NULL;
+    const char *name = channel != NULL ? mm_json_string (channel, "name") : NULL;
+    const char *type = channel != NULL ? mm_json_string (channel, "type") : NULL;
+
+    if (display != NULL && *display != '\0')
+        return g_strdup (display);
+    if (g_strcmp0 (type, "D") == 0 && name != NULL && strstr (name, "__") != NULL)
+    {
+        g_auto (GStrv) ids = g_strsplit (name, "__", 2);
+        g_autoptr (JsonParser) me = ctl_call (target, "GET", "/users/me", NULL);
+        const char *mine = ctl_object (me) != NULL ? mm_json_string (ctl_object (me), "id") : NULL;
+        // The other one, or oneself in the conversation with oneself
+        const char *other = g_strcmp0 (ids[0], mine) == 0 ? ids[1] : ids[0];
+        g_autofree char *path = g_strdup_printf ("/users/%s", other);
+        g_autoptr (JsonParser) user = ctl_call (target, "GET", path, NULL);
+        const char *username = ctl_object (user) != NULL ? mm_json_string (ctl_object (user), "username") : NULL;
+
+        if (username != NULL)
+            return g_strdup_printf ("@%s", username);
+    }
+    return g_strdup (name != NULL ? name : "?");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* "Mikhail D. (@mikhail)" of each ID */
+static GHashTable *
+ctl_people (const ctl_target_t *target, const GPtrArray *posts)
+{
+    GHashTable *names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
+    g_autofree char *body = NULL;
+    g_autoptr (JsonParser) users = NULL;
+    JsonArray *array;
+
+    for (guint i = 0; i < posts->len; i++)
+    {
+        const post_t *post = g_ptr_array_index ((GPtrArray *) posts, i);
+
+        if (post->user_id != NULL && !g_hash_table_contains (names, post->user_id))
+        {
+            g_hash_table_insert (names, g_strdup (post->user_id), g_strdup (post->user_id));
+            g_ptr_array_add (ids, g_strdup (post->user_id));
+        }
+    }
+    if (ids->len == 0)
+        return names;
+    body = mm_json_ids_body (ids);
+    users = ctl_call (target, "POST", "/users/ids", body);
+    array = ctl_array (users);
+    for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+    {
+        JsonObject *user = json_array_get_object_element (array, i);
+        const char *id = mm_json_string (user, "id");
+        const char *name = mm_json_string (user, "username");
+        const char *first = mm_json_string (user, "first_name");
+        const char *last = mm_json_string (user, "last_name");
+        g_autofree char *full = g_strstrip (g_strdup_printf ("%s %s", first != NULL ? first : "", last != NULL ? last : ""));
+
+        if (id == NULL || name == NULL)
+            continue;
+        g_hash_table_replace (names, g_strdup (id),
+                              *full != '\0' ? g_strdup_printf ("%s (@%s)", full, name) : g_strdup_printf ("@%s", name));
+    }
+    return names;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static gint
+ctl_post_order (gconstpointer a, gconstpointer b)
+{
+    const post_t *one = *(const post_t *const *) a;
+    const post_t *other = *(const post_t *const *) b;
+
+    return one->time_ms < other->time_ms ? -1 : one->time_ms > other->time_ms ? 1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A file of a message in the cache of turbomost, as the screen keeps them; NULL if it did not come */
+static char *
+ctl_download (const ctl_target_t *target, const post_file_t *file)
+{
+    g_autofree char *path = attachment_cache_path (file);
+    g_autofree char *where = NULL;
+    http_response_t *response;
+    gboolean saved;
+
+    if (path == NULL)
+        return NULL;
+    if (g_file_test (path, G_FILE_TEST_EXISTS))
+        return g_steal_pointer (&path);
+    where = g_strdup_printf ("/files/%s", file->id);
+    response = headless_request (ctl_headless, mm_api_file_request (target->host, target->token, where, NULL, NULL));
+    saved = response != NULL && response->state == HTTP_STATE_COMPLETE && response->status >= 200
+        && response->status < 300 && http_body_save (response->body, path, TRUE, NULL);
+    g_clear_pointer (&response, http_response_free);
+    return saved ? g_steal_pointer (&path) : NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+ctl_size (gint64 size)
+{
+    return size >= 1024 * 1024 ? g_strdup_printf ("%.1f MB", (double) size / 1024 / 1024)
+        : size >= 1024         ? g_strdup_printf ("%.0f kB", (double) size / 1024)
+                               : g_strdup_printf ("%" G_GINT64_FORMAT " bytes", size);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+ctl_time (gint64 ms)
+{
+    g_autoptr (GDateTime) utc = g_date_time_new_from_unix_utc (ms / 1000);
+    g_autoptr (GDateTime) local = g_date_time_to_local (utc);
+
+    return g_date_time_format (local, "%d.%m %H:%M");
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+ctl_read (const ctl_target_t *target, const char *text, const char *server, const char *team, int limit,
+          gboolean files, gboolean json)
+{
+    g_autofree char *path = target->root_id != NULL
+        ? g_strdup_printf ("/posts/%s/thread", target->root_id)
+        : g_strdup_printf ("/channels/%s/posts?page=0&per_page=%d", target->channel_id, limit);
+    g_autofree char *channel_path = g_strdup_printf ("/channels/%s", target->channel_id);
+    g_autoptr (JsonParser) answer = ctl_call (target, "GET", path, NULL);
+    g_autoptr (JsonParser) channel = answer != NULL ? ctl_call (target, "GET", channel_path, NULL) : NULL;
+    g_autoptr (GPtrArray) posts = NULL;
+    g_autoptr (GHashTable) people = NULL;
+    g_autoptr (GError) error = NULL;
+    g_autofree char *name = NULL;
+    guint missing = 0;  // files asked for that did not come
+
+    if (answer == NULL)
+        return 1;
+    posts = mm_json_posts (json_parser_get_root (answer), &error);
+    if (posts == NULL)
+        return ctl_fail ("%s: %s", path, error != NULL ? error->message : "not understood");
+    g_ptr_array_sort (posts, ctl_post_order);
+    people = ctl_people (target, posts);
+    name = ctl_object (channel) != NULL ? ctl_channel_title (target, ctl_object (channel)) : g_strdup (target->channel_id);
+
+    if (json)
+    {
+        g_autoptr (JsonBuilder) builder = json_builder_new ();
+        g_autoptr (JsonGenerator) generator = json_generator_new ();
+        g_autoptr (JsonNode) root = NULL;
+        g_autofree char *out = NULL;
+
+        json_builder_begin_object (builder);
+        json_builder_set_member_name (builder, "server");
+        json_builder_add_string_value (builder, target->host);
+        json_builder_set_member_name (builder, "channel_id");
+        json_builder_add_string_value (builder, target->channel_id);
+        json_builder_set_member_name (builder, "channel");
+        json_builder_add_string_value (builder, name);
+        if (target->root_id != NULL)
+        {
+            json_builder_set_member_name (builder, "root_id");
+            json_builder_add_string_value (builder, target->root_id);
+        }
+        json_builder_set_member_name (builder, "posts");
+        json_builder_begin_array (builder);
+        for (guint i = 0; i < posts->len; i++)
+        {
+            const post_t *post = g_ptr_array_index (posts, i);
+            g_autofree char *whole = post_whole_text (post);
+
+            json_builder_begin_object (builder);
+            json_builder_set_member_name (builder, "id");
+            json_builder_add_string_value (builder, post->id);
+            json_builder_set_member_name (builder, "author");
+            json_builder_add_string_value (builder, post->named ? post->author
+                                                                : g_hash_table_lookup (people, post->user_id));
+            json_builder_set_member_name (builder, "time");
+            json_builder_add_int_value (builder, post->time_ms);
+            if (post->root_id != NULL)
+            {
+                json_builder_set_member_name (builder, "root_id");
+                json_builder_add_string_value (builder, post->root_id);
+            }
+            json_builder_set_member_name (builder, "text");
+            json_builder_add_string_value (builder, whole);
+            json_builder_set_member_name (builder, "files");
+            json_builder_begin_array (builder);
+            for (guint j = 0; post->files != NULL && j < post->files->len; j++)
+            {
+                const post_file_t *file = g_ptr_array_index (post->files, j);
+                g_autofree char *local = files && file->id != NULL ? ctl_download (target, file) : NULL;
+
+                missing += files && local == NULL;
+                json_builder_begin_object (builder);
+                json_builder_set_member_name (builder, "name");
+                json_builder_add_string_value (builder, file->name);
+                json_builder_set_member_name (builder, "size");
+                json_builder_add_int_value (builder, file->size);
+                if (local != NULL)
+                {
+                    json_builder_set_member_name (builder, "path");
+                    json_builder_add_string_value (builder, local);
+                }
+                json_builder_end_object (builder);
+            }
+            json_builder_end_array (builder);
+            // Each one, as the server has them: the name and who
+            json_builder_set_member_name (builder, "reactions");
+            json_builder_begin_array (builder);
+            for (guint j = 0; post->reactions != NULL && j < post->reactions->len; j++)
+            {
+                const post_reaction_t *reaction = g_ptr_array_index (post->reactions, j);
+
+                json_builder_begin_object (builder);
+                json_builder_set_member_name (builder, "name");
+                json_builder_add_string_value (builder, reaction->name);
+                json_builder_set_member_name (builder, "user");
+                json_builder_add_string_value (builder, g_hash_table_lookup (people, reaction->user_id) != NULL
+                                                            ? g_hash_table_lookup (people, reaction->user_id)
+                                                            : reaction->user_id);
+                json_builder_end_object (builder);
+            }
+            json_builder_end_array (builder);
+            json_builder_end_object (builder);
+        }
+        json_builder_end_array (builder);
+        json_builder_end_object (builder);
+        root = json_builder_get_root (builder);
+        json_generator_set_root (generator, root);
+        json_generator_set_pretty (generator, TRUE);
+        out = json_generator_to_data (generator, NULL);
+        puts (out);
+        if (missing != 0)
+            return ctl_fail ("%u of the files did not come", missing);
+        return 0;
+    }
+
+    ctl_print ("# %s · %s%s\n\n", name, target->host, target->root_id != NULL ? " · thread" : "");
+    for (guint i = 0; i < posts->len; i++)
+    {
+        const post_t *post = g_ptr_array_index (posts, i);
+        g_autofree char *when = ctl_time (post->time_ms);
+        g_autofree char *whole = post_whole_text (post);
+        const char *author = post->named ? post->author : g_hash_table_lookup (people, post->user_id);
+
+        // In a channel the replies of threads lead to their thread.
+        if (target->root_id == NULL && post->root_id != NULL)
+            ctl_print ("%s %s (reply in the thread %s/_redirect/pl/%s)\n", author != NULL ? author : "?", when,
+                    target->host, post->root_id);
+        else
+            ctl_print ("%s %s\n", author != NULL ? author : "?", when);
+        if (*whole != '\0')
+            ctl_print ("%s\n", whole);
+        for (guint j = 0; post->files != NULL && j < post->files->len; j++)
+        {
+            const post_file_t *file = g_ptr_array_index (post->files, j);
+            g_autofree char *size = ctl_size (file->size);
+            g_autofree char *local = files && file->id != NULL ? ctl_download (target, file) : NULL;
+
+            missing += files && local == NULL;
+            if (local != NULL)
+                ctl_print ("[file: %s, %s, %s]\n", file->name, size, local);
+            else
+                ctl_print ("[file: %s, %s%s]\n", file->name, size, files ? ", not downloaded" : "");
+        }
+        if (post->reactions != NULL && post->reactions->len != 0)
+        {
+            g_autoptr (GString) line = g_string_new ("[reactions:");
+            g_autoptr (GHashTable) counts = g_hash_table_new (g_str_hash, g_str_equal);
+            g_autoptr (GPtrArray) order = g_ptr_array_new ();
+
+            for (guint j = 0; j < post->reactions->len; j++)
+            {
+                const post_reaction_t *reaction = g_ptr_array_index (post->reactions, j);
+                const gpointer found = g_hash_table_lookup (counts, reaction->name);
+                const guint count = GPOINTER_TO_UINT (found);
+
+                if (count == 0)
+                    g_ptr_array_add (order, reaction->name);
+                g_hash_table_insert (counts, reaction->name, GUINT_TO_POINTER (count + 1));
+            }
+            for (guint j = 0; j < order->len; j++)
+            {
+                const gpointer found = g_hash_table_lookup (counts, g_ptr_array_index (order, j));
+
+                g_string_append_printf (line, " :%s: %u", (const char *) g_ptr_array_index (order, j),
+                                        GPOINTER_TO_UINT (found));
+            }
+            ctl_print ("%s]\n", line->str);
+        }
+        putchar ('\n');
+    }
+    // As it was read, the server and the team chosen too, each quoted for the shell
+    {
+        g_autofree char *quoted = g_shell_quote (text);
+        g_autofree char *quoted_server = server != NULL && *text != 'h' ? g_shell_quote (server) : NULL;
+        g_autofree char *quoted_team = team != NULL && *text == '~' ? g_shell_quote (team) : NULL;
+
+        ctl_print ("Reply: turbomost ctl draft %s%s%s%s%s\n", quoted, quoted_server != NULL ? " --server " : "",
+                   quoted_server != NULL ? quoted_server : "", quoted_team != NULL ? " --team " : "",
+                   quoted_team != NULL ? quoted_team : "");
+    }
+    if (missing != 0)
+        return ctl_fail ("%u of the files did not come", missing);
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The text of the message: --text, else what comes on stdin */
+static char *
+ctl_text (const char *given)
+{
+    g_autoptr (GString) text = g_string_new (given);
+    char buffer[4096];
+    size_t n;
+
+    if (given == NULL)
+    {
+        while ((n = fread (buffer, 1, sizeof (buffer), stdin)) > 0)
+            g_string_append_len (text, buffer, (gssize) n);
+        // A part is not the text: it is not sent or kept.
+        if (ferror (stdin))
+        {
+            (void) ctl_fail ("stdin could not be read");
+            return NULL;
+        }
+    }
+    // The line end of a file is not a line of the message.
+    while (text->len != 0 && (text->str[text->len - 1] == '\n' || text->str[text->len - 1] == '\r'))
+        g_string_truncate (text, text->len - 1);
+    if (!g_utf8_validate (text->str, (gssize) text->len, NULL))
+    {
+        (void) ctl_fail ("the text is not UTF-8");
+        return NULL;
+    }
+    return g_string_free (g_steal_pointer (&text), FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+ctl_draft (const ctl_target_t *target, const char *given)
+{
+    g_autofree char *text = ctl_text (given);
+    g_autofree char *path = NULL;
+
+    if (text == NULL)
+        return 1;
+    if (*text == '\0')
+        return ctl_fail ("there is no text: give --text or write it to stdin");
+    if (!drafts_put (target->host, target->channel_id, target->root_id, text))
+        return ctl_fail ("the reply could not be written");
+    path = drafts_path (target->host, target->channel_id, target->root_id);
+    printf ("Prepared: %s\nturbomost puts it in the composer when you open the %s.\n", path,
+            target->root_id != NULL ? "thread" : "channel");
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+
+/* --------------------------------------------------------------------------------------------- */
+
+static char *
+ctl_schedule_body (const ctl_target_t *target, const char *text, const GPtrArray *ids, gint64 at_ms)
+{
+    g_autoptr (JsonBuilder) builder = json_builder_new ();
+    g_autoptr (JsonGenerator) generator = json_generator_new ();
+    g_autoptr (JsonNode) root = NULL;
+
+    json_builder_begin_object (builder);
+    json_builder_set_member_name (builder, "channel_id");
+    json_builder_add_string_value (builder, target->channel_id);
+    json_builder_set_member_name (builder, "root_id");
+    json_builder_add_string_value (builder, target->root_id != NULL ? target->root_id : "");
+    json_builder_set_member_name (builder, "message");
+    json_builder_add_string_value (builder, text);
+    json_builder_set_member_name (builder, "scheduled_at");
+    json_builder_add_int_value (builder, at_ms);
+    if (ids != NULL && ids->len != 0)
+    {
+        json_builder_set_member_name (builder, "file_ids");
+        json_builder_begin_array (builder);
+        for (guint i = 0; i < ids->len; i++)
+            json_builder_add_string_value (builder, g_ptr_array_index ((GPtrArray *) ids, i));
+        json_builder_end_array (builder);
+    }
+    json_builder_end_object (builder);
+    root = json_builder_get_root (builder);
+    json_generator_set_root (generator, root);
+    return json_generator_to_data (generator, NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Whether the server keeps scheduled messages itself: 1 yes, 0 no, -1 not known, the reason told */
+static int
+ctl_server_schedules (const ctl_target_t *target)
+{
+    g_autoptr (JsonParser) config = ctl_call (target, "GET", "/config/client?format=old", NULL);
+
+    if (ctl_object (config) == NULL)
+        return -1;
+    return g_strcmp0 (mm_json_string (ctl_object (config), "ScheduledPosts"), "true") == 0 ? 1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+ctl_schedule (const ctl_target_t *target, const char *when, char **paths, const char *given)
+{
+    g_autoptr (GDateTime) now = g_date_time_new_now_local ();
+    const gint64 at = when != NULL ? ctl_parse_when (when, now) : -1;
+    g_autofree char *text = NULL;
+    g_autoptr (GPtrArray) files = g_ptr_array_new_with_free_func (post_file_free);
+    g_autofree char *shown = NULL;
+    int remote;
+
+    if (when == NULL || at < 0)
+        return ctl_fail ("--at %s is not a time: HH:MM, DD.MM HH:MM, YYYY-MM-DD HH:MM, +15m, +2h, +1d, "
+                         "tomorrow HH:MM", when != NULL ? when : "");
+    if (at <= g_date_time_to_unix (now) * 1000)
+        return ctl_fail ("--at %s has passed", when);
+    text = ctl_text (given);
+    if (text == NULL)
+        return 1;
+    // A command of the server is not a message: it would be posted as text.
+    if (*text == '/')
+        return ctl_fail ("a command cannot be scheduled; put a space before a text that begins with /");
+    for (char **path = paths; path != NULL && *path != NULL; path++)
+    {
+        g_autoptr (GError) error = NULL;
+        post_file_t *file = attachment_read (*path, &error);
+
+        if (file == NULL)
+            return ctl_fail ("%s: %s", *path, error != NULL ? error->message : "not read");
+        g_ptr_array_add (files, file);
+    }
+    if (*text == '\0' && files->len == 0)
+        return ctl_fail ("there is nothing to send: give --text, --file or write the text to stdin");
+    shown = ctl_time (at);
+    // The text may have taken long to come: the time is looked at again.
+    if (at <= g_get_real_time () / 1000)
+        return ctl_fail ("--at %s has passed meanwhile", when);
+    // Not known: not kept here in place of the server, which may send it itself.
+    remote = ctl_server_schedules (target);
+    if (remote < 0)
+        return 1;
+    if (remote == 1)
+    {
+        g_autoptr (GPtrArray) ids = g_ptr_array_new_with_free_func (g_free);
+        g_autofree char *body = NULL;
+        g_autoptr (JsonParser) done = NULL;
+
+        for (char **path = paths; path != NULL && *path != NULL; path++)
+        {
+            g_autofree char *why = NULL;
+            gboolean passing;
+            char *id = headless_upload (ctl_headless, target->host, target->token, target->channel_id, *path, &why,
+                                        &passing);
+
+            if (id == NULL)
+                return ctl_fail ("%s: %s", *path, why != NULL ? why : "not sent");
+            g_ptr_array_add (ids, id);
+        }
+        body = ctl_schedule_body (target, text, ids, at);
+        done = ctl_call (target, "POST", "/posts/schedule", body);
+        if (ctl_object (done) == NULL)
+            return 1;
+        printf ("Scheduled for %s; the server sends it.\n", shown);
+        return 0;
+    }
+    {
+        g_autofree char *id =
+            scheduled_queue_add (target->host, target->channel_id, target->root_id, text, files, at);
+
+        if (id == NULL)
+            return ctl_fail ("the queue of the scheduled messages could not be written");
+        if (scheduled_queue_wake ())
+            printf ("Scheduled for %s; turbomost sends it, with a timer while it is closed.\n", shown);
+        else
+            printf ("Scheduled for %s; turbomost sends it only while it runs.\n", shown);
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The name of a channel, from the server once for each */
+static const char *
+ctl_channel_name (const ctl_target_t *target, GHashTable *names, const char *id)
+{
+    const char *name = g_hash_table_lookup (names, id);
+
+    if (name == NULL)
+    {
+        g_autofree char *path = g_strdup_printf ("/channels/%s", id);
+        g_autofree char *why = NULL;
+        gboolean passing;
+        g_autoptr (JsonParser) channel = headless_call (
+            ctl_headless, mm_api_request_new (target->host, target->token, "GET", path, NULL, NULL), &why, &passing);
+
+        g_hash_table_insert (names, g_strdup (id),
+                             ctl_object (channel) != NULL ? ctl_channel_title (target, ctl_object (channel)) : g_strdup (id));
+        name = g_hash_table_lookup (names, id);
+    }
+    return name;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+ctl_print_scheduled (const ctl_target_t *target, GHashTable *names, gint64 at_ms, const char *channel_id,
+                     const char *message, const char *error, const char *who)
+{
+    g_autofree char *when = ctl_time (at_ms);
+    g_autofree char *line = g_utf8_validate (message, -1, NULL)
+        ? g_utf8_substring (message, 0, MIN (80, g_utf8_strlen (message, -1))) : g_strdup ("?");
+
+    g_strdelimit (line, "\n\t", ' ');
+    ctl_print ("%s  %s  (%s)%s%s\n  %s\n", when, ctl_channel_name (target, names, channel_id), who,
+            error != NULL ? "  ! " : "", error != NULL ? error : "", line);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static int
+ctl_scheduled (const char *server)
+{
+    g_autoptr (GPtrArray) servers = servers_load ();
+    g_autoptr (GPtrArray) local = scheduled_queue_read ();
+    gboolean matched = FALSE;
+    int failed = 0;
+
+    // Some missing is a failure: an empty list is not to be taken for it.
+    if (local == NULL)
+        failed += ctl_fail ("the queue of the scheduled messages could not be read");
+
+    for (guint k = 0; k < servers->len; k++)
+    {
+        ctl_target_t target = { 0 };
+        g_autoptr (GHashTable) names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+
+        if (server != NULL && !servers_same (g_ptr_array_index (servers, k), server))
+            continue;
+        matched = TRUE;
+        target.host = g_strdup (g_ptr_array_index (servers, k));
+        target.token = servers_token_file (target.host);
+        printf ("# %s\n", target.host);
+        for (guint i = 0; local != NULL && i < local->len; i++)
+        {
+            const scheduled_t *s = g_ptr_array_index (local, i);
+
+            if (servers_same (s->host, target.host))
+                ctl_print_scheduled (&target, names, s->at_ms, s->channel_id, s->message, s->error, "turbomost");
+        }
+        switch (ctl_server_schedules (&target))
+        {
+        case -1:
+            failed++;
+            break;
+        case 1:
+        {
+            g_autoptr (JsonParser) teams = ctl_call (&target, "GET", "/users/me/teams", NULL);
+            JsonArray *array = ctl_array (teams);
+
+            failed += array == NULL;
+            for (guint i = 0; array != NULL && i < json_array_get_length (array); i++)
+            {
+                const char *team = mm_json_string (json_array_get_object_element (array, i), "id");
+                g_autofree char *part = team != NULL ? g_uri_escape_string (team, NULL, FALSE) : NULL;
+                g_autofree char *path = g_strdup_printf ("/posts/scheduled/team/%s%s", part != NULL ? part : "",
+                                                         i == 0 ? "?includeDirectChannels=true" : "");
+                g_autoptr (JsonParser) list = team != NULL ? ctl_call (&target, "GET", path, NULL) : NULL;
+                JsonObject *object = ctl_object (list);
+
+                failed += object == NULL;
+                g_autoptr (GList) members = object != NULL ? json_object_get_members (object) : NULL;
+
+                for (GList *l = members; l != NULL; l = l->next)
+                {
+                    JsonArray *posts = mm_json_array (object, l->data);
+
+                    for (guint j = 0; posts != NULL && j < json_array_get_length (posts); j++)
+                    {
+                        JsonObject *s = json_array_get_object_element (posts, j);
+                        const char *channel = mm_json_string (s, "channel_id");
+                        const char *error = mm_json_string (s, "error_code");
+
+                        if (channel == NULL)
+                            continue;
+                        ctl_print_scheduled (&target, names, mm_json_integer (s, "scheduled_at"), channel,
+                                             mm_json_string (s, "message") != NULL ? mm_json_string (s, "message") : "",
+                                             error != NULL && *error != '\0' ? error : NULL, "server");
+                    }
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        ctl_target_free (&target);
+    }
+    if (server != NULL && !matched)
+        return ctl_fail ("turbomost is not signed in to %s", server);
+    return failed != 0 ? 1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/*** public functions ****************************************************************************/
+/* --------------------------------------------------------------------------------------------- */
+
+int
+ctl_main (int argc, char **argv)
+{
+    int limit = -1;  // not given
+    gboolean files = FALSE, json = FALSE;
+    g_autofree char *text = NULL;
+    g_autofree char *at = NULL;
+    g_autofree char *server = NULL;
+    g_autofree char *team = NULL;
+    g_auto (GStrv) paths = NULL;
+    const GOptionEntry entries[] = {
+        { "limit", 0, 0, G_OPTION_ARG_INT, &limit, "Messages of a channel to read", "N" },
+        { "files", 0, 0, G_OPTION_ARG_NONE, &files, "Download the files, and tell where they are", NULL },
+        { "json", 0, 0, G_OPTION_ARG_NONE, &json, "Answer in JSON", NULL },
+        { "text", 0, 0, G_OPTION_ARG_STRING, &text, "The text, in place of stdin", "TEXT" },
+        { "at", 0, 0, G_OPTION_ARG_STRING, &at, "When to send", "WHEN" },
+        { "file", 0, 0, G_OPTION_ARG_FILENAME_ARRAY, &paths, "A file to send with it", "PATH" },
+        { "server", 0, 0, G_OPTION_ARG_STRING, &server, "The server, for ~channel and @user", "HOST" },
+        { "team", 0, 0, G_OPTION_ARG_STRING, &team, "The team of ~channel", "NAME" },
+        { NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL },
+    };
+    g_autoptr (GOptionContext) context = g_option_context_new ("COMMAND [TARGET]");
+    g_autoptr (GError) error = NULL;
+    ctl_target_t target = { 0 };
+    const char *command;
+    int code;
+
+    g_option_context_add_main_entries (context, entries, NULL);
+    g_option_context_set_help_enabled (context, FALSE);
+    if (!g_option_context_parse (context, &argc, &argv, &error) || argc < 2)
+    {
+        if (error != NULL)
+            fprintf (stderr, "turbomost ctl: %s\n", error->message);
+        fputs (CTL_USAGE, stderr);
+        return 2;
+    }
+    command = argv[1];
+    if (strcmp (command, "help") == 0)
+    {
+        fputs (CTL_USAGE, stdout);
+        return 0;
+    }
+    // Each command takes its own: one of another, as --files for --file, is a mistake, not ignored.
+    {
+        const gboolean read = strcmp (command, "read") == 0, draft = strcmp (command, "draft") == 0;
+        const gboolean schedule = strcmp (command, "schedule") == 0, scheduled = strcmp (command, "scheduled") == 0;
+        const char *wrong = (limit >= 0 && !read) ? "--limit" : (files && !read) ? "--files"
+            : (json && !read) ? "--json" : (text != NULL && !draft && !schedule) ? "--text"
+            : (at != NULL && !schedule) ? "--at" : (paths != NULL && !schedule) ? "--file"
+            : (team != NULL && scheduled) ? "--team" : NULL;
+
+        if ((read || draft || schedule || scheduled) && wrong != NULL)
+        {
+            fprintf (stderr, "turbomost ctl %s: %s is not for this command\n%s", command, wrong, CTL_USAGE);
+            return 2;
+        }
+        if (argc > (scheduled ? 2 : 3))
+        {
+            fprintf (stderr, "turbomost ctl %s: %s is too much\n%s", command, argv[scheduled ? 2 : 3], CTL_USAGE);
+            return 2;
+        }
+    }
+    ctl_headless = headless_new ();
+    if (ctl_headless == NULL)
+        return ctl_fail ("turbomost needs a supported libcurl");
+    if (strcmp (command, "scheduled") == 0)
+        code = ctl_scheduled (server);
+    else if (strcmp (command, "read") != 0 && strcmp (command, "draft") != 0 && strcmp (command, "schedule") != 0)
+    {
+        fprintf (stderr, "turbomost ctl: there is no command %s\n%s", command, CTL_USAGE);
+        code = 2;
+    }
+    else if (argc < 3)
+    {
+        fprintf (stderr, "turbomost ctl %s: which conversation?\n%s", command, CTL_USAGE);
+        code = 2;
+    }
+    else if (!ctl_resolve (argv[2], server, team, &target))
+        code = 1;
+    else if (strcmp (command, "read") == 0)
+        code = ctl_read (&target, argv[2], server, team, limit < 0 ? CTL_LIMIT : MAX (1, MIN (limit, 200)), files, json);
+    else if (strcmp (command, "draft") == 0)
+        code = ctl_draft (&target, text);
+    else
+        code = ctl_schedule (&target, at, paths, text);
+    ctl_target_free (&target);
+    g_clear_pointer (&ctl_headless, headless_free);
+    return code;
+}

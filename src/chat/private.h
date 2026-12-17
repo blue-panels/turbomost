@@ -308,6 +308,7 @@ gboolean chat_scheduled_quit_ok (void);
 void chat_scheduled_late (void);
 /* compose.c */
 void chat_send_later (void);
+void chat_take_prepared (void);
 void chat_schedule_failed (channel_t *channel, const char *root_id, const char *text, const GPtrArray *files);
 void chat_open_selected_file (void);
 void chat_go_to_file_post (void);

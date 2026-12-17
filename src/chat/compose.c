@@ -3,6 +3,7 @@
 #include <config.h>
 
 #include "src/chat/private.h"
+#include "src/drafts.h"
 #include "src/emoji-names.h"
 
 /* --------------------------------------------------------------------------------------------- */
@@ -480,6 +481,54 @@ chat_save_draft (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* A reply prepared outside, by turbomost ctl draft, for the channel or the thread of the composer:
+   it goes in when the composer is empty, else it waits and is told of once. */
+void
+chat_take_prepared (void)
+{
+    static char *told = NULL;  // the one told of, not told of again
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+    const chat_server_t *server = session != NULL ? chat_server_of_session (session) : NULL;
+    const char *root_id = chat.thread_active ? chat.thread_id : NULL;
+    g_autofree char *text = NULL;
+    g_autofree char *written = NULL;
+
+    if (server == NULL || chat.channel->id == NULL || chat.edit_id != NULL)
+        return;
+    text = drafts_peek (server->host, chat.channel->id, root_id);
+    if (text == NULL)
+        return;
+    written = textarea_get_text (chat.area);
+    // Files attached are a message being written too.
+    if (*g_strstrip (written) == '\0' && chat_attached () == NULL)
+    {
+        g_free (text);
+        text = drafts_take (server->host, chat.channel->id, root_id);
+        if (text == NULL)
+            return;
+        textarea_set_text (chat.area, text);
+        textarea_move_end (chat.area);
+        g_clear_pointer (&told, g_free);
+        chat_layout ();
+        widget_draw (WIDGET (chat.dlg));
+        return;
+    }
+    {
+        g_autofree char *path = drafts_path (server->host, chat.channel->id, root_id);
+
+        if (g_strcmp0 (path, told) == 0)
+            return;
+        g_free (told);
+        told = g_steal_pointer (&path);
+    }
+    // Not from here: a window would run inside the change of the channel.
+    chat.notice_title = _ ("Prepared reply");
+    chat.notice = _ ("A prepared reply is waiting here: empty the composer to have it.");
+    widget_idle (WIDGET (chat.dlg), TRUE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 chat_restore_draft (void)
 {
@@ -499,6 +548,7 @@ chat_restore_draft (void)
         textarea_set_read_only (chat.area, chat_saving_edit ());
         g_hash_table_remove (chat.edits, key);
     }
+    chat_take_prepared ();
 }
 
 /* --------------------------------------------------------------------------------------------- */

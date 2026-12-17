@@ -36,5 +36,5 @@ package() {
   install -Dm644 "turbomost-${pkgver}/COPYING" "${pkgdir}/usr/share/licenses/turbomost/COPYING"
   install -Dm644 -t "${pkgdir}/usr/share/doc/turbomost" \
     "turbomost-${pkgver}/README.md" "turbomost-${pkgver}/CHANGELOG.md" \
-    "turbomost-${pkgver}/doc/scheduled-messages.md"
+    "turbomost-${pkgver}/doc/scheduled-messages.md" "turbomost-${pkgver}/doc/ctl.md"
 }

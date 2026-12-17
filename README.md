@@ -91,6 +91,9 @@ you and `⑦` the others not read.
 To send a message later, choose Message > Schedule message. See
 [doc/scheduled-messages.md](doc/scheduled-messages.md).
 
+`turbomost ctl` reads conversations, prepares replies and schedules messages
+from the command line, for scripts and coding agents. See [doc/ctl.md](doc/ctl.md).
+
 Settings are stored in `~/.config/turbomost/ini` and key bindings in
 `~/.config/turbomost/keymap.ini`. Notifications are set up in Channel >
 Notifications. If a key does nothing, Options > Learn keys teaches turbomost

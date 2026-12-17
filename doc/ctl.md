@@ -1,0 +1,94 @@
+# turbomost ctl
+
+`turbomost ctl` reads Mattermost conversations, prepares replies and schedules
+messages from the command line. It is meant for scripts and for coding agents
+such as Claude Code and Codex.
+
+It runs without a screen and does not need turbomost to be open. It uses the
+servers and sign-in tokens of turbomost (`~/.config/turbomost/`) and talks to
+the server directly. Reading does not mark anything as read.
+
+## Conversations
+
+Each command takes the conversation as its first argument:
+
+| Argument | Conversation |
+| --- | --- |
+| `https://host/team/pl/POST_ID` | the thread of that message (copy a link from Mattermost) |
+| `~channel` | a channel, by the name in its address |
+| `@user` | your direct messages with that person |
+
+Like the web client, `@user` opens the direct conversation with that person,
+which creates it if you have never written to them.
+
+For `~channel` and `@user`, `--server HOST` chooses the server (the main one
+by default), and `--team NAME` the team when several teams have a channel with
+that name.
+
+## Commands
+
+### read
+
+```sh
+turbomost ctl read TARGET [--limit N] [--files] [--json]
+```
+
+Prints the messages with their author, time, files and reactions. For a link it
+prints the whole thread; for a channel or a person, the last N messages (30 by
+default). A reply in a channel shows a link to its thread, which you can pass
+to `read` again.
+
+`--files` downloads the attachments into the cache of turbomost
+(`~/.cache/turbomost/files/`) and prints the path of each one. `--json` prints
+the same as JSON.
+
+### draft
+
+```sh
+turbomost ctl draft TARGET < reply.md
+turbomost ctl draft TARGET --text "Thanks, I will look."
+```
+
+Prepares a reply. Nothing is sent. When you open that channel or thread in
+turbomost, the reply appears in the message box; you can edit it and send it.
+If the message box is not empty at that moment, turbomost tells you that a
+prepared reply is waiting.
+
+### schedule
+
+```sh
+turbomost ctl schedule TARGET --at WHEN [--file PATH]... < message.md
+```
+
+Schedules a message right away, as Message > Schedule message does; see
+[scheduled-messages.md](scheduled-messages.md). `WHEN` is one of:
+
+| WHEN | Time |
+| --- | --- |
+| `HH:MM` | the next time it is HH:MM |
+| `tomorrow HH:MM` | tomorrow at HH:MM |
+| `DD.MM HH:MM`, `DD.MM.YYYY HH:MM`, `YYYY-MM-DD HH:MM` | that day and time |
+| `+15m`, `+2h`, `+1d` | that long from now |
+
+### scheduled
+
+```sh
+turbomost ctl scheduled [--server HOST]
+```
+
+Lists the scheduled messages of each server: time, channel, who sends it, any
+error, and the start of the text.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | not done; the reason is on stderr |
+| 2 | the command or its arguments were not understood |
+
+## For coding agents
+
+[misc/skills/turbomost/SKILL.md](../misc/skills/turbomost/SKILL.md) tells an agent
+how to use these commands. To use it with Claude Code, copy the directory to
+`~/.claude/skills/`.

@@ -70,6 +70,9 @@ chat_focus_changed (void)
     if (chat.session != NULL)
         mm_session_select (chat.session, chat_seen_channel ());
     chat_thread_seen (FALSE);
+    // Prepared meanwhile, by turbomost ctl draft
+    if (tty_window_focused ())
+        chat_take_prepared ();
 }
 
 /* --------------------------------------------------------------------------------------------- */

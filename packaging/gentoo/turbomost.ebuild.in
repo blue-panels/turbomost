@@ -39,7 +39,7 @@ BDEPEND="
 	virtual/pkgconfig
 "
 
-DOCS=( CHANGELOG.md README.md doc/scheduled-messages.md )
+DOCS=( CHANGELOG.md README.md doc/scheduled-messages.md doc/ctl.md )
 
 src_configure() {
 	local emesonargs=(

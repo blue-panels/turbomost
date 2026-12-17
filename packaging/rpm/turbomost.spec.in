@@ -71,7 +71,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
 
 %files
 %license COPYING
-%doc README.md CHANGELOG.md doc/scheduled-messages.md
+%doc README.md CHANGELOG.md doc/scheduled-messages.md doc/ctl.md
 %{_bindir}/turbomost
 %{_bindir}/turbomost-kitty
 %{_datadir}/turbomost/

@@ -255,8 +255,9 @@ ctl_watch (const char *server, gboolean mentions_only, gint64 until_ms, gboolean
         g_ptr_array_add (watches, watch);
         ctl_target_free (&target);
     }
-    // All at once, once each server has told who the user is: none waits for the questions to another
-    for (guint k = 0; k < watches->len; k++)
+    // All at once, once each server has told who the user is: none waits for the questions to another.
+    // A server slow to answer may have taken the time asked for: none then.
+    for (guint k = 0; k < watches->len && !(until_ms > 0 && g_get_real_time () / 1000 >= until_ms); k++)
     {
         ctl_watch_t *watch = g_ptr_array_index (watches, k);
 

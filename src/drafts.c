@@ -184,8 +184,9 @@ drafts_files_in (const char *dir, gboolean *incomplete)
 
         if (path != NULL && drafts_is (path, FALSE))
             g_ptr_array_add (files, g_steal_pointer (&path));
-        // An empty slot has nothing to keep; one with something else in it stays.
-        else if (file != NULL || !drafts_is (slot, TRUE))
+        // An empty slot has nothing to keep; one with something else in it stays, as one that
+        // could not be opened.
+        else if (file != NULL || !drafts_is (slot, TRUE) || inside == NULL)
             *incomplete = TRUE;
     }
     if (files->len == 0)

@@ -403,7 +403,9 @@ chat_layout (void)
     // or there is none, or too little room
     const char *header_text = chat.channel != NULL ? chat.channel->header : NULL;
     // Not over the log of the connection, which is not of the channel
-    const gboolean header_shown = channel_visible && !chat_showing_trace () && !chat.header_hidden && header_text != NULL
+    // In a frame, under its line: not on a screen too narrow for frames
+    const gboolean header_shown = channel_visible && border != 0 && !chat_showing_trace () && !chat.header_hidden
+        && header_text != NULL
         && *header_text != '\0' && full_lines >= 12;
     int header_rows = 0;
     const int channel_rows = chat.thread_active ? full_lines : feed_lines;
@@ -580,10 +582,16 @@ chat_button_colors (const Widget *w)
 void
 chat_toggle_header (void)
 {
+    const int lines = WIDGET (chat.feed)->rect.lines;
+    const int top = feed_top (chat.feed);
+
     chat.header_hidden = !chat.header_hidden;
     mc_config_set_bool (mc_global.main_config, CONFIG_APP_SECTION, "channel_header", !chat.header_hidden);
     chat_save_config ();
     chat_layout ();
+    // The last line of the feed stays where it was: what was in sight at its end stays in sight.
+    if (WIDGET (chat.feed)->rect.lines != lines)
+        feed_set_top (chat.feed, top + lines - WIDGET (chat.feed)->rect.lines);
     widget_draw (WIDGET (chat.dlg));
 }
 

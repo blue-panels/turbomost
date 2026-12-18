@@ -1,4 +1,4 @@
-/* turbomost: the time of turbomost ctl schedule --at, and the links it takes. GPL-3.0-or-later, see COPYING. */
+/* turbomost: what turbomost ctl takes on the command line: times, links, emoji and mentions. GPL-3.0-or-later, see COPYING. */
 
 #include <config.h>
 
@@ -6,8 +6,8 @@
 
 #include "lib/global.h"
 
-#include "ctl.h"
-#include "emoji-names.h"
+#include "src/ctl.h"
+#include "src/emoji-names.h"
 
 /* --------------------------------------------------------------------------------------------- */
 

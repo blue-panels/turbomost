@@ -240,7 +240,11 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         && !chat_tree_in_order (chat.tree->root))
         chat_tree_build ();
     if (event == MM_CHANNELS)
+    {
         chat_show_unread ();
+        // The header of the channel shown may have come or changed.
+        chat_layout ();
+    }
     // The feed drawn again is drawn over the list of hints.
     chat_hints_redraw ();
     // Not the chat alone: a window may be open over it.
@@ -294,6 +298,8 @@ chat_toggle_log (void)
     }
     chat.showing_log = !chat.showing_log;
     chat_show_feed ();
+    // The header of the channel goes with the channel, not over the log.
+    chat_layout ();
     widget_draw (WIDGET (chat.dlg));
 }
 
@@ -626,13 +632,13 @@ chat_edit_header (void)
     }
     if (session == NULL)
     {
-        message (0, title, "%s", _ ("The channels of the demo have no header."));
+        message (0, title, "%s", _ ("The header of a channel of the demo cannot be changed."));
         return;
     }
     // Another may change it while the dialog is open: only what is changed here is sent.
     before = g_strdup (channel->header != NULL ? channel->header : "");
-    header = input_dialog (title, _ ("What the channel is about (empty for none):"), NULL, before,
-                           INPUT_COMPLETE_NONE);
+    // Lines and Markdown, as a message has them
+    header = chat_edit_text (_ ("Edit header"), _ ("Channel header (Markdown allowed)"), before);
     if (header == NULL)
         return;
     g_strstrip (header);

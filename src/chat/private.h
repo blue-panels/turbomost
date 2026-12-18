@@ -126,6 +126,12 @@ typedef struct
     WButton *md_button;
     WButton *info_button; // on the frame of the channel, before its name
     WButton *thread_info_button; // on the frame of the thread, before its title
+    WFeed *header;      // of the channel over its messages, Markdown as a message is
+    char *header_text;  // that it shows, NULL for none
+    gboolean header_hidden;  // as the user chose, kept in the settings
+    int header_rows;    // the lines the header and the line under it take, 0 for none
+    gint64 title_click_time;  // of a press on the top of the frame of the channel, 0 for none
+    int title_click_x, title_click_y;
     dlg_colors_t button_colors;
     int title_color;
     int info_color;     // of the [i] of the channel
@@ -251,6 +257,8 @@ void chat_pasted_stop (void);
 void chat_channel_info (void);
 void chat_thread_info (void);
 void chat_edit_header (void);
+char *chat_edit_text (const char *title, const char *caption, const char *text);
+void chat_toggle_header (void);
 void chat_reply (WFeed *feed);
 void chat_attach_file (void);
 void chat_paste (void);

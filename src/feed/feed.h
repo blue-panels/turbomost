@@ -68,6 +68,8 @@ gboolean feed_reply_hit (const WFeed *f, int x, int y);
 /* Take the colors and the characters of the skin loaded now */
 void feed_apply_skin (WFeed *f);
 void feed_set_preview (WFeed *f, const char *text);
+/* The lines what it shows takes at its width now */
+int feed_rows (const WFeed *f);
 void feed_set_thread (WFeed *f, const char *root_id);
 /* Show @posts (post_t), which stay the caller's, from the newest */
 void feed_set_posts (WFeed *f, const GPtrArray *posts);

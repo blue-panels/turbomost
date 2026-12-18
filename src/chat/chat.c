@@ -403,9 +403,11 @@ chat_info_list (const WButton *button, const chat_info_item_t *items, int count)
 void
 chat_channel_info (void)
 {
-    static const chat_info_item_t items[] = {
+    // The header shown or not, as it is now
+    const chat_info_item_t items[] = {
         { N_ ("Copy link"), CK_ChatCopyChannelLink },
         { N_ ("Edit header..."), CK_ChatEditHeader },
+        { chat.header_hidden ? N_ ("Show header") : N_ ("Hide header"), CK_ChatShowHeader },
         { N_ ("Members"), CK_ChatMembers },
         { N_ ("Files"), CK_ChatFiles },
         { N_ ("Pin or unpin"), CK_ChatPin },
@@ -716,6 +718,10 @@ chat_execute (long command)
 
     case CK_ChatEditHeader:
         chat_edit_header ();
+        return MSG_HANDLED;
+
+    case CK_ChatShowHeader:
+        chat_toggle_header ();
         return MSG_HANDLED;
 
     case CK_ChatChannelInfo:
@@ -1067,7 +1073,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         }
         if (parm == FEED_NOTIFY_SCROLL
             && (sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed)
-                || sender == WIDGET (chat.preview)))
+                || sender == WIDGET (chat.preview) || sender == WIDGET (chat.header)))
         {
             if (sender == WIDGET (chat.thread_feed))
                 chat_thread_seen (FALSE);
@@ -1080,14 +1086,14 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
             return MSG_HANDLED;
         }
         // What the mouse selects is copied at once, as a terminal does.
-        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed))
+        if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed) || sender == WIDGET (chat.header))
             && parm == FEED_NOTIFY_COPY)
         {
             chat_copy_text (data);
             return MSG_HANDLED;
         }
         if ((sender == WIDGET (chat.feed) || sender == WIDGET (chat.thread_feed)
-             || sender == WIDGET (chat.preview))
+             || sender == WIDGET (chat.preview) || sender == WIDGET (chat.header))
             && parm == FEED_NOTIFY_LINK)
         {
             chat_open_link (data);
@@ -1261,6 +1267,11 @@ chat_run (void)
     chat.md_button = chat_button_new ("MD");
     chat.info_button = chat_button_new (chat.glyph_info);
     chat.thread_info_button = chat_button_new (chat.glyph_info);
+    chat.header = feed_new (1, LIST_COLS + 1, 1, 1);
+    // Tab keeps to the panes: the header is read, not gone to
+    widget_set_options (WIDGET (chat.header), WOP_SELECTABLE, FALSE);
+    widget_set_visibility (WIDGET (chat.header), FALSE);
+    chat.header_hidden = !mc_config_get_bool (mc_global.main_config, CONFIG_APP_SECTION, "channel_header", TRUE);
     chat.keybar = chat_keybar_new (chat.dlg);
     widget_set_visibility (WIDGET (chat.preview), FALSE);
     chat_load_colors ();
@@ -1272,6 +1283,9 @@ chat_run (void)
     chat_tree_build ();
     group_add_widget (g, chat.list);
     group_add_widget (g, chat.feed);
+    // Under the hints and the windows over the feed, as the feed is
+    group_add_widget (g, chat.header);
+    group_add_widget (g, feed_scrollbar (chat.header));
     group_add_widget (g, chat.files);
     group_add_widget (g, chat.members);
     group_add_widget (g, chat.threads);

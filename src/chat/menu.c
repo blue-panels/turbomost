@@ -62,6 +62,7 @@ static const item_t view_items[] = {
     { N_ ("&Files of the channel"), CK_ChatFiles },
     { N_ ("&Members of the channel"), CK_ChatMembers },
     { N_ ("Sc&heduled messages"), CK_ChatScheduled },
+    { N_ ("Channel he&ader"), CK_ChatShowHeader },
     { NULL, CK_IgnoreKey },
     { N_ ("&Back"), CK_ChatBack },
     { N_ ("Forwa&rd"), CK_ChatForward },

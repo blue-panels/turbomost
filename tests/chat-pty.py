@@ -1446,9 +1446,9 @@ def exercise_scheduled(executable, skins):
             # A click on an item chooses it, as in a menu.
             item_y = next(y for y, line in enumerate(chat.screen.display) if "Edit header..." in line)
             chat.click(chat.screen.display[item_y].index("Edit header...") + 2, item_y + 1)
-            shown("The channels of the demo have no header.")
+            shown("The header of a channel of the demo cannot be changed.")
             chat.send("\r")
-            shown("The channels of the demo have no header.", False)
+            shown("The header of a channel of the demo cannot be changed.", False)
             # The [i] of the thread open, before its title
             chat.send("\x1bOR")
             shown("Thread | Esc")
@@ -1465,6 +1465,37 @@ def exercise_scheduled(executable, skins):
                 shown(answer, False)
             chat.send("\x1b")
             shown("Thread | Esc", False)
+            # The header of the channel, a line in its frame over the messages; hidden and shown again
+            dev_y = next(y for y, line in enumerate(chat.screen.display) if "# dev" in line)
+            chat.click(chat.screen.display[dev_y].index("# dev") + 3, dev_y + 1)
+            chat.header("# dev")
+            shown("Дежурный: @boris")
+            header_y = next(y for y, line in enumerate(chat.screen.display) if "Сборка и релизы" in line)
+            assert header_y == 2 and "│ Сборка и релизы" in chat.screen.display[header_y], screen()
+            top = chat.screen.display[1]
+            chat.click(top.index("╭[") + 3, 2)
+            shown("Hide header")
+            item_y = next(y for y, line in enumerate(chat.screen.display) if "│ Hide header" in line)
+            chat.click(chat.screen.display[item_y].index("Hide header") + 2, item_y + 1)
+            shown("Сборка и релизы", False)
+            chat.click(top.index("╭[") + 3, 2)
+            shown("Show header")
+            chat.send("\x1b")
+            shown("Show header", False)
+            menu("View", "a", "Channel header")
+            shown("Сборка и релизы")
+            # Over it, a line to the messages, joined to the frame
+            assert "├──" in chat.screen.display[4], screen()
+            # A double click on the top of the frame hides it, and another shows it.
+            title_x = chat.screen.display[1].index("# dev") + 12
+            chat.click(title_x, 2)
+            chat.click(title_x, 2)
+            shown("Сборка и релизы", False)
+            chat.click(title_x, 2)
+            chat.click(title_x, 2)
+            shown("Сборка и релизы")
+            chat.click(4, 4)
+            chat.header("# general")
             # Back to the composer, which the click on the message took the focus from
             y = next(y for y, line in enumerate(chat.screen.display) if "Compose" in line)
             chat.click(30, y + 2)
@@ -1814,8 +1845,9 @@ def exercise_menu(executable, skins):
             chat.send("\x1b")
             shown("Search all channels", False)
 
-            row = next(y for y, line in enumerate(chat.screen.display) if "boris" in line)
-            chat.click(40, row + 2)
+            # Its text, not its author, who is in the header of the channel too
+            row = next(y for y, line in enumerate(chat.screen.display) if "Кто сломал сборку" in line)
+            chat.click(40, row + 1)
             chat.send("\x1b[2;5~")
             clip = data / "clipboard"
             chat.until(lambda: clip.exists() and "ломал" in clip.read_text(encoding="utf-8"),
@@ -1852,7 +1884,9 @@ def exercise_menu(executable, skins):
                 chat.until(lambda: chat.screen.display[19][25:].split("  ")[0].rstrip() == left,
                            f"{key!r} left a wrong text")
             chat.send("\x05" + "\x7f" * 20)
-            chat.click(40, row + 2)
+            # Where it is now: the feed may have moved under the header of the channel.
+            row = next(y for y, line in enumerate(chat.screen.display) if "Кто сломал сборку" in line)
+            chat.click(40, row + 1)
 
             # Delete asks first, and Cancel is the answer offered.
             chat.send("\x1b[3~")

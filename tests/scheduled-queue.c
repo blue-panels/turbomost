@@ -164,6 +164,13 @@ main (void)
     g_assert_null (by_id (queue, first)->error);
     g_assert_cmpint (by_id (queue, first)->tries, ==, 0);
     g_clear_pointer (&queue, g_ptr_array_unref);
+    // What is not given stays as the queue has it now.
+    g_assert_true (scheduled_queue_change (first, NULL, 3600));
+    g_assert_true (scheduled_queue_change (first, "text alone", -1));
+    queue = scheduled_queue_read ();
+    g_assert_cmpstr (by_id (queue, first)->message, ==, "text alone");
+    g_assert_cmpint (by_id (queue, first)->at_ms, ==, 3600);
+    g_clear_pointer (&queue, g_ptr_array_unref);
 
     // Late ones are held, not sent unasked.
     {

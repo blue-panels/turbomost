@@ -23,6 +23,7 @@
 #include "key-learn.h"
 #include "keymap.h"
 #include "login.h"
+#include "ctl.h"
 #include "scheduled-send.h"
 
 int
@@ -33,6 +34,7 @@ main (int argc, char **argv)
     const gboolean login_token = argc == 2 && strcmp (argv[1], "--login-token") == 0;
     const gboolean password = argc == 2 && strcmp (argv[1], "--login-password") == 0;
     const gboolean send_scheduled = argc == 2 && strcmp (argv[1], "--send-scheduled") == 0;
+    const gboolean ctl = argc >= 2 && strcmp (argv[1], "ctl") == 0;
     GError *error = NULL;
     const char *datadir = g_getenv ("TURBOMOST_DATADIR");
 
@@ -43,12 +45,12 @@ main (int argc, char **argv)
     }
     if (argc == 2 && strcmp (argv[1], "--help") == 0)
     {
-        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version]");
+        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version | ctl ...]");
         return EXIT_SUCCESS;
     }
-    if (argc != 1 && !login && !login_oauth && !login_token && !password && !send_scheduled)
+    if (argc != 1 && !login && !login_oauth && !login_token && !password && !send_scheduled && !ctl)
     {
-        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version]\n", stderr);
+        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version | ctl ...]\n", stderr);
         return EXIT_FAILURE;
     }
 
@@ -63,10 +65,10 @@ main (int argc, char **argv)
         mc_global.main_config = mc_config_init (ini, FALSE);
         g_free (ini);
     }
-    // From a timer, with no terminal
-    if (send_scheduled)
+    // From a timer or the command line, with no terminal
+    if (send_scheduled || ctl)
     {
-        const int code = scheduled_send_main ();
+        const int code = ctl ? ctl_main (argc - 1, argv + 1) : scheduled_send_main ();
 
         mc_config_deinit (mc_global.main_config);
         mc_config_deinit_config_paths ();

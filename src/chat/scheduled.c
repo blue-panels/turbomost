@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include <glib/gstdio.h>
+
 #include "src/chat/private.h"
 #include "src/scheduled-queue.h"
 
@@ -594,12 +596,25 @@ chat_scheduled_refresh (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Once a minute with the timer of who is here, for a system with no timer of its own here */
+/* Once a minute with the timer of who is here: a queue changed by another one, as turbomost ctl
+   schedule, is read again and its timer set; with no timer of its own here, they go from here. */
 void
 chat_scheduled_tick (void)
 {
-    if (scheduled_timer < 0)
+    static char *seen = NULL;  // a sum of the queue as it was read last
+    g_autofree char *path = scheduled_queue_path ();
+    g_autofree char *data = NULL;
+    gsize len = 0;
+    g_autofree char *sum = NULL;
+
+    // Its contents, not its time, which has whole seconds: two changes in one would look as one.
+    if (g_file_get_contents (path, &data, &len, NULL))
+        sum = g_compute_checksum_for_data (G_CHECKSUM_SHA256, (const guchar *) data, len);
+    // A queue changed meanwhile may have one whose time has come: it goes now.
+    if (scheduled_timer < 0 || g_strcmp0 (sum, seen) != 0)
         scheduled_tick_now ();
+    g_free (seen);
+    seen = g_steal_pointer (&sum);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -914,7 +929,7 @@ scheduled_act (scheduled_window_t *window, long command)
             message (D_ERROR, _ ("Scheduled message"), "%s", _ ("There is nothing to send."));
             return TRUE;
         }
-        ok = row->local ? scheduled_queue_change (id, g_strchomp (text), s->at_ms)
+        ok = row->local ? scheduled_queue_change (id, g_strchomp (text), -1)
                         : mm_session_reschedule (row->server->session, id, g_strchomp (text), s->at_ms);
         break;
     }
@@ -925,7 +940,7 @@ scheduled_act (scheduled_window_t *window, long command)
         s = scheduled_of_row (row);
         if (at == 0 || s == NULL)
             return TRUE;
-        ok = row->local ? scheduled_queue_change (id, s->message, at)
+        ok = row->local ? scheduled_queue_change (id, NULL, at)
                         : mm_session_reschedule (row->server->session, id, s->message, at);
         break;
     }
@@ -933,7 +948,7 @@ scheduled_act (scheduled_window_t *window, long command)
         // Kept here: its time is now, and it goes as the others do, or in the demo at once.
         if (row->local)
         {
-            ok = scheduled_queue_change (id, s->message, g_get_real_time () / 1000);
+            ok = scheduled_queue_change (id, NULL, g_get_real_time () / 1000);
             if (ok)
                 scheduled_tick_now ();
         }

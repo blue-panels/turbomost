@@ -12,8 +12,8 @@ GPtrArray *scheduled_queue_read (void);
 /* One more, with copies of @files (post_file_t with their data); its ID, NULL if not saved */
 char *scheduled_queue_add (const char *host, const char *channel_id, const char *root_id, const char *message,
                            const GPtrArray *files, gint64 at_ms);
-/* Another text or time; with another time the error, if any, goes. FALSE if there is no such one, or
-   it is being sent. */
+/* Another text, NULL for the one it has now, or time, -1 for the one it has; with another time the
+   error, if any, goes. FALSE if there is no such one, or it is being sent. */
 gboolean scheduled_queue_change (const char *id, const char *message, gint64 at_ms);
 /* Take one away, with its files; not one being sent */
 gboolean scheduled_queue_remove (const char *id);

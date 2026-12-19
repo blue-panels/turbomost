@@ -61,6 +61,7 @@ static const item_t view_items[] = {
     { N_ ("&Threads you follow"), CK_ChatThreads },
     { N_ ("&Files of the channel"), CK_ChatFiles },
     { N_ ("&Members of the channel"), CK_ChatMembers },
+    { N_ ("Recent me&ntions"), CK_ChatMentions },
     { N_ ("Sc&heduled messages"), CK_ChatScheduled },
     { N_ ("Channel he&ader"), CK_ChatShowHeader },
     { NULL, CK_IgnoreKey },

@@ -31,6 +31,8 @@ char *mm_json_ws_typing (gint64 seq, const char *channel_id, const char *root_id
 char *mm_json_reaction_body (const char *user_id, const char *post_id, const char *name);
 char *mm_json_view_body (const char *channel_id);
 char *mm_json_search_body (const char *terms);
+/* A page of a search, @per_page at a time from the newest */
+char *mm_json_search_page_body (const char *terms, int page, int per_page);
 char *mm_json_term_body (const char *term);
 char *mm_json_member_body (const char *user_id);
 char *mm_json_direct_body (const char *user_id, const char *other_id);

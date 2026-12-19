@@ -1578,6 +1578,15 @@ def exercise_scheduled(executable, skins):
             chat.send("\x1b")
             shown("Scheduled messages", False)
             assert "gone" not in chat.text("feed")
+            # Recent mentions: those of the user on all servers, and Enter opens the one chosen
+            menu("View", "n", "Recent mentions")
+            shown("посмотри, пожалуйста, релиз")
+            shown("Found: 1. Enter opens the message")
+            chat.send("\r")
+            shown("Recent mentions", False)
+            chat.header("# dev")
+            chat.click(4, 4)
+            chat.header("# general")
             # Alt-n goes first to what is written to the user, the conversation with anna, past # dev
             # above it with messages to no one in particular; then to those.
             chat.header("# general")

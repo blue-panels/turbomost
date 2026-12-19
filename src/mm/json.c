@@ -692,6 +692,20 @@ mm_json_search_body (const char *terms)
 /* --------------------------------------------------------------------------------------------- */
 
 char *
+mm_json_search_page_body (const char *terms, int page, int per_page)
+{
+    JsonObject *object = json_object_new ();
+
+    json_object_set_string_member (object, "terms", terms);
+    json_object_set_boolean_member (object, "is_or_search", FALSE);
+    json_object_set_int_member (object, "page", page);
+    json_object_set_int_member (object, "per_page", per_page);
+    return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
 mm_json_term_body (const char *term)
 {
     JsonObject *object = json_object_new ();

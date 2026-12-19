@@ -385,6 +385,7 @@ void chat_history_step (int direction);
 void chat_demo (void);
 void chat_go_to_post (const char *id, const char *root_id);
 void chat_search_all (const char *text);
+void chat_mentions (void);
 void chat_search (void);
 gboolean chat_search_key (int key);
 

@@ -23,6 +23,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             {
                 session->me = g_strdup (id);
                 session->me_handle = model_label (name);
+                mm_mention_words (session, object);
                 mm_remember_person (session, id, object);
                 mm_queue (session, MM_TEAMS, g_strdup ("/users/me/teams"), NULL, FALSE);
                 return TRUE;
@@ -177,6 +178,21 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
             }
         }
         return FALSE;
+    case MM_MENTION_ME:
+        if (object == NULL)
+            return FALSE;
+        if (job->search == session->search)
+        {
+            mm_mention_words (session, object);
+            mm_mentions_groups (session);
+        }
+        return TRUE;
+    case MM_GROUPS:
+        if (array == NULL)
+            return FALSE;
+        if (job->search == session->search)
+            mm_mentions_search (session, array);
+        return TRUE;
     case MM_SEARCH:
     {
         g_autoptr (GPtrArray) posts = mm_json_posts (root, NULL);
@@ -186,6 +202,13 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         if (job->search == session->search)
         {
             session->search_left--;
+            if (job->mention != NULL)
+            {
+                const guint found = posts->len;
+
+                mm_mentions_only (session, job, posts);
+                mm_mentions_next (session, job, found);
+            }
             mm_add_found (session, posts);
             session->notify (MM_FOUND, NULL, session->notify_data);
         }

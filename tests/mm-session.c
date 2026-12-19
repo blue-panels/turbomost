@@ -1749,6 +1749,80 @@ test_reconnect (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+/* Recent mentions: the groups first, a search of each word, and what does not mention the user goes */
+static void
+test_mentions (const char *dir, const char *token)
+{
+    static const char found[] =
+        "{\"order\":[\"to\",\"own\",\"other\"],\"posts\":{"
+        "\"to\":{\"id\":\"to\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+        "\"create_at\":1700000009000,\"message\":\"@ivan, look\"},"
+        "\"own\":{\"id\":\"own\",\"channel_id\":\"general\",\"user_id\":\"me\","
+        "\"create_at\":1700000008000,\"message\":\"I am @ivan\"},"
+        "\"other\":{\"id\":\"other\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+        "\"create_at\":1700000007000,\"message\":\"@ivanov is not ivan\"}}}";
+    static const char of_group[] =
+        "{\"order\":[\"group\"],\"posts\":{"
+        "\"group\":{\"id\":\"group\",\"channel_id\":\"general\",\"user_id\":\"bob\","
+        "\"create_at\":1700000010000,\"message\":\"@devs, the build\"}}}";
+    mm_session_t *session = session_begin (dir, token);
+    const GPtrArray *results;
+    const char *body;
+    gsize len;
+    gboolean busy;
+
+    (void) session_finish (session);
+    // The user again, for the words set meanwhile; no groups, as with no license: not a failure, and
+    // @name is looked for, in quotes
+    mm_session_mentions (session);
+    results = mm_session_found (session, &busy);
+    g_assert_true (busy);
+    respond ("GET", "/users/me", 200, "{\"id\":\"me\",\"username\":\"ivan\"}");
+    respond ("GET", "/users/me/groups", 404, "{}");
+    g_assert_cmpstr (mm_session_status (session), !=, "Mattermost request failed.");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"\\\"@ivan\\\"\""));
+    respond ("POST", "/teams/core/posts/search", 200, found);
+    results = mm_session_found (session, &busy);
+    g_assert_false (busy);
+    // Only the one that mentions the user, not the user's own, not @ivanov
+    g_assert_cmpuint (results->len, ==, 1);
+    g_assert_cmpstr (((const mm_found_t *) g_ptr_array_index ((GPtrArray *) results, 0))->post->id, ==, "to");
+    g_assert_cmpuint (mm_session_search_failed (session), ==, 0);
+
+    // A group that may be mentioned is looked for too; one that may not, not.
+    mm_session_mentions (session);
+    respond ("GET", "/users/me", 200, "{\"id\":\"me\",\"username\":\"ivan\"}");
+    respond ("GET", "/users/me/groups", 200,
+             "[{\"name\":\"devs\",\"allow_reference\":true},{\"name\":\"quiet\",\"allow_reference\":false}]");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "@devs"));
+    respond ("POST", "/teams/core/posts/search", 200, of_group);
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "@ivan"));
+    respond ("POST", "/teams/core/posts/search", 200, "{\"order\":[],\"posts\":{}}");
+    g_assert_null (worker->request);
+    results = mm_session_found (session, &busy);
+    g_assert_false (busy);
+    g_assert_cmpuint (results->len, ==, 1);
+    g_assert_cmpstr (((const mm_found_t *) g_ptr_array_index ((GPtrArray *) results, 0))->post->id, ==, "group");
+
+    // A word set meanwhile is looked for; the groups not had for a failure: the search goes on, and
+    // what it finds is not all.
+    mm_session_mentions (session);
+    respond ("GET", "/users/me", 200,
+             "{\"id\":\"me\",\"username\":\"ivan\",\"notify_props\":{\"mention_keys\":\"release\"}}");
+    respond ("GET", "/users/me/groups", 500, "{}");
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "release"));
+    respond ("POST", "/teams/core/posts/search", 200, "{\"order\":[],\"posts\":{}}");
+    respond ("POST", "/teams/core/posts/search", 200, "{\"order\":[],\"posts\":{}}");
+    results = mm_session_found (session, &busy);
+    g_assert_false (busy);
+    g_assert_cmpuint (mm_session_search_failed (session), ==, 1);
+    mm_session_free (session);
+}
+
 static void
 test_search (const char *dir, const char *token)
 {
@@ -2169,6 +2243,7 @@ main (void)
     test_history_order (dir, token, page);
     test_reconnect (dir, token, page);
     test_search (dir, token);
+    test_mentions (dir, token);
     test_delete (dir, token);
     test_files (dir, token);
     test_membership (dir, token);

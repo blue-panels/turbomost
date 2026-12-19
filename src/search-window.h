@@ -9,6 +9,9 @@ typedef struct
 {
     void (*start) (const char *terms);
     const GPtrArray *(*found) (gboolean *busy);  // mm_found_t
+    const char *title;  // NULL for the search of all channels, which has a line to type the words in;
+                        // else a list of what start ("") finds, as the mentions
+    guint (*not_asked) (void);  // the servers not asked or not all answered, NULL for none to tell
 } search_source_t;
 
 /* Returns the post chosen, which stays the source's until the next search, or NULL. */

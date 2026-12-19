@@ -32,7 +32,10 @@ static struct
 static void
 search_start (void)
 {
-    g_autofree char *text = g_strstrip (input_get_text (window.input));
+    g_autofree char *text = window.input != NULL ? g_strstrip (input_get_text (window.input)) : NULL;
+
+    if (text == NULL)
+        return;
 
     if (*text == '\0')
         return;
@@ -97,9 +100,9 @@ search_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *da
         {
         case '\n':
         {
-            g_autofree char *text = g_strstrip (input_get_text (window.input));
+            g_autofree char *text = window.input != NULL ? g_strstrip (input_get_text (window.input)) : NULL;
 
-            if (widget_get_state (WIDGET (window.input), WST_FOCUSED)
+            if (window.input != NULL && widget_get_state (WIDGET (window.input), WST_FOCUSED)
                 && g_strcmp0 (text, window.terms) != 0)
                 search_start ();
             else if (search_current () != NULL)
@@ -155,12 +158,20 @@ search_window_update (void)
 
     if (busy)
         footer = g_strdup (_ ("Searching..."));
-    else if (window.terms == NULL)
+    else if (window.terms == NULL && window.input != NULL)
         footer = g_strdup (_ ("Enter searches all channels"));
     else if (found->len == 0)
-        footer = g_strdup (_ ("Nothing found"));
+        footer = g_strdup (window.input != NULL ? _ ("Nothing found") : _ ("No mentions"));
     else
         footer = g_strdup_printf (_ ("Found: %u. Enter opens the message"), found->len);
+    // What is not there for a server not asked is not to be taken for nothing.
+    if (!busy && window.source->not_asked != NULL && window.source->not_asked () != 0)
+    {
+        char *more = g_strdup_printf (_ ("%s; %u server(s) not searched in full"), footer, window.source->not_asked ());
+
+        g_free (footer);
+        footer = more;
+    }
     frame_set_footer (FRAME (window.dialog->bg), footer);
     widget_draw (WIDGET (window.dialog));
 }
@@ -182,15 +193,20 @@ search_window_run (const char *text, const search_source_t *source)
 
     window.source = source;
     window.dialog = dlg_create (TRUE, 2, 4, lines, cols, WPOS_KEEP_DEFAULT, TRUE, dialog_colors,
-                                search_callback, NULL, NULL, _ ("Search all channels"));
-    window.input = input_new (1, 2, input_colors, cols - 4, text != NULL ? text : "",
-                              "turbomost-search", INPUT_COMPLETE_NONE);
-    window.list = listbox_new (3, 1, lines - 4, cols - 2, FALSE, NULL);
-    group_add_widget_autopos (GROUP (window.dialog), window.input, WPOS_KEEP_TOP | WPOS_KEEP_HORZ, NULL);
+                                search_callback, NULL, NULL,
+                                source->title != NULL ? source->title : _ ("Search all channels"));
+    // A list with a title has no words to type: the list is all of it.
+    window.input = source->title == NULL ? input_new (1, 2, input_colors, cols - 4, text != NULL ? text : "",
+                                                      "turbomost-search", INPUT_COMPLETE_NONE)
+                                         : NULL;
+    window.list = window.input != NULL ? listbox_new (3, 1, lines - 4, cols - 2, FALSE, NULL)
+                                       : listbox_new (1, 1, lines - 2, cols - 2, FALSE, NULL);
+    if (window.input != NULL)
+        group_add_widget_autopos (GROUP (window.dialog), window.input, WPOS_KEEP_TOP | WPOS_KEEP_HORZ, NULL);
     group_add_widget_autopos (GROUP (window.dialog), window.list, WPOS_KEEP_ALL, NULL);
-    widget_select (WIDGET (window.input));
+    widget_select (window.input != NULL ? WIDGET (window.input) : WIDGET (window.list));
     g_clear_pointer (&window.terms, g_free);
-    if (text != NULL)
+    if (text != NULL && window.input != NULL)
         search_start ();
     else
     {
@@ -203,6 +219,7 @@ search_window_run (const char *text, const search_source_t *source)
     widget_destroy (WIDGET (window.dialog));
     window.dialog = NULL;
     window.list = NULL;
+    window.input = NULL;
     g_clear_pointer (&window.terms, g_free);
     return result;
 }

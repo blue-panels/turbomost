@@ -111,7 +111,7 @@ keymap_register_commands (void)
         "Attach", "PasteAny", "OpenFile", "Files",
         "SignIn", "RemoveServer", "JoinChannel", "NewChannel", "DirectMessage", "LeaveChannel",
         "NotifyRules", "PinChannel", "Members", "HistoryBack", "HistoryForward", "NewMessages",
-        "React", "Threads", "FollowThread", "MyStatus", "MarkUnread", "ViewFile", "ScheduleMessage", "Scheduled", "CopyLink", "CopyThreadLink", "CopyChannelLink", "ChannelInfo", "EditHeader", "ShowHeader",
+        "React", "Threads", "FollowThread", "MyStatus", "MarkUnread", "ViewFile", "ScheduleMessage", "Scheduled", "CopyLink", "CopyThreadLink", "CopyChannelLink", "ChannelInfo", "EditHeader", "ShowHeader", "Mentions",
     };
     guint i;
 

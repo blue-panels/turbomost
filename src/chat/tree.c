@@ -644,17 +644,20 @@ chat_next_unread (void)
         if (((mctree_node_t *) g_ptr_array_index (nodes, i))->data == chat.channel)
             current = i;
 
-    for (guint i = 1; i < nodes->len; i++)
-    {
-        mctree_node_t *node = g_ptr_array_index (nodes, (current + i) % nodes->len);
-        channel_t *channel = node->data;
-
-        if (channel->unread > 0 || channel->mentions > 0)
+    // What is written to the user first, as the title of the window counts it: a conversation with
+    // people, a mention; then any message not read
+    for (int pass = 0; pass < 2; pass++)
+        for (guint i = 1; i < nodes->len; i++)
         {
-            chat_open_node (node);
-            return;
+            mctree_node_t *node = g_ptr_array_index (nodes, (current + i) % nodes->len);
+            channel_t *channel = node->data;
+
+            if (pass == 0 ? chat_personal_count (channel) > 0 : channel->unread > 0 || channel->mentions > 0)
+            {
+                chat_open_node (node);
+                return;
+            }
         }
-    }
     message (0, _ ("Next unread"), "%s", _ ("There are no unread messages."));
 }
 

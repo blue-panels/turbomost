@@ -1578,6 +1578,13 @@ def exercise_scheduled(executable, skins):
             chat.send("\x1b")
             shown("Scheduled messages", False)
             assert "gone" not in chat.text("feed")
+            # Alt-n goes first to what is written to the user, the conversation with anna, past # dev
+            # above it with messages to no one in particular; then to those.
+            chat.header("# general")
+            chat.send("\x1bn")
+            chat.header("@ anna")
+            chat.send("\x1bn")
+            chat.header("# dev")
             chat.finish()
         finally:
             chat.close()

@@ -70,7 +70,7 @@ F1 lists the keys and F2 opens the menu with every command. The main keys:
 | Up | in an empty composer: edit your last message |
 | F8 | delete your message |
 | F7 / Shift-F7 | search the channel / search all channels |
-| Alt-N | go to the next unread channel |
+| Alt-N | go to the next unread channel: direct messages and mentions first |
 | Alt-R | react to a message with an emoji |
 | Alt-T | show the threads you follow |
 | Alt-P | pin or unpin a channel |

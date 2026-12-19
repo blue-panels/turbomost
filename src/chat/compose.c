@@ -596,6 +596,8 @@ chat_take_prepared (void)
 void
 chat_restore_draft (void)
 {
+    // Another composer: the picture of the one before is not of it.
+    chat_pasted_hide ();
     const char *key = chat_composer_key ();
     const chat_edit_t *edit = key != NULL ? g_hash_table_lookup (chat.edits, key) : NULL;
 
@@ -820,6 +822,20 @@ chat_attach (GPtrArray *files, gboolean focus)
         attached = g_ptr_array_new_with_free_func (post_file_free);
         g_hash_table_insert (chat.attached, g_strdup (key), attached);
     }
+    const post_file_t *picture = NULL;
+
+    // The last picture among them is shown for a moment, as it is pasted.
+    for (guint i = 0; i < files->len; i++)
+    {
+        const post_file_t *file = g_ptr_array_index (files, i);
+        gsize len = 0;
+        const guchar *data = file->data != NULL ? g_bytes_get_data (file->data, &len) : NULL;
+        g_autofree char *type = data != NULL ? g_content_type_guess (file->name, data, len, NULL) : NULL;
+        g_autofree char *mime = type != NULL ? g_content_type_get_mime_type (type) : NULL;
+
+        if (mime != NULL && g_str_has_prefix (mime, "image/"))
+            picture = file;
+    }
     while (files->len != 0)
         g_ptr_array_add (attached, g_ptr_array_steal_index (files, 0));
     if (focus && chat.showing_md)
@@ -827,6 +843,8 @@ chat_attach (GPtrArray *files, gboolean focus)
     if (focus)
         widget_select (WIDGET (chat.area));
     widget_draw (WIDGET (chat.dlg));
+    if (picture != NULL)
+        chat_pasted_show (picture);
 }
 
 /* --------------------------------------------------------------------------------------------- */

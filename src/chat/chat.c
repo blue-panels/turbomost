@@ -983,6 +983,7 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
     }
 
     case MSG_RESIZE:
+        chat_pasted_hide ();
         (void) dlg_default_callback (w, sender, msg, parm, data);
         menubar_arrange (chat.menu);
         chat_layout ();
@@ -1135,6 +1136,8 @@ chat_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
 
     case MSG_KEY:
         chat_resume ();
+        // The picture just attached goes at the next key, which does what it does.
+        chat_pasted_hide ();
         // The list of what the composer may be completed with takes its keys first.
         if (widget_get_state (WIDGET (chat.area), WST_FOCUSED) && chat_hints_key (parm))
             return MSG_HANDLED;
@@ -1323,6 +1326,7 @@ chat_run (void)
 
     (void) dlg_run (chat.dlg);
     chat_scheduled_stop ();
+    chat_pasted_stop ();
     chat_presence_stop ();
     chat_title_end ();
     if (chat.channel_timer >= 0)

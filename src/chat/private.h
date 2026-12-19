@@ -243,6 +243,11 @@ post_t *chat_find_post (const char *id);
 void chat_open_thread (const post_t *post);
 void chat_toggle_md (void);
 void chat_pick_emoji (void);
+/* A picture just attached, shown for a moment over the composer at the right; gone at a key, a
+   click on it or after a few seconds */
+void chat_pasted_show (const post_file_t *file);
+void chat_pasted_hide (void);
+void chat_pasted_stop (void);
 void chat_channel_info (void);
 void chat_thread_info (void);
 void chat_edit_header (void);

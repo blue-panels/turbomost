@@ -16,6 +16,11 @@
 
 #define ROW_LINES 2
 
+typedef struct
+{
+    int normal, mark, name, quiet, selection;
+} threads_colors_t;
+
 struct WThreads
 {
     Widget widget;
@@ -25,7 +30,8 @@ struct WThreads
     WScrollBar *bar;
     gboolean bar_on_frame;
     char *selected_char;
-    int mark_color, name_color, quiet_color, selection_color;
+    /* the colors of the even rows and of the odd ones: the zebra of the skin */
+    threads_colors_t colors[2];
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -117,21 +123,27 @@ threads_draw (WThreads *list)
         const threads_row_t *row = g_ptr_array_index (list->rows, i);
         const int y = (i - list->top) * ROW_LINES;
         const int time_x = end - str_term_width1 (row->time);
+        const threads_colors_t *c = &list->colors[i % 2];
         int x;
 
         if (y >= r->lines)
             break;
+        if (c->normal != EDITOR_NORMAL_COLOR)
+        {
+            tty_setcolor (c->normal);
+            tty_fill_region (r->y + y, r->x, MIN (ROW_LINES, r->lines - y), end, ' ');
+        }
         for (int line = y; i == list->current && line < MIN (y + ROW_LINES, r->lines); line++)
-            (void) threads_print (list, line, 0, 1, list->selection_color, list->selected_char);
+            (void) threads_print (list, line, 0, 1, c->selection, list->selected_char);
         if (row->mark != NULL)
-            (void) threads_print (list, y, 1, end, list->mark_color, row->mark);
-        x = threads_print (list, y, 3, end, EDITOR_NORMAL_COLOR, row->channel);
-        x = threads_print (list, y, x + 2, end, list->name_color, row->author);
-        (void) threads_print (list, y, x + 2, end, EDITOR_NORMAL_COLOR, row->text);
+            (void) threads_print (list, y, 1, end, c->mark, row->mark);
+        x = threads_print (list, y, 3, end, c->normal, row->channel);
+        x = threads_print (list, y, x + 2, end, c->name, row->author);
+        (void) threads_print (list, y, x + 2, end, c->normal, row->text);
         if (y + 1 < r->lines)
         {
-            (void) threads_print (list, y + 1, 5, time_x - 2, list->quiet_color, row->last);
-            (void) threads_print (list, y + 1, MAX (5, time_x), end, list->quiet_color, row->time);
+            (void) threads_print (list, y + 1, 5, time_x - 2, c->quiet, row->last);
+            (void) threads_print (list, y + 1, MAX (5, time_x), end, c->quiet, row->time);
         }
     }
 
@@ -239,13 +251,44 @@ threads_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The letters of @color on the background of @zebra */
+static int
+threads_on_zebra (int color, int zebra)
+{
+    const int composed = tty_color_pair_compose (color, zebra, NULL, FALSE);
+
+    return composed >= 0 ? composed : color;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 threads_list_apply_skin (WThreads *list, int mark_color)
 {
-    list->mark_color = mark_color;
-    list->name_color = skin_color_on_plain ("chatname", EDITOR_BOLD_COLOR);
-    list->quiet_color = skin_color ("chattime", EDITOR_FRAME_COLOR);
-    list->selection_color = skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR);
+    const threads_colors_t plain = {
+        .normal = EDITOR_NORMAL_COLOR,
+        .mark = mark_color,
+        .name = skin_color_on_plain ("chatname", EDITOR_BOLD_COLOR),
+        .quiet = skin_color ("chattime", EDITOR_FRAME_COLOR),
+        .selection = skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR),
+    };
+    static const char *const stripes[] = { "threadline1", "threadline2" };
+
+    for (int i = 0; i < 2; i++)
+    {
+        const int zebra = skin_color (stripes[i], -1);
+        threads_colors_t *c = &list->colors[i];
+
+        *c = plain;
+        if (zebra >= 0)
+        {
+            c->normal = threads_on_zebra (plain.normal, zebra);
+            c->mark = threads_on_zebra (plain.mark, zebra);
+            c->name = threads_on_zebra (plain.name, zebra);
+            c->quiet = threads_on_zebra (plain.quiet, zebra);
+            c->selection = threads_on_zebra (plain.selection, zebra);
+        }
+    }
     g_free (list->selected_char);
     list->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
     scrollbar_set_look (list->bar, &mc_skin_scrollbar_vert);

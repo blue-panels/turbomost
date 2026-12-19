@@ -58,6 +58,7 @@ chat_demo (void)
     c->members = chat_demo_members ();
 
     c = channel_add ("# dev");
+    c->header = g_strdup ("**Сборка и релизы**: `make -j8`, вопросы в треды.\nДежурный: @boris");
     c->handle = g_strdup ("dev");
     // Messages not read, none of them to the user: a channel of many
     c->unread = 7;

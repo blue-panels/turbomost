@@ -706,21 +706,29 @@ chat_schedule (const chat_server_t *server, channel_t *channel, const char *text
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The text in a window of its own, for the one put off; NULL for Cancel */
-static char *
-scheduled_edit_text (const char *text)
+/* A text of several lines in a window of its own, as the text of one put off or the header of a
+   channel, with @caption over it if not NULL; NULL for Cancel */
+char *
+chat_edit_text (const char *title, const char *caption, const char *text)
 {
-    const int lines = MIN (12, LINES - 6), cols = MIN (70, COLS - 6);
-    // Compact: the frame on its edge, the text right inside it, the buttons under the text
-    WDialog *dialog = dlg_create (TRUE, MAX (0, (LINES - lines - 3) / 2), MAX (0, (COLS - cols - 2) / 2), lines + 3,
-                                  cols + 2, WPOS_KEEP_DEFAULT, TRUE, dialog_colors, NULL, NULL, NULL,
-                                  _ ("Scheduled message"));
-    WTextArea *area = textarea_new (1, 1, lines, cols, text);
+    const int over = caption != NULL ? 1 : 0;
+    const int lines = MIN (12, LINES - 8), cols = MIN (70, COLS - 6);
+    // Compact: the frame on its edge, the caption and the text right inside it, a line, and the
+    // buttons under it
+    WDialog *dialog = dlg_create (TRUE, MAX (0, (LINES - lines - 4 - over) / 2), MAX (0, (COLS - cols - 2) / 2),
+                                  lines + 4 + over, cols + 2, WPOS_KEEP_DEFAULT, TRUE, dialog_colors, NULL, NULL,
+                                  NULL, title);
+    WTextArea *area = textarea_new (1 + over, 1, lines, cols, text);
     char *edited = NULL;
 
+    if (caption != NULL)
+        group_add_widget (GROUP (dialog), label_new (1, 1, caption));
     group_add_widget (GROUP (dialog), area);
-    group_add_widget (GROUP (dialog), button_new (lines + 1, cols / 2 - 12, B_ENTER, NORMAL_BUTTON, _ ("&Save"), NULL));
-    group_add_widget (GROUP (dialog), button_new (lines + 1, cols / 2 + 2, B_CANCEL, NORMAL_BUTTON, _ ("&Cancel"), NULL));
+    group_add_widget (GROUP (dialog), hline_new (lines + 1 + over, -1, -1));
+    group_add_widget (GROUP (dialog),
+                      button_new (lines + 2 + over, cols / 2 - 12, B_ENTER, NORMAL_BUTTON, _ ("&Save"), NULL));
+    group_add_widget (GROUP (dialog),
+                      button_new (lines + 2 + over, cols / 2 + 2, B_CANCEL, NORMAL_BUTTON, _ ("&Cancel"), NULL));
     widget_select (WIDGET (area));
     if (dlg_run (dialog) == B_ENTER)
         edited = textarea_get_text (area);
@@ -918,7 +926,7 @@ scheduled_act (scheduled_window_t *window, long command)
     {
     case CK_Enter:
     {
-        g_autofree char *text = scheduled_edit_text (s->message);
+        g_autofree char *text = chat_edit_text (_ ("Scheduled message"), NULL, s->message);
 
         s = scheduled_of_row (row);
         if (text == NULL || s == NULL)

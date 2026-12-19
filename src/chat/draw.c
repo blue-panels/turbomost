@@ -53,12 +53,10 @@ chat_frame_color (gboolean active)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The title @skip columns in, after what stands there on the frame */
+/* The frame around @r, its title @skip columns in, after what stands there on the frame */
 static void
-chat_frame_after (const Widget *w, const char *title, gboolean active, int skip)
+chat_frame_after (const WRect *r, const char *title, gboolean active, int skip)
 {
-    const WRect *r = &w->rect;
-
     tty_setcolor (chat_frame_color (active));
     tty_draw_box (r->y - 1, r->x - 1, r->lines + 2, r->cols + 2, TRUE);
     tty_gotoyx (r->y - 1, r->x + skip);
@@ -71,7 +69,7 @@ chat_frame_after (const Widget *w, const char *title, gboolean active, int skip)
 static void
 chat_frame (const Widget *w, const char *title, gboolean active)
 {
-    chat_frame_after (w, title, active, 0);
+    chat_frame_after (&w->rect, title, active, 0);
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -225,13 +223,29 @@ chat_lines (void)
         chat_frame (WIDGET (chat.list), tree_title, tree_active);
         if (chat_main_visible ())
         {
-            const WRect *feed = &WIDGET (chat.feed)->rect;
+            // Around the header of the channel too, over the messages
+            WRect around = WIDGET (chat.feed)->rect;
+            const WRect *feed = &around;
             // The [i] of the channel stands before its name.
             const int skip = widget_get_state (WIDGET (chat.info_button), WST_VISIBLE)
                 ? WIDGET (chat.info_button)->rect.cols : 0;
             const int glyph_x = skip + 2 + str_term_width1 (name);
 
-            chat_frame_after (WIDGET (chat.feed), title, channel_active, skip);
+            around.y -= chat.header_rows;
+            around.lines += chat.header_rows;
+            chat_frame_after (feed, title, channel_active, skip);
+            // The line under the header, joined to the frame on both sides
+            if (chat.header_rows != 0)
+            {
+                const int line_y = around.y + chat.header_rows - 1;
+
+                tty_setcolor (chat_frame_color (channel_active));
+                tty_draw_hline (line_y, around.x, mc_tty_frm[MC_TTY_FRM_HORIZ], around.cols);
+                tty_gotoyx (line_y, around.x - 1);
+                tty_print_char (mc_tty_frm[MC_TTY_FRM_LEFTMIDDLE]);
+                tty_gotoyx (line_y, around.x + around.cols);
+                tty_print_char (mc_tty_frm[MC_TTY_FRM_RIGHTMIDDLE]);
+            }
             // The sign of a status in its color, where the title is whole
             if (glyph != NULL && skip + str_term_width1 (title) <= feed->cols)
             {
@@ -248,7 +262,7 @@ chat_lines (void)
             const int skip = widget_get_state (WIDGET (chat.thread_info_button), WST_VISIBLE)
                 ? WIDGET (chat.thread_info_button)->rect.cols : 0;
 
-            chat_frame_after (WIDGET (chat.thread_feed), thread, thread_active, skip);
+            chat_frame_after (&WIDGET (chat.thread_feed)->rect, thread, thread_active, skip);
         }
         chat_frame (WIDGET (chat.area), chat_composer_title (), !tree_active);
         if (chat_attached () != NULL && chat.edit_id == NULL)
@@ -385,6 +399,44 @@ chat_layout (void)
     const gboolean thread_visible = feed_lines > 0 && chat.thread_id != NULL
         && (chat.thread_active || split);
     const int composer_y = r->y + body_lines - area_lines - border;
+    // The header of the channel over its messages, its files or its members: a line, unless hidden
+    // or there is none, or too little room
+    const char *header_text = chat.channel != NULL ? chat.channel->header : NULL;
+    // Not over the log of the connection, which is not of the channel
+    // In a frame, under its line: not on a screen too narrow for frames
+    const gboolean header_shown = channel_visible && border != 0 && !chat_showing_trace () && !chat.header_hidden
+        && header_text != NULL
+        && *header_text != '\0' && full_lines >= 12;
+    int header_rows = 0;
+    const int channel_rows = chat.thread_active ? full_lines : feed_lines;
+
+    // What it shows, Markdown as a message is: set again only when it changes, so that it keeps
+    // where it was scrolled to
+    if (g_strcmp0 (header_shown ? header_text : NULL, chat.header_text) != 0)
+    {
+        g_free (chat.header_text);
+        chat.header_text = header_shown ? g_strdup (header_text) : NULL;
+        feed_set_preview (chat.header, chat.header_text);
+    }
+    // Its lines, as many as it takes up to six and a third of the room, and a line under it
+    if (header_shown)
+    {
+        // Its rows made for the width, its height as it is, and where it was scrolled to kept
+        const int top = feed_top (chat.header);
+
+        widget_set_size (WIDGET (chat.header), r->y + header + border, main_x,
+                         MAX (1, WIDGET (chat.header)->rect.lines), main_cols);
+        header_rows = CLAMP (feed_rows (chat.header), 1, MAX (1, MIN (6, full_lines / 4))) + 1;
+        // Two lines at least for the messages under it
+        if (header_rows > channel_rows - 2)
+            header_rows = channel_rows - 2 >= 2 ? channel_rows - 2 : 0;
+        if (header_rows != 0)
+        {
+            widget_set_size (WIDGET (chat.header), r->y + header + border, main_x, header_rows - 1, main_cols);
+            feed_set_top (chat.header, top);
+        }
+    }
+    chat.header_rows = header_rows;
 
     chat.split_thread = split;
     widget_set_visibility (WIDGET (chat.keybar), keybar_visible);
@@ -420,9 +472,11 @@ chat_layout (void)
     feed_set_bar_on_frame (chat.feed, split);
     widget_set_visibility (WIDGET (chat.files), files_visible);
     chat_keybar_files (files_visible && !chat.thread_active);
+    widget_set_visibility (WIDGET (chat.header), header_rows != 0);
+    widget_set_visibility (WIDGET (feed_scrollbar (chat.header)), header_rows != 0);
     if (files_visible)
-        widget_set_size (WIDGET (chat.files), r->y + header + border, main_x,
-                         chat.thread_active ? full_lines : feed_lines, main_cols + (split ? 1 : 0));
+        widget_set_size (WIDGET (chat.files), r->y + header + border + header_rows, main_x,
+                         (chat.thread_active ? full_lines : feed_lines) - header_rows, main_cols + (split ? 1 : 0));
     widget_set_visibility (WIDGET (chat.threads), threads_visible);
     widget_set_visibility (WIDGET (threads_list_scrollbar (chat.threads)), threads_visible);
     if (threads_visible)
@@ -430,11 +484,11 @@ chat_layout (void)
                          chat.thread_active ? full_lines : feed_lines, main_cols);
     widget_set_visibility (WIDGET (chat.members), members_visible);
     if (members_visible)
-        widget_set_size (WIDGET (chat.members), r->y + header + border, main_x,
-                         chat.thread_active ? full_lines : feed_lines, main_cols + (split ? 1 : 0));
+        widget_set_size (WIDGET (chat.members), r->y + header + border + header_rows, main_x,
+                         (chat.thread_active ? full_lines : feed_lines) - header_rows, main_cols + (split ? 1 : 0));
     if (main_visible)
-        widget_set_size (WIDGET (chat.feed), r->y + header + border, main_x,
-                         chat.thread_active ? full_lines : feed_lines, main_cols);
+        widget_set_size (WIDGET (chat.feed), r->y + header + border + header_rows, main_x,
+                         (chat.thread_active ? full_lines : feed_lines) - header_rows, main_cols);
     if (thread_visible)
         widget_set_size (WIDGET (chat.thread_feed), r->y + header + border, thread_x,
                          chat.thread_active ? feed_lines : full_lines, thread_cols);
@@ -521,6 +575,26 @@ chat_button_colors (const Widget *w)
     return chat.button_colors;
 }
 
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The header of the channel shown or hidden, for every channel, as kept in the settings */
+void
+chat_toggle_header (void)
+{
+    const int lines = WIDGET (chat.feed)->rect.lines;
+    const int top = feed_top (chat.feed);
+
+    chat.header_hidden = !chat.header_hidden;
+    mc_config_set_bool (mc_global.main_config, CONFIG_APP_SECTION, "channel_header", !chat.header_hidden);
+    chat_save_config ();
+    chat_layout ();
+    // The last line of the feed stays where it was: what was in sight at its end stays in sight.
+    if (WIDGET (chat.feed)->rect.lines != lines)
+        feed_set_top (chat.feed, top + lines - WIDGET (chat.feed)->rect.lines);
+    widget_draw (WIDGET (chat.dlg));
+}
+
 /* --------------------------------------------------------------------------------------------- */
 
 WButton *
@@ -587,6 +661,34 @@ chat_mouse (Widget *w, mouse_msg_t msg, mouse_event_t *event)
     {
         feed_hover (chat.feed, x, y);
         return;
+    }
+    // A double click on the top of the frame of the channel shows or hides its header: the second
+    // press soon after the first, at its place.
+    if (msg == MSG_MOUSE_DOWN && (event->buttons & GPM_B_LEFT) != 0 && chat_main_visible ()
+        && !chat.showing_threads && chat.channel != NULL && border != 0 && !chat_over_control (x, y)
+        && !chat_widget_hit (WIDGET (chat.tabs), x, y))
+    {
+        const WRect *feed = &WIDGET (chat.feed)->rect;
+
+        // Not its corners, which move the line to the tree and to the thread
+        if (y == feed->y - 1 - chat.header_rows && x >= feed->x && x < feed->x + feed->cols)
+        {
+            const gint64 now = g_get_monotonic_time ();
+
+            if (chat.title_click_time != 0 && y == chat.title_click_y && ABS (x - chat.title_click_x) <= 1
+                && now - chat.title_click_time <= (gint64) double_click_speed * 1000)
+            {
+                chat.title_click_time = 0;
+                chat_toggle_header ();
+            }
+            else
+            {
+                chat.title_click_time = now;
+                chat.title_click_x = x;
+                chat.title_click_y = y;
+            }
+            return;
+        }
     }
 
     // The second click of a double one is for the message of the first, which has brought the
@@ -830,6 +932,7 @@ chat_apply_skin (void)
     feed_apply_skin (chat.feed);
     feed_apply_skin (chat.thread_feed);
     feed_apply_skin (chat.preview);
+    feed_apply_skin (chat.header);
     threads_list_apply_skin (chat.threads, chat.unread_color);
     scrollbar_set_look (chat.list->bar, &mc_skin_scrollbar_vert);
     scrollbar_set_look (chat.area->scrollbar, &mc_skin_scrollbar_vert);

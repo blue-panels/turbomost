@@ -1192,3 +1192,11 @@ feed_history_changed (WFeed *f)
     feed_to_anchor (f, &anchor);
     widget_draw (WIDGET (f));
 }
+
+/* --------------------------------------------------------------------------------------------- */
+
+int
+feed_rows (const WFeed *f)
+{
+    return (int) f->rows->len;
+}

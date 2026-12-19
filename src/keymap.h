@@ -48,6 +48,7 @@ enum
     CK_ChatCopyChannelLink,
     CK_ChatChannelInfo,
     CK_ChatEditHeader,
+    CK_ChatShowHeader,
 };
 
 extern const global_keymap_t *chat_map;

@@ -18,7 +18,7 @@
 
 typedef struct
 {
-    int normal, mark, name, quiet, selection;
+    int normal, mark, name, quiet, selection, replies;
 } threads_colors_t;
 
 struct WThreads
@@ -57,8 +57,9 @@ threads_row_free (gpointer data)
     g_free (row->channel);
     g_free (row->author);
     g_free (row->text);
-    g_free (row->last);
     g_free (row->time);
+    g_free (row->people);
+    g_free (row->replies);
     g_free (row);
 }
 
@@ -137,13 +138,17 @@ threads_draw (WThreads *list)
             (void) threads_print (list, line, 0, 1, c->selection, list->selected_char);
         if (row->mark != NULL)
             (void) threads_print (list, y, 1, end, c->mark, row->mark);
-        x = threads_print (list, y, 3, end, c->normal, row->channel);
-        x = threads_print (list, y, x + 2, end, c->name, row->author);
-        (void) threads_print (list, y, x + 2, end, c->normal, row->text);
+        x = threads_print (list, y, 3, time_x - 2, c->name, row->author);
+        if (row->channel != NULL)
+            x = threads_print (list, y, x + 2, time_x - 2, c->normal, row->channel);
+        (void) threads_print (list, y, x + 2, time_x - 2, c->normal, row->text);
+        (void) threads_print (list, y, MAX (3, time_x), end, c->quiet, row->time);
         if (y + 1 < r->lines)
         {
-            (void) threads_print (list, y + 1, 5, time_x - 2, c->quiet, row->last);
-            (void) threads_print (list, y + 1, MAX (5, time_x), end, c->quiet, row->time);
+            const int replies_x = end - str_term_width1 (row->replies);
+
+            (void) threads_print (list, y + 1, 3, replies_x - 2, c->quiet, row->people);
+            (void) threads_print (list, y + 1, MAX (3, replies_x), end, c->replies, row->replies);
         }
     }
 
@@ -271,6 +276,7 @@ threads_list_apply_skin (WThreads *list, int mark_color)
         .name = skin_color_on_plain ("chatname", EDITOR_BOLD_COLOR),
         .quiet = skin_color ("chattime", EDITOR_FRAME_COLOR),
         .selection = skin_color ("chatselected", EDITOR_FRAME_ACTIVE_COLOR),
+        .replies = skin_color ("chatreply", EDITOR_FRAME_ACTIVE_COLOR),
     };
     static const char *const stripes[] = { "threadline1", "threadline2" };
 
@@ -287,6 +293,7 @@ threads_list_apply_skin (WThreads *list, int mark_color)
             c->name = threads_on_zebra (plain.name, zebra);
             c->quiet = threads_on_zebra (plain.quiet, zebra);
             c->selection = threads_on_zebra (plain.selection, zebra);
+            c->replies = threads_on_zebra (plain.replies, zebra);
         }
     }
     g_free (list->selected_char);

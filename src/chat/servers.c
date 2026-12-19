@@ -219,6 +219,9 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
         chat_members_changed (channel);
     if (event == MM_FOUND)
         search_window_update ();
+    // What is read changes the marks of the mentions in the window, if it is open.
+    if (event == MM_CHANNELS || event == MM_THREADS_CHANGED)
+        search_window_marks_changed ();
     if (event == MM_FILE)
     {
         g_autofree char *cache = g_build_filename (mc_config_get_cache_path (), "files", NULL);

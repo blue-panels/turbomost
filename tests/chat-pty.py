@@ -1581,7 +1581,11 @@ def exercise_scheduled(executable, skins):
             # Recent mentions: those of the user on all servers, and Enter opens the one chosen
             menu("View", "n", "Recent mentions")
             shown("посмотри, пожалуйста, релиз")
-            shown("Found: 1. Enter opens the message")
+            # The one after the channel was seen last is not read: marked, and counted
+            shown("Found: 2, unread: 1. Enter opens the message")
+            unread_line = next(line for line in chat.screen.display if "и ещё один вопрос" in line)
+            read_line = next(line for line in chat.screen.display if "посмотри, пожалуйста" in line)
+            assert "\u25cf" in unread_line and "\u25cf" not in read_line, (unread_line, read_line)
             chat.send("\r")
             shown("Recent mentions", False)
             chat.header("# dev")

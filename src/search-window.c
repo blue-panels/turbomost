@@ -68,7 +68,9 @@ search_label (const mm_found_t *found)
     g_autofree char *line = g_strdelimit (post_whole_text (post), "\n\t", ' ');
     g_autofree char *text = model_label (line);
     g_autofree char *author = model_label (post->author);
-    g_autofree char *head = g_strdup_printf ("%s  %s  %s: ", date, found->channel->name, author);
+    // Not read yet: a mark before, the others as far in
+    const char *mark = window.source->unread == NULL ? "" : window.source->unread (found) ? "\u25cf " : "  ";
+    g_autofree char *head = g_strdup_printf ("%s%s  %s  %s: ", mark, date, found->channel->name, author);
     g_autofree char *whole = g_strconcat (head, text, (char *) NULL);
     const int width = WIDGET (window.list)->rect.cols - 2;
     const char *shown = text;
@@ -144,6 +146,7 @@ search_window_update (void)
     gboolean busy = FALSE;
     const GPtrArray *found;
     const int current = window.list != NULL ? window.list->current : 0;
+    const int top = window.list != NULL ? window.list->top : 0;
     g_autofree char *footer = NULL;
 
     if (window.dialog == NULL)
@@ -155,6 +158,9 @@ search_window_update (void)
         listbox_add_item_take (window.list, LISTBOX_APPEND_AT_END, 0,
                                search_label (g_ptr_array_index ((GPtrArray *) found, i)), NULL, FALSE);
     listbox_set_current (window.list, MIN (current, (int) found->len - 1));
+    // Where the list was scrolled to stays, with the one chosen in sight.
+    if (found->len != 0 && top <= window.list->current && window.list->current < top + WIDGET (window.list)->rect.lines)
+        listbox_scroll_to (window.list, top);
 
     if (busy)
         footer = g_strdup (_ ("Searching..."));
@@ -163,7 +169,14 @@ search_window_update (void)
     else if (found->len == 0)
         footer = g_strdup (window.input != NULL ? _ ("Nothing found") : _ ("No mentions"));
     else
-        footer = g_strdup_printf (_ ("Found: %u. Enter opens the message"), found->len);
+    {
+        guint unread = 0;
+
+        for (guint i = 0; window.source->unread != NULL && i < found->len; i++)
+            unread += window.source->unread (g_ptr_array_index ((GPtrArray *) found, i));
+        footer = unread != 0 ? g_strdup_printf (_ ("Found: %u, unread: %u. Enter opens the message"), found->len, unread)
+                             : g_strdup_printf (_ ("Found: %u. Enter opens the message"), found->len);
+    }
     // What is not there for a server not asked is not to be taken for nothing.
     if (!busy && window.source->not_asked != NULL && window.source->not_asked () != 0)
     {
@@ -174,6 +187,15 @@ search_window_update (void)
     }
     frame_set_footer (FRAME (window.dialog->bg), footer);
     widget_draw (WIDGET (window.dialog));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+search_window_marks_changed (void)
+{
+    if (window.dialog != NULL && window.source->unread != NULL)
+        search_window_update ();
 }
 
 /* --------------------------------------------------------------------------------------------- */

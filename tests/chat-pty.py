@@ -126,8 +126,8 @@ class Chat:
         while time.monotonic() < deadline:
             self.read(0.05)
 
-    def until(self, condition, description):
-        deadline = time.monotonic() + 3
+    def until(self, condition, description, timeout=3):
+        deadline = time.monotonic() + timeout
         while not condition():
             if time.monotonic() >= deadline or self.process.poll() is not None:
                 if condition():
@@ -1936,10 +1936,38 @@ def exercise_picture(executable, skins):
         chat = PictureChat(executable, skins, 100, 30, home)
         try:
             chat.header("# general")
+            del chat.output[:]
             chat.send("\x16")
             chat.until(lambda: any("Esc: remove" in row for row in chat.screen.display), "No picture pasted")
+            # Pasted, it is shown for a moment over the composer at the right, in a frame of its own;
+            # it goes by a timer of Linux, which other systems do not have: there it is not shown.
+            shows = sys.platform.startswith("linux")
+            if shows:
+                chat.until(lambda: b"a=p" in chat.output or b"a=T" in chat.output, "The picture pasted is not shown")
+                composer = next(y for y, line in enumerate(chat.screen.display) if "Compose" in line)
+                spots = [(int(m.group(1)) - 1, int(m.group(2)) - 1)
+                         for m in re.finditer(rb"\x1b\[(\d+);(\d+)H\x1b_G[^;]*a=p", chat.output)]
+                assert spots and all(y < composer and x > 45 for y, x in spots), (composer, spots)
+                assert any("screenshot-" in line for line in chat.screen.display[:composer]), "No name over it"
+                # The next key takes it away, and does what it does: Enter sends.
+                del chat.output[:]
             chat.send("\r")
+            if shows:
+                chat.until(lambda: b"a=d" in chat.output, "The picture stayed after a key")
             chat.expect("feed", ".png (")
+            # With no key it goes by itself after a few seconds; the picture stays attached.
+            if shows:
+                del chat.output[:]
+                chat.send("\x16")
+                chat.until(lambda: b"a=p" in chat.output or b"a=T" in chat.output,
+                           "The picture pasted again is not shown")
+                del chat.output[:]
+                started = time.monotonic()
+                chat.until(lambda: b"a=d" in chat.output, "The picture did not go by itself", timeout=10)
+                assert time.monotonic() - started >= 3, "The picture went too soon"
+                assert any("Esc: remove" in row for row in chat.screen.display), "The picture is not attached any more"
+                chat.send("\x1b")
+                chat.until(lambda: not any("Esc: remove" in row for row in chat.screen.display), "Esc did not remove it")
             footer = lambda: any("Enter: in a program" in row for row in chat.screen.display)
 
             def show():

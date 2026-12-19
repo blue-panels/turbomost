@@ -83,42 +83,69 @@ picture_measure (const char *sixel, gsize len, int *width, int *height)
 
 /* --------------------------------------------------------------------------------------------- */
 
-static gboolean
-picture_load (const char *path)
+/* The picture of @path at most @max_cols by @max_lines cells of the terminal, its size in them;
+   NULL if the terminal draws none or chafa cannot make it */
+static mc_picture_t *
+picture_fit (const char *path, int max_cols, int max_lines, int *cols_out, int *lines_out)
 {
-    const int max_cols = COLS - 6, max_lines = LINES - 6;
     g_autofree char *probe = NULL;
     g_autofree char *sixel = NULL;
     int cell_width, cell_height, width, height, cols, lines;
     gsize len;
 
     tty_cell_size (&cell_width, &cell_height);
-    if (!tty_draws_pictures () || cell_width <= 0 || cell_height <= 0 || max_cols < PICTURE_MIN_COLS
-        || max_lines < 4)
-        return FALSE;
+    if (!tty_draws_pictures () || cell_width <= 0 || cell_height <= 0 || max_cols < 1 || max_lines < 1)
+        return NULL;
 
     // chafa takes the size in cells, and its cells are not those of the terminal.
     probe = picture_sixel (path, PICTURE_PROBE, PICTURE_PROBE, TRUE, &len);
     if (probe == NULL)
-        return FALSE;
+        return NULL;
     picture_measure (probe, len, &width, &height);
     if (width < PICTURE_PROBE || height < PICTURE_PROBE)
-        return FALSE;
+        return NULL;
 
     sixel = picture_sixel (path, MAX (1, max_cols * cell_width * PICTURE_PROBE / width),
                            MAX (1, max_lines * cell_height * PICTURE_PROBE / height), FALSE, &len);
     if (sixel == NULL)
-        return FALSE;
+        return NULL;
     picture_measure (sixel, len, &width, &height);
     cols = (width + cell_width - 1) / cell_width;
     lines = (height + cell_height - 1) / cell_height;
     if (width <= 0 || height <= 0 || cols > max_cols || lines > max_lines)
-        return FALSE;
+        return NULL;
+    *cols_out = cols;
+    *lines_out = lines;
+    return mc_picture_new_sixel (sixel, len, width, height);
+}
 
-    window.picture = mc_picture_new_sixel (sixel, len, width, height);
+/* --------------------------------------------------------------------------------------------- */
+
+static gboolean
+picture_load (const char *path)
+{
+    const int max_cols = COLS - 6, max_lines = LINES - 6;
+
+    if (max_cols < PICTURE_MIN_COLS || max_lines < 4)
+        return FALSE;
+    int cols, lines;
+    // The one shown stays if another cannot be made.
+    mc_picture_t *picture = picture_fit (path, max_cols, max_lines, &cols, &lines);
+
+    if (picture == NULL)
+        return FALSE;
+    window.picture = picture;
     window.cols = cols;
     window.lines = lines;
     return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+mc_picture_t *
+picture_thumbnail (const char *path, int max_cols, int max_lines, int *cols, int *lines)
+{
+    return picture_fit (path, max_cols, max_lines, cols, lines);
 }
 
 /* --------------------------------------------------------------------------------------------- */

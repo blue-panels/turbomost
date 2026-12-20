@@ -17,6 +17,8 @@ like them: skins, menus, customizable key bindings and mouse support.
   messages, emoji, and a live compose preview.
 - Live search in the current channel as you type, and search across all
   channels and servers; both tolerate typos.
+- Recent mentions (View > Recent mentions): the messages that mention you on all
+  servers, by your name, your mention keywords and your groups, newest first.
 - Send and receive files (via clipboard or file picker), browse channel files
   in a dedicated tab, and view images in the terminal with kitty graphics or
   sixel; the arrow keys step through the images of a channel.

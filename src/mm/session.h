@@ -171,6 +171,14 @@ void mm_session_locate (mm_session_t *session, const char *post_id);
 const char *mm_session_located (const mm_session_t *session, const char **post_id, const char **root_id);
 /* Search all teams. Empty terms drop what was found. MM_FOUND tells of the results. */
 void mm_session_search (mm_session_t *session, const char *terms);
+/* The messages that mention the user, newest first, in place of what was found before: by @name,
+   the words of the settings, the first name if it is one and @group of the groups of the user;
+   mm_session_found () has them as they come. FALSE if the server cannot be asked now. */
+gboolean mm_session_mentions (mm_session_t *session);
+/* The requests of the last search or mentions that failed: what was found is not all */
+guint mm_session_search_failed (const mm_session_t *session);
+/* The search under way is given up: its requests not yet sent are not; what it found stays. */
+void mm_session_search_stop (mm_session_t *session);
 /* mm_found_t, the newest first; busy while more may come */
 const GPtrArray *mm_session_found (const mm_session_t *session, gboolean *busy);
 /* The text of a notification: a short message whole, the beginning of a longer one */

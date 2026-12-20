@@ -720,6 +720,10 @@ chat_execute (long command)
         chat_edit_header ();
         return MSG_HANDLED;
 
+    case CK_ChatMentions:
+        chat_mentions ();
+        return MSG_HANDLED;
+
     case CK_ChatShowHeader:
         chat_toggle_header ();
         return MSG_HANDLED;

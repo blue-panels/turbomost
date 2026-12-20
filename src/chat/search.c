@@ -3,6 +3,7 @@
 #include <config.h>
 
 #include "src/chat/private.h"
+#include "src/mentions.h"
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -65,6 +66,20 @@ chat_demo (void)
     // Seen after the question and before the answer
     c->viewed_ms = now - 2950000;
     {
+        // A mention of the user, long ago: Recent mentions finds it.
+        g_autofree char *text = g_strdup_printf ("@%s, посмотри, пожалуйста, релиз до вечера", g_get_user_name ());
+
+        g_autofree char *unread = g_strdup_printf ("@%s, и ещё один вопрос по релизу", g_get_user_name ());
+        post_t *root = post_new (now - 3 * 86400000, "anna", text);
+        post_t *reply = post_new (now - 2900000, "anna", unread);
+
+        root->id = g_strdup ("demo-mention");
+        g_ptr_array_add (c->posts, root);
+        // Not read: in its thread, after the channel was seen last
+        reply->root_id = g_strdup (root->id);
+        g_ptr_array_add (c->posts, reply);
+    }
+    {
         // An alert of a webhook, as Grafana sends it
         post_t *alert = post_new (now - 3200000, "Grafana", "");
         post_attachment_t *a = g_new0 (post_attachment_t, 1);
@@ -117,7 +132,8 @@ chat_demo (void)
         {
             post_t *post = g_ptr_array_index (channel->posts, k);
 
-            post->id = g_uuid_string_random ();
+            if (post->id == NULL)
+                post->id = g_uuid_string_random ();
         }
     }
 }
@@ -239,17 +255,122 @@ chat_go_to_post (const char *id, const char *root_id)
 
 /* --------------------------------------------------------------------------------------------- */
 
-void
-chat_search_all (const char *text)
+/* The messages of the demo that mention the user, by the name */
+static void
+chat_demo_mentions (void)
 {
-    static const search_source_t source = { chat_search_start, chat_search_found };
-    const mm_found_t *found = search_window_run (text, &source);
+    g_autofree char *name = g_strconcat ("@", g_get_user_name (), (char *) NULL);
+
+    g_ptr_array_set_size (chat.found, 0);
+    for (guint i = 0; i < chat.channels->len; i++)
+    {
+        channel_t *channel = g_ptr_array_index (chat.channels, i);
+
+        for (guint j = 0; j < channel->posts->len; j++)
+        {
+            post_t *post = g_ptr_array_index (channel->posts, j);
+            g_autofree char *text = post_whole_text (post);
+
+            // Not the user's own, as the server has it
+            if (g_strcmp0 (post->user_id, g_get_user_name ()) != 0 && mentions_in_text (text, name, FALSE))
+            {
+                mm_found_t *found = g_new (mm_found_t, 1);
+
+                found->channel = channel;
+                found->post = post;
+                g_ptr_array_insert (chat.found, 0, found);
+            }
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static guint chat_mentions_not_asked = 0;  // servers connecting or waiting when they were asked
+
+/* The servers that could not be asked, or not all of whose answers came */
+static guint
+chat_mentions_left_out (void)
+{
+    guint left_out = chat_mentions_not_asked;
+
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        left_out += server->session != NULL && mm_session_search_failed (server->session) != 0;
+    }
+    return left_out;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_mentions_start (const char *terms)
+{
+    (void) terms;
+    // The session is about to free what it found before.
+    g_ptr_array_set_size (chat.merged, 0);
+    chat_mentions_not_asked = 0;
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session == NULL || !mm_session_mentions (server->session))
+            chat_mentions_not_asked++;
+    }
+    if (chat.session == NULL)
+        chat_demo_mentions ();
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* Whether the message found came after the user last read where it is: its thread, if the user
+   follows it, else its channel; not, when that is not known */
+static gboolean
+chat_found_unread (const mm_found_t *found)
+{
+    const post_t *post = found->post;
+    mm_session_t *session = found->channel != NULL ? chat_session_of_channel (found->channel) : NULL;
+    const GPtrArray *threads = session != NULL && post->root_id != NULL ? mm_session_threads (session) : NULL;
+
+    for (guint i = 0; threads != NULL && i < threads->len; i++)
+    {
+        const thread_t *thread = g_ptr_array_index ((GPtrArray *) threads, i);
+
+        // Read whole, as told by another device, with no time: nothing of it is unread.
+        if (g_strcmp0 (thread->id, post->root_id) == 0)
+            return (thread->unread > 0 || thread->mentions > 0) && thread->viewed_ms > 0
+                && post->time_ms > thread->viewed_ms;
+    }
+    return found->channel != NULL && (found->channel->unread > 0 || found->channel->mentions > 0)
+        && found->channel->viewed_ms > 0 && post->time_ms > found->channel->viewed_ms;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The search of the window closed is given up: nothing more is asked for it. */
+static void
+chat_search_stop (void)
+{
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL)
+            mm_session_search_stop (server->session);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The message chosen in a list of found ones, shown in its channel */
+static void
+chat_open_found (const mm_found_t *found)
+{
     g_autoptr (GPtrArray) nodes = g_ptr_array_new ();
     g_autofree char *id = NULL;
     g_autofree char *root = NULL;
-
-    if (found == NULL)
-        return;
 
     id = g_strdup (found->post->id);
     root = g_strdup (found->post->root_id);
@@ -269,6 +390,38 @@ chat_search_all (const char *text)
         return;
 
     chat_go_to_post (id, root);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+chat_search_all (const char *text)
+{
+    static const search_source_t source = { chat_search_start, chat_search_found, NULL, NULL, NULL };
+    const mm_found_t *found = search_window_run (text, &source);
+
+    chat_search_stop ();
+    if (found != NULL)
+        chat_open_found (found);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages that mention the user, on all the servers, newest first, as Recent mentions in the
+   web client */
+void
+chat_mentions (void)
+{
+    static const search_source_t source = { chat_mentions_start, chat_search_found, N_ ("Recent mentions"),
+                                            chat_mentions_left_out, chat_found_unread };
+    search_source_t translated = source;
+    const mm_found_t *found;
+
+    translated.title = _ (source.title);
+    found = search_window_run (NULL, &translated);
+    chat_search_stop ();
+    if (found != NULL)
+        chat_open_found (found);
 }
 
 /* --------------------------------------------------------------------------------------------- */

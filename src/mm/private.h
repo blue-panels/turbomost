@@ -63,6 +63,8 @@ typedef enum
     MM_SCHEDULE,       // one more of them
     MM_RESCHEDULE,     // one of them changed
     MM_UNSCHEDULE,     // one of them taken away
+    MM_GROUPS,         // the groups of the user, for the mentions of them
+    MM_MENTION_ME,     // the user again, for the words that mention the user now
 } mm_operation_t;
 
 typedef struct
@@ -84,6 +86,8 @@ typedef struct
     char *notice;      // which is this
     char *edit_base;
     char *team;
+    char *mention;      // the word a search for mentions is of, NULL for another search
+    gboolean exact;     // it is the first name, found as it is written
     channel_t *channel;
     guint epoch;
     guint search;
@@ -155,6 +159,7 @@ struct mm_session_t
     GPtrArray *found;
     guint search;        // the last search
     guint search_left;   // its requests to be answered
+    guint search_failed; // its requests that failed: what it found is not all
     GPtrArray *choices;  // mm_choice_t
     guint find;
     guint find_left;
@@ -202,6 +207,8 @@ struct mm_session_t
     GHashTable *asked;      // mm_asked_t by "post name"
     char *me;
     char *me_handle;     // which mentions name
+    GPtrArray *mention_words; // what mentions the user: @name and the words of the settings
+    char *mention_first; // the first name, which mentions the user as it is written; NULL for none
     char *located[3];    // the channel, the message and the root of the last one located
     channel_t *selected;
     channel_t *kept_unread; // shown, and not seen until another one is
@@ -269,6 +276,20 @@ gboolean mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post,
 /* search.c */
 void mm_found_free (gpointer data);
 void mm_add_found (mm_session_t *session, GPtrArray *posts);
+/* What mentions the user, from the user as the server has it: @name, the words of the settings, the
+   first name if it is one */
+void mm_mention_words (mm_session_t *session, JsonObject *me);
+/* The groups of the user asked for, the user had again: the mentions are looked for when they come */
+void mm_mentions_groups (mm_session_t *session);
+/* The groups of the user have come, NULL for none: the mentions are looked for. */
+void mm_mentions_search (mm_session_t *session, JsonArray *groups);
+#define MM_MENTIONS_PAGE 60  // messages a page of a search for mentions
+#define MM_MENTIONS_PAGES 5  // at most, each word in each team
+/* After a page of a search for mentions that found @found: the next page, if it may have more, or
+   the search marked as not all at the last page asked for */
+void mm_mentions_next (mm_session_t *session, const mm_job_t *job, guint found);
+/* What a search for mentions found that does not mention the user, or is the user's, goes. */
+void mm_mentions_only (const mm_session_t *session, const mm_job_t *job, GPtrArray *posts);
 
 /* status.c */
 gboolean mm_statuses_list (mm_session_t *session, const mm_job_t *job, JsonArray *array);

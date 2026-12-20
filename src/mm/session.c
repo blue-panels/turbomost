@@ -64,7 +64,9 @@ mm_job_may_be_denied (const mm_job_t *job)
 {
     return job->operation == MM_SEND || job->operation == MM_EDIT || job->operation == MM_DELETE
         || job->operation == MM_REACT || job->operation == MM_UNREACT
-        || job->operation == MM_SEARCH || job->operation == MM_MEMBER || job->operation == MM_CHANNEL
+        || job->operation == MM_SEARCH || job->operation == MM_GROUPS || job->operation == MM_MENTION_ME
+        || job->operation == MM_MEMBER
+        || job->operation == MM_CHANNEL
         || job->operation == MM_STATUSES || job->operation == MM_SET_STATUS || job->operation == MM_USERS
         || job->operation == MM_UNREAD
         || job->operation == MM_LOCATE || job->operation == MM_COMMANDS || job->operation == MM_COMMAND
@@ -113,6 +115,7 @@ mm_job_free (mm_job_t *job)
     g_free (job->notice);
     g_free (job->edit_base);
     g_free (job->team);
+    g_free (job->mention);
     g_clear_pointer (&job->people, g_ptr_array_unref);
     g_free (job);
 }
@@ -164,7 +167,22 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
     if (job->operation == MM_SEARCH && job->search == session->search)
     {
         session->search_left--;
+        session->search_failed++;
         session->notify (MM_FOUND, NULL, session->notify_data);
+    }
+    // The words of before, if the user cannot be had again: those set meanwhile are not looked for.
+    if (job->operation == MM_MENTION_ME && job->search == session->search)
+    {
+        session->search_failed++;
+        mm_mentions_groups (session);
+    }
+    // No groups, as with no license: the mentions are looked for all the same. Another failure
+    // leaves out the mentions of the groups: what is found is not all.
+    if (job->operation == MM_GROUPS && job->search == session->search)
+    {
+        if (!job->denied)
+            session->search_failed++;
+        mm_mentions_search (session, NULL);
     }
     if (mm_job_is_find (job) && job->search == session->find)
     {
@@ -418,6 +436,9 @@ mm_request_done (mm_session_t *session, http_response_t *response)
         {
             job->unknown = status == 404;
             job->denied = status >= 400 && status < 500 && status != 401 && status != 429;
+            // Groups a server does not have, as with no license; another answer is a failure.
+            if (job->operation == MM_GROUPS)
+                job->denied = status == 403 || status == 404 || status == 501;
             mm_job_failed (session, job);
         }
         if (session->stopped)
@@ -426,21 +447,24 @@ mm_request_done (mm_session_t *session, http_response_t *response)
             mm_clear_queue (session);
         }
 
-        // Never expose an error string supplied by the server or curl on the screen.
-        mm_status (session, status == 401 ? "Session expired. Use File > Sign in."
-                    : status == 429 ? "Rate limited. Wait before trying again."
-                    : status == 403 && session->stopped ? "Access denied. Check permissions and restart."
-                    : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
-                    : job != NULL && job->operation == MM_EDIT ? "Message update failed."
-                    : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
-                    : job != NULL && job->operation == MM_SET_STATUS ? "Status change failed."
-                    : job != NULL && job->operation == MM_HEADER ? "Channel header change failed."
-                    : job != NULL && (job->operation == MM_COMMAND || job->operation == MM_COMMANDS) ? "Command failed."
-                    : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
-                    : job != NULL && job->reaction != NULL ? "Reaction failed."
-                    : job != NULL && job->operation == MM_SEARCH ? "Search failed."
-                    : job != NULL && mm_job_is_of_channel (job) ? "Channel request failed."
-                    : "Mattermost request failed.");
+        // Never expose an error string supplied by the server or curl on the screen. A server with
+        // no groups, as with no license, has not failed.
+        if (!(job != NULL && job->operation == MM_GROUPS && (status == 403 || status == 404 || status == 501))
+            && !(job != NULL && job->operation == MM_MENTION_ME && !session->stopped && status != 429))
+            mm_status (session, status == 401 ? "Session expired. Use File > Sign in."
+                        : status == 429 ? "Rate limited. Wait before trying again."
+                        : status == 403 && session->stopped ? "Access denied. Check permissions and restart."
+                        : job != NULL && job->operation == MM_SEND ? "Message delivery failed."
+                        : job != NULL && job->operation == MM_EDIT ? "Message update failed."
+                        : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
+                        : job != NULL && job->operation == MM_SET_STATUS ? "Status change failed."
+                        : job != NULL && job->operation == MM_HEADER ? "Channel header change failed."
+                        : job != NULL && (job->operation == MM_COMMAND || job->operation == MM_COMMANDS) ? "Command failed."
+                        : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
+                        : job != NULL && job->reaction != NULL ? "Reaction failed."
+                        : job != NULL && job->operation == MM_SEARCH ? "Search failed."
+                        : job != NULL && mm_job_is_of_channel (job) ? "Channel request failed."
+                        : "Mattermost request failed.");
     }
     else if (g_queue_is_empty (&session->queue) && !session->ready && !session->stopped)
     {
@@ -504,6 +528,13 @@ mm_start_next (mm_session_t *session)
         http_request_t *request;
 
         if ((job->operation == MM_SYNC || job->operation == MM_THREAD) && job->channel->gone)
+        {
+            mm_job_free (job);
+            continue;
+        }
+        // A search another one has replaced is not asked for: its answer would not count.
+        if ((job->operation == MM_SEARCH || job->operation == MM_GROUPS || job->operation == MM_MENTION_ME)
+            && job->search != session->search)
         {
             mm_job_free (job);
             continue;
@@ -696,6 +727,8 @@ mm_session_free (mm_session_t *session)
     g_free (session->host);
     g_free (session->me);
     g_free (session->me_handle);
+    g_clear_pointer (&session->mention_words, g_ptr_array_unref);
+    g_free (session->mention_first);
     for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)
         g_free (session->located[i]);
     g_free (session);

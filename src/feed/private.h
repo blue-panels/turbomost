@@ -86,6 +86,7 @@ typedef struct row
     row_kind_t kind;
     char *text;
     char *time;  // of ROW_HEAD
+    char *marks; // of ROW_HEAD, at its right: pinned, saved; NULL for none
     GArray *links;
     guint8 *styles;  // one style per UTF-8 byte of a formatted text row
     const post_t *post;
@@ -132,6 +133,8 @@ struct WFeed
     gboolean drag_lost;    // the rows where the drag began have changed
     int reply_hover_color;
     char *selected_char;
+    char *pinned_char;  // under a message pinned to its channel
+    char *saved_char;   // under one the user saved
     char *bullet_char;
     char *file_char;
     GString *search;

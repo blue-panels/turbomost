@@ -88,9 +88,10 @@ feed_build_rows (WFeed *f)
         }
         if (new_day)
             feed_row (f, ROW_DAY, g_strdup (day), NULL);
+        // One pinned or saved has a heading of its own, which tells it at the right.
         if (new_day || first_new || prev == NULL || strcmp (prev->author, p->author) != 0
             || prev->bot != p->bot || prev->ephemeral != p->ephemeral
-            || p->time_ms - prev->time_ms > 300000)
+            || p->time_ms - prev->time_ms > 300000 || p->pinned || p->saved)
         {
             if (!new_day && !first_new)
                 feed_row (f, ROW_BLANK, NULL, NULL);
@@ -101,6 +102,9 @@ feed_build_rows (WFeed *f)
 
             heading->post = p;
             heading->text_row = -1;
+            if (p->pinned || p->saved)
+                heading->marks = g_strconcat (p->pinned ? f->pinned_char : "", p->pinned && p->saved ? "  " : "",
+                                              p->saved ? f->saved_char : "", (char *) NULL);
         }
         if (*p->text != '\0' || (p->files == NULL && p->attachments == NULL))
             feed_post_text (f, p, width, &text_row);
@@ -386,10 +390,19 @@ feed_draw (WFeed *f)
             tty_setcolor (f->name_color);
             if (r->cols > 9)
             {
+                const int marks = row->marks != NULL ? str_term_width1 (row->marks) : 0;
+                const int marks_x = r->cols - 3 - marks;
+
                 tty_print_string (str_term_trim (row->text, r->cols - 9));
                 tty_setcolor (f->time_color);
                 tty_print_string ("  ");
                 tty_print_string (row->time);
+                // At the right, where there is room after the time
+                if (marks != 0 && marks_x >= 1 + str_term_width1 (row->text) + 2 + str_term_width1 (row->time) + 2)
+                {
+                    widget_gotoyx (f, y, marks_x);
+                    tty_print_string (row->marks);
+                }
             }
             else
                 tty_print_string (str_term_trim (row->text, r->cols - 2));
@@ -611,6 +624,8 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         g_free (f->root_id);
         g_free (f->selected_id);
         g_free (f->selected_char);
+        g_free (f->pinned_char);
+        g_free (f->saved_char);
         g_free (f->bullet_char);
         g_free (f->file_char);
         g_clear_pointer (&f->preview, post_free);
@@ -855,6 +870,10 @@ feed_apply_skin (WFeed *f)
     }
     g_free (f->selected_char);
     f->selected_char = mc_skin_get ("widget-editor", "chat-selected-char", "|");
+    g_free (f->pinned_char);
+    f->pinned_char = mc_skin_get ("widget-editor", "chat-pinned-char", "📌");
+    g_free (f->saved_char);
+    f->saved_char = mc_skin_get ("widget-editor", "chat-saved-char", "⚑");
     g_free (f->bullet_char);
     f->bullet_char = mc_skin_get ("widget-editor", "chat-bullet-char", "*");
     g_free (f->file_char);

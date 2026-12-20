@@ -69,6 +69,8 @@ typedef struct
     gboolean webhook;  // sent by a webhook of the user
     gboolean named;    // the author is the name the webhook took, not the one of the user
     gboolean bot;
+    gboolean pinned;   // to its channel
+    gboolean saved;    // by the user
     gboolean ephemeral;  // for the user alone, the server does not keep it
     char *text;
     GPtrArray *attachments;  // post_attachment_t, NULL for none
@@ -184,6 +186,7 @@ typedef struct
     GPtrArray *posts;
     char *oldest_id; // Where the next page of history ends.
     gboolean loaded;
+    guint pins_told;  // how many times a copy of one of its messages told of a pin
     gboolean loading;
     gboolean older;
     notify_t notify;

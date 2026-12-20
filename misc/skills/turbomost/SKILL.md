@@ -1,6 +1,6 @@
 ---
 name: turbomost
-description: Read Mattermost threads and channels, look at their images, prepare replies for the user to send, and schedule messages, with the turbomost ctl command. Use when the user asks to read, answer or schedule something in Mattermost, or gives a Mattermost link (https://host/team/pl/ID, https://host/team/channels/NAME or https://host/team/messages/@USER).
+description: Read Mattermost threads and channels, look at their images, prepare replies for the user to send, schedule messages, and list or change pinned and saved messages, with the turbomost ctl command. Use when the user asks to read, answer or schedule something in Mattermost, or gives a Mattermost link (https://host/team/pl/ID, https://host/team/channels/NAME or https://host/team/messages/@USER).
 ---
 
 # Mattermost through turbomost ctl
@@ -147,6 +147,19 @@ turbomost ctl react LINK eyes --remove
 
 `LINK` is the link of the message, as `read` prints it after the author and time.
 React only when the user asked to.
+
+## Pinned and saved
+
+```sh
+turbomost ctl pinned TARGET --json            # the messages pinned to the channel
+turbomost ctl saved --limit 50 --json         # the messages the user saved, all servers
+turbomost ctl pin LINK                        # pin to its channel; --remove unpins
+turbomost ctl save LINK                       # save for the user; --remove unsaves
+```
+
+Saved messages are the user's own to-do list: look there when the user asks what
+is left to answer. Pin, unpin, save or unsave only when the user asked to:
+everyone in the channel sees a pin.
 
 ## Schedule a message
 

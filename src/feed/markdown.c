@@ -16,6 +16,7 @@ row_free (gpointer data)
 
     g_free (r->text);
     g_free (r->time);
+    g_free (r->marks);
     g_free (r->styles);
     g_clear_pointer (&r->links, g_array_unref);
     g_clear_pointer (&r->offer, row_free);

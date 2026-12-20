@@ -167,7 +167,8 @@ search_window_update (void)
     else if (window.terms == NULL && window.input != NULL)
         footer = g_strdup (_ ("Enter searches all channels"));
     else if (found->len == 0)
-        footer = g_strdup (window.input != NULL ? _ ("Nothing found") : _ ("No mentions"));
+        footer = g_strdup (window.input != NULL || window.source->nothing == NULL ? _ ("Nothing found")
+                           : window.source->nothing);
     else
     {
         guint unread = 0;

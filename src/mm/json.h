@@ -33,6 +33,8 @@ char *mm_json_view_body (const char *channel_id);
 char *mm_json_search_body (const char *terms);
 /* A page of a search, @per_page at a time from the newest */
 char *mm_json_search_page_body (const char *terms, int page, int per_page);
+/* The preference that saves a message, as a list of one */
+char *mm_json_saved_body (const char *me, const char *post_id);
 char *mm_json_term_body (const char *term);
 char *mm_json_member_body (const char *user_id);
 char *mm_json_direct_body (const char *user_id, const char *other_id);

@@ -156,6 +156,8 @@ mm_add_posts (mm_session_t *session, const mm_job_t *job, GPtrArray *posts)
         gboolean duplicate = FALSE;
         const char *author = g_hash_table_lookup (session->users, post->user_id);
 
+        mm_post_saved (session, post);
+
         if (job->operation == MM_POSTS)
             channel->since_ms = MAX (channel->since_ms, post->update_ms);
 
@@ -367,6 +369,7 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
                                      ? post->pending_id : NULL);
     const char *author = g_hash_table_lookup (session->users, post->user_id);
 
+    mm_post_saved (session, post);
     // An older copy has nothing to tell of the reactions asked for.
     if (existing == NULL || post->update_ms >= existing->update_ms)
         mm_take_reactions (session, post);
@@ -409,7 +412,19 @@ mm_merge_post (mm_session_t *session, channel_t *channel, post_t *post, const ch
                      || (post->update_ms == existing->update_ms && mm_has_previews (post))))
             mm_take_previews (existing, post);
         if (pending || post->update_ms >= existing->update_ms)
+        {
             existing->reply_count = post->reply_count;
+            // As the server has it now, but for a change of the user's on its way, which stays
+            // shown. A copy no newer is of before the change shown.
+            if (existing->id != NULL && post->update_ms > existing->update_ms)
+            {
+                channel->pins_told += existing->pinned != post->pinned;
+                if (!mm_pin_or_save_told (session, existing->id, FALSE, post->pinned))
+                    existing->pinned = post->pinned;
+            }
+            else if (pending)
+                existing->pinned = post->pinned;
+        }
         if (post->files != NULL)
         {
             g_clear_pointer (&existing->files, g_ptr_array_unref);

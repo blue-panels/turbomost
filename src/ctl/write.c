@@ -149,6 +149,54 @@ ctl_react (const ctl_target_t *target, const char *emoji, gboolean remove)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The message of the link pinned to its channel, or unpinned */
+int
+ctl_pin (const ctl_target_t *target, gboolean remove)
+{
+    g_autofree char *post = NULL;
+    g_autofree char *path = NULL;
+    g_autoptr (JsonParser) done = NULL;
+
+    if (target->post_id == NULL)
+        return ctl_fail ("pin takes a link to a message: https://host/team/pl/ID, as read prints");
+    post = g_uri_escape_string (target->post_id, NULL, FALSE);
+    path = g_strdup_printf ("/posts/%s/%s", post, remove ? "unpin" : "pin");
+    done = ctl_call (target, "POST", path, "{}");
+    if (done == NULL)
+        return 1;
+    printf (remove ? "Unpinned it.\n" : "Pinned it to the channel.\n");
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The message of the link saved by the user, or not any more */
+int
+ctl_save (const ctl_target_t *target, gboolean remove)
+{
+    g_autofree char *me = NULL;
+    g_autofree char *user = NULL;
+    g_autofree char *path = NULL;
+    g_autofree char *body = NULL;
+    g_autoptr (JsonParser) done = NULL;
+
+    if (target->post_id == NULL)
+        return ctl_fail ("save takes a link to a message: https://host/team/pl/ID, as read prints");
+    me = ctl_me (target);
+    if (me == NULL)
+        return 1;
+    user = g_uri_escape_string (me, NULL, FALSE);
+    path = g_strdup_printf ("/users/%s/preferences%s", user, remove ? "/delete" : "");
+    body = mm_json_saved_body (me, target->post_id);
+    done = ctl_call (target, remove ? "POST" : "PUT", path, body);
+    if (done == NULL)
+        return 1;
+    printf (remove ? "Not saved any more.\n" : "Saved it.\n");
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* Whether the user at the terminal says to send it: where it goes and what, and y. FALSE with no
    terminal, as for an agent, which is not asked. */
 static gboolean

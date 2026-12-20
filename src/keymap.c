@@ -112,6 +112,7 @@ keymap_register_commands (void)
         "SignIn", "RemoveServer", "JoinChannel", "NewChannel", "DirectMessage", "LeaveChannel",
         "NotifyRules", "PinChannel", "Members", "HistoryBack", "HistoryForward", "NewMessages",
         "React", "Threads", "FollowThread", "MyStatus", "MarkUnread", "ViewFile", "ScheduleMessage", "Scheduled", "CopyLink", "CopyThreadLink", "CopyChannelLink", "ChannelInfo", "EditHeader", "ShowHeader", "Mentions",
+        "PinMessage", "SaveMessage", "PinnedMessages", "SavedMessages",
     };
     guint i;
 

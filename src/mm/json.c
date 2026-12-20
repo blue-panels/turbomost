@@ -417,6 +417,7 @@ mm_json_post (JsonObject *object)
     if (root_id != NULL && *root_id != '\0')
         post->root_id = g_strdup (root_id);
     post->reply_count = (guint) CLAMP (mm_json_integer (object, "reply_count"), 0, G_MAXUINT);
+    post->pinned = mm_json_true (object, "is_pinned");
     post->pending_id = g_strdup (mm_json_string (object, "pending_post_id"));
     const gint64 deleted = mm_json_integer (object, "delete_at");
 
@@ -687,6 +688,30 @@ mm_json_search_body (const char *terms)
     json_object_set_string_member (object, "terms", terms);
     json_object_set_boolean_member (object, "is_or_search", FALSE);
     return mm_json_body (object);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+char *
+mm_json_saved_body (const char *me, const char *post_id)
+{
+    JsonArray *array = json_array_new ();
+    JsonObject *object = json_object_new ();
+    JsonNode *root = json_node_new (JSON_NODE_ARRAY);
+    JsonGenerator *generator = json_generator_new ();
+    char *data;
+
+    json_object_set_string_member (object, "user_id", me);
+    json_object_set_string_member (object, "category", "flagged_post");
+    json_object_set_string_member (object, "name", post_id);
+    json_object_set_string_member (object, "value", "true");
+    json_array_add_object_element (array, object);
+    json_node_take_array (root, array);
+    json_generator_set_root (generator, root);
+    data = json_generator_to_data (generator, NULL);
+    json_node_unref (root);
+    g_object_unref (generator);
+    return data;
 }
 
 /* --------------------------------------------------------------------------------------------- */

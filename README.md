@@ -19,6 +19,9 @@ like them: skins, menus, customizable key bindings and mouse support.
   channels and servers; both tolerate typos.
 - Recent mentions (View > Recent mentions): the messages that mention you on all
   servers, by your name, your mention keywords and your groups, newest first.
+- Pinned and saved messages: pin a message to its channel or save it for
+  yourself from the Message menu; Channel > Pinned messages and View > Saved
+  messages list them.
 - Send and receive files (via clipboard or file picker), browse channel files
   in a dedicated tab, and view images in the terminal with kitty graphics or
   sixel; the arrow keys step through the images of a channel.

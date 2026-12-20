@@ -160,6 +160,14 @@ void mm_session_load_threads (mm_session_t *session);
 const GPtrArray *mm_session_threads (const mm_session_t *session);
 /* The replies of a thread are read, up to the time of one; @again although it was asked before */
 void mm_session_read_thread (mm_session_t *session, const char *id, gint64 until_ms, gboolean again);
+/* Pin a message to its channel, or unpin it; save it for the user, or not. At once here, and back
+   if the server refuses. FALSE if it cannot be asked now, or the change before is on its way */
+gboolean mm_session_pin (mm_session_t *session, const channel_t *channel, const post_t *post, gboolean pin);
+gboolean mm_session_save (mm_session_t *session, const post_t *post, gboolean save);
+/* The messages pinned to a channel, those the user saved: found as by a search, MM_FOUND tells of
+   them. FALSE if they cannot be asked for now */
+gboolean mm_session_pinned (mm_session_t *session, channel_t *channel);
+gboolean mm_session_saved (mm_session_t *session);
 /* The thread @id is not read from @post on, a reply or its first message. It stays so while it
    is open, until mm_session_thread_opened; MM_THREADS_CHANGED tells of it. FALSE if it cannot be asked now */
 gboolean mm_session_thread_unread (mm_session_t *session, const char *id, const post_t *post);

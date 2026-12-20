@@ -9,7 +9,7 @@ static const char *
 mm_job_method (const mm_job_t *job)
 {
     return job->operation == MM_EDIT || job->operation == MM_SET_STATUS || job->operation == MM_THREAD_READ || job->operation == MM_FOLLOW
-            || job->operation == MM_RESCHEDULE || job->operation == MM_HEADER ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
+            || job->operation == MM_RESCHEDULE || job->operation == MM_HEADER || job->operation == MM_SAVE ? "PUT" : job->operation == MM_DELETE || job->operation == MM_LEAVE
             || job->operation == MM_UNREACT || job->operation == MM_UNFOLLOW || job->operation == MM_UNSCHEDULE
         ? "DELETE"
         : job->body != NULL ? "POST" : "GET";
@@ -31,7 +31,9 @@ mm_job_is_read (const mm_job_t *job)
         && job->operation != MM_COMMANDS && job->operation != MM_STATUSES  // these hold nothing up
         && job->operation != MM_OUTSIDERS
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
-        && job->operation != MM_DIRECT && job->operation != MM_LEAVE && job->operation != MM_HEADER;
+        && job->operation != MM_DIRECT && job->operation != MM_LEAVE && job->operation != MM_HEADER
+        && job->operation != MM_PIN && job->operation != MM_UNPIN && job->operation != MM_SAVE
+        && job->operation != MM_UNSAVE;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -58,6 +60,14 @@ mm_job_is_of_threads (const mm_job_t *job)
 }
 
 /* --------------------------------------------------------------------------------------------- */
+static gboolean
+mm_job_is_pin_or_save (const mm_job_t *job)
+{
+    return job->operation == MM_PIN || job->operation == MM_UNPIN || job->operation == MM_SAVE
+        || job->operation == MM_UNSAVE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
 /* A server may forbid this and allow the rest. */
 
 static gboolean
@@ -74,6 +84,7 @@ mm_job_may_be_denied (const mm_job_t *job)
         || job->operation == MM_OUTSIDERS
         || job->operation == MM_SCHEDULED || job->operation == MM_SCHEDULE || job->operation == MM_RESCHEDULE
         || job->operation == MM_UNSCHEDULE || job->operation == MM_HEADER
+        || job->operation == MM_SAVED_IDS || mm_job_is_pin_or_save (job)
         || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
@@ -224,6 +235,8 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         session->outsiders = g_ptr_array_new_with_free_func (member_free);
         session->notify (MM_OUTSIDERS_CAME, NULL, session->notify_data);
     }
+    if (mm_job_is_pin_or_save (job))
+        mm_pin_or_save_failed (session, job);
     // Not marked: the thread open is read again, unless it was marked once more since.
     if (job->operation == MM_THREAD_UNREAD && job->page == session->thread_unread_asked
         && g_strcmp0 (session->thread_kept_unread, job->post_id) == 0)
@@ -465,6 +478,8 @@ mm_request_done (mm_session_t *session, http_response_t *response)
                         : job != NULL && job->operation == MM_DELETE ? "Message deletion failed."
                         : job != NULL && job->operation == MM_SET_STATUS ? "Status change failed."
                         : job != NULL && job->operation == MM_HEADER ? "Channel header change failed."
+                        : job != NULL && (job->operation == MM_PIN || job->operation == MM_UNPIN) ? "Pin failed."
+                        : job != NULL && (job->operation == MM_SAVE || job->operation == MM_UNSAVE) ? "Save failed."
                         : job != NULL && (job->operation == MM_COMMAND || job->operation == MM_COMMANDS) ? "Command failed."
                         : job != NULL && mm_job_is_of_threads (job) ? "Threads request failed."
                         : job != NULL && job->reaction != NULL ? "Reaction failed."
@@ -476,6 +491,8 @@ mm_request_done (mm_session_t *session, http_response_t *response)
     {
         session->ready = TRUE;
         mm_start_ws (session);
+        // Not needed to start: the chat goes on without it.
+        mm_load_saved (session);
         mm_status (session, "REST connected");
         session->notify (MM_CHANNELS, NULL, session->notify_data);
     }
@@ -669,6 +686,8 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->full_names = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->threads_touched = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->threads_read = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+    session->saved = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->saved_listed = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->statuses = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->asked_users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->bots = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
@@ -728,6 +747,8 @@ mm_session_free (mm_session_t *session)
     g_free (session->typed_in);
     g_free (session->last_team);
     g_hash_table_unref (session->threads_read);
+    g_hash_table_unref (session->saved);
+    g_hash_table_unref (session->saved_listed);
     g_hash_table_unref (session->threads_touched);
     g_free (session->token_file);
     g_free (session->host);

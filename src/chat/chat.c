@@ -410,6 +410,7 @@ chat_channel_info (void)
         { chat.header_hidden ? N_ ("Show header") : N_ ("Hide header"), CK_ChatShowHeader },
         { N_ ("Members"), CK_ChatMembers },
         { N_ ("Files"), CK_ChatFiles },
+        { N_ ("Pinned messages"), CK_ChatPinned },
         { N_ ("Pin or unpin"), CK_ChatPin },
         { N_ ("Notifications..."), CK_ChatNotifyRules },
     };
@@ -431,6 +432,7 @@ chat_thread_info (void)
         { N_ ("Open in channel"), CK_ChatReply },
         { N_ ("Copy link"), CK_ChatCopyThreadLink },
         { N_ ("Mark as unread"), CK_ChatMarkUnread },
+        { N_ ("Save or unsave"), CK_ChatSavePost },
         { N_ ("Follow or unfollow"), CK_ChatFollow },
     };
     g_autofree char *root = g_strdup (chat.thread_id);
@@ -452,6 +454,9 @@ chat_thread_info (void)
         break;
     case CK_ChatMarkUnread:
         chat_thread_mark_unread (root, channel);
+        break;
+    case CK_ChatSavePost:
+        chat_save_thread (root, channel);
         break;
     default:
         chat_follow_root (root, channel);
@@ -693,6 +698,61 @@ chat_mark_unread (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The message selected, pinned to its channel or not any more */
+void
+chat_pin_post (void)
+{
+    const post_t *post = chat_selected_post ();
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+
+    if (post == NULL)
+    {
+        message (0, _ ("Pin message"), "%s", _ ("Select a message first."));
+        return;
+    }
+    if (session != NULL)
+    {
+        if (!mm_session_pin (session, chat.channel, post, !post->pinned))
+            message (D_ERROR, _ ("Pin message"), "%s", _ ("It cannot be pinned now."));
+        return;
+    }
+    if (chat.session == NULL)
+    {
+        ((post_t *) post)->pinned = !post->pinned;
+        feed_changed (chat.feed);
+        feed_changed (chat.thread_feed);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A message saved by the user, or not any more */
+void
+chat_save_post (const post_t *post)
+{
+    mm_session_t *session = chat.channel != NULL ? chat_session_of_channel (chat.channel) : NULL;
+
+    if (post == NULL)
+    {
+        message (0, _ ("Save message"), "%s", _ ("Select a message first."));
+        return;
+    }
+    if (session != NULL)
+    {
+        if (!mm_session_save (session, post, !post->saved))
+            message (D_ERROR, _ ("Save message"), "%s", _ ("It cannot be saved now."));
+        return;
+    }
+    if (chat.session == NULL)
+    {
+        ((post_t *) post)->saved = !post->saved;
+        feed_changed (chat.feed);
+        feed_changed (chat.thread_feed);
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_execute (long command)
 {
@@ -907,6 +967,22 @@ chat_execute (long command)
 
     case CK_ChatMarkUnread:
         chat_mark_unread ();
+        return MSG_HANDLED;
+
+    case CK_ChatPinPost:
+        chat_pin_post ();
+        return MSG_HANDLED;
+
+    case CK_ChatSavePost:
+        chat_save_post (chat_selected_post ());
+        return MSG_HANDLED;
+
+    case CK_ChatPinned:
+        chat_pinned_posts ();
+        return MSG_HANDLED;
+
+    case CK_ChatSaved:
+        chat_saved_posts ();
         return MSG_HANDLED;
 
     case CK_ChatMembers:

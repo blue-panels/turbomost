@@ -397,7 +397,7 @@ chat_open_found (const mm_found_t *found)
 void
 chat_search_all (const char *text)
 {
-    static const search_source_t source = { chat_search_start, chat_search_found, NULL, NULL, NULL };
+    static const search_source_t source = { .start = chat_search_start, .found = chat_search_found };
     const mm_found_t *found = search_window_run (text, &source);
 
     chat_search_stop ();
@@ -412,12 +412,15 @@ chat_search_all (const char *text)
 void
 chat_mentions (void)
 {
-    static const search_source_t source = { chat_mentions_start, chat_search_found, N_ ("Recent mentions"),
-                                            chat_mentions_left_out, chat_found_unread };
+    static const search_source_t source = {
+        .start = chat_mentions_start, .found = chat_search_found, .title = N_ ("Recent mentions"),
+        .not_asked = chat_mentions_left_out, .unread = chat_found_unread, .nothing = N_ ("No mentions"),
+    };
     search_source_t translated = source;
     const mm_found_t *found;
 
     translated.title = _ (source.title);
+    translated.nothing = _ (source.nothing);
     found = search_window_run (NULL, &translated);
     chat_search_stop ();
     if (found != NULL)
@@ -484,4 +487,118 @@ chat_search_key (int key)
             feed_search_stop (feed, FALSE);
         return FALSE;
     }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages of the demo that are so, in @channel or in all of them */
+static void
+chat_demo_marked (const channel_t *channel, gboolean saved)
+{
+    g_ptr_array_set_size (chat.found, 0);
+    for (guint i = 0; i < chat.channels->len; i++)
+    {
+        channel_t *c = g_ptr_array_index (chat.channels, i);
+
+        for (guint j = 0; channel == NULL || c == channel ? j < c->posts->len : FALSE; j++)
+        {
+            post_t *post = g_ptr_array_index (c->posts, j);
+
+            if (!post->deleted && (saved ? post->saved : post->pinned))
+            {
+                mm_found_t *found = g_new (mm_found_t, 1);
+
+                found->channel = c;
+                found->post = post;
+                g_ptr_array_insert (chat.found, 0, found);
+            }
+        }
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static channel_t *chat_pinned_of = NULL;  // the channel whose pinned messages are listed
+
+static void
+chat_pinned_start (const char *terms)
+{
+    mm_session_t *session = chat_session_of_channel (chat_pinned_of);
+
+    (void) terms;
+    g_ptr_array_set_size (chat.merged, 0);
+    chat_mentions_not_asked = 0;
+    // What the other servers found before is not of this list: an empty search drops it.
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session != NULL && server->session != session)
+            mm_session_search (server->session, "");
+    }
+    if (session != NULL)
+        chat_mentions_not_asked = !mm_session_pinned (session, chat_pinned_of);
+    else if (chat.session == NULL)
+        chat_demo_marked (chat_pinned_of, FALSE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+static void
+chat_saved_start (const char *terms)
+{
+    (void) terms;
+    g_ptr_array_set_size (chat.merged, 0);
+    chat_mentions_not_asked = 0;
+    for (guint i = 0; i < chat.servers->len; i++)
+    {
+        const chat_server_t *server = g_ptr_array_index (chat.servers, i);
+
+        if (server->session == NULL || !mm_session_saved (server->session))
+            chat_mentions_not_asked++;
+    }
+    if (chat.session == NULL)
+        chat_demo_marked (NULL, TRUE);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A list of found messages under @title, empty with the footer @nothing; the one chosen is shown */
+static void
+chat_list_marked (void (*start) (const char *), const char *title, const char *nothing)
+{
+    const search_source_t source = {
+        .start = start, .found = chat_search_found, .title = title,
+        .not_asked = chat_mentions_left_out, .nothing = nothing,
+    };
+    const mm_found_t *found = search_window_run (NULL, &source);
+
+    chat_search_stop ();
+    if (found != NULL)
+        chat_open_found (found);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages pinned to the channel shown, as Pinned messages in the web client */
+void
+chat_pinned_posts (void)
+{
+    if (chat.channel == NULL || chat.showing_threads)
+    {
+        message (0, _ ("Pinned messages"), "%s", _ ("Open a channel first."));
+        return;
+    }
+    chat_pinned_of = chat.channel;
+    chat_list_marked (chat_pinned_start, _ ("Pinned messages"), _ ("No pinned messages"));
+    chat_pinned_of = NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages the user saved, on all the servers, as Saved messages in the web client */
+void
+chat_saved_posts (void)
+{
+    chat_list_marked (chat_saved_start, _ ("Saved messages"), _ ("No saved messages"));
 }

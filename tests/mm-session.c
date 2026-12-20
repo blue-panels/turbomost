@@ -117,6 +117,8 @@ notify (mm_event_t event, channel_t *channel, void *data)
     events[event]++;
 }
 
+#define SAVED_PATH "/users/me/preferences/flagged_post"
+
 static void
 respond (const char *method, const char *path, int status, const char *body)
 {
@@ -127,6 +129,11 @@ respond (const char *method, const char *path, int status, const char *body)
     http_body_kept_t *quota = http_body_kept_new (1024 * 1024);
     http_done_t *result = g_new0 (http_done_t, 1);
 
+    // The saved messages are asked for once the chat is there and after a break: answered here for
+    // the tests that are not of them.
+    if (!file && *request != NULL && strcmp (path, SAVED_PATH) != 0
+        && g_str_has_suffix ((*request)->url, SAVED_PATH))
+        respond ("GET", SAVED_PATH, 200, "[]");
     g_assert_nonnull (*request);
     g_assert_cmpstr ((*request)->method, ==, method);
     g_assert_cmpstr ((*request)->url, ==, url);
@@ -178,14 +185,24 @@ session_begin (const char *dir, const char *token)
     return session;
 }
 
+/* The saved messages asked for once the events come, answered for the tests not of them */
+static void
+answer_saved (void)
+{
+    if (worker->request != NULL && g_str_has_suffix (worker->request->url, SAVED_PATH))
+        respond ("GET", SAVED_PATH, 200, "[]");
+}
+
 static channel_t *
 session_finish (mm_session_t *session)
 {
     respond ("POST", "/users/ids", 200, "[{\"id\":\"bob\",\"username\":\"robert\"}]");
     respond ("GET", "/users/me/teams/core/channels/members", 200,
              "[{\"channel_id\":\"general\",\"msg_count\":11}]");
+    respond ("GET", "/users/me/preferences/flagged_post", 200, "[]");
     ws_notify (WS_CONNECTING, NULL, ws_data);
     ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+    answer_saved ();
     return g_ptr_array_index ((GPtrArray *) mm_session_channels (session), 0);
 }
 
@@ -203,6 +220,7 @@ relist (void)
     respond ("GET", "/users/me/teams/core/channels", 200,
              "[{\"id\":\"general\",\"type\":\"O\",\"name\":\"general\"},"
              "{\"id\":\"direct\",\"type\":\"D\",\"name\":\"me__bob\"}]");
+    respond ("GET", "/users/me/preferences/flagged_post", 200, "[]");
 }
 
 static void
@@ -1774,6 +1792,67 @@ test_reconnect (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+/* Messages pinned and saved: at once here, back when the server refuses; their lists */
+static void
+test_pinned_saved (const char *dir, const char *token)
+{
+    static const char listed[] =
+        "{\"order\":[\"p1\"],\"posts\":{\"p1\":{\"id\":\"p1\",\"channel_id\":\"general\","
+        "\"user_id\":\"bob\",\"create_at\":1700000010000,\"message\":\"text\",\"is_pinned\":true}}}";
+    mm_session_t *session = session_begin (dir, token);
+    channel_t *general = session_finish (session);
+    const GPtrArray *found;
+    const post_t *post;
+    const char *body;
+    gsize len;
+    gboolean busy;
+
+    ws_posted ("p1", "bob", G_GINT64_CONSTANT (1700000010000));
+    post = g_ptr_array_index (general->posts, general->posts->len - 1);
+    g_assert_cmpstr (post->id, ==, "p1");
+    g_assert_false (post->pinned);
+    g_assert_false (post->saved);
+
+    g_assert_true (mm_session_pin (session, general, post, TRUE));
+    g_assert_true (post->pinned);
+    // Another change waits for this one.
+    g_assert_false (mm_session_pin (session, general, post, FALSE));
+    respond ("POST", "/posts/p1/pin", 403, "{}");
+    g_assert_false (post->pinned);
+    g_assert_true (mm_session_pin (session, general, post, TRUE));
+    respond ("POST", "/posts/p1/pin", 200, "{\"status\":\"OK\"}");
+    g_assert_true (post->pinned);
+
+    // Saved as a preference of the user; not any more, as told by another device
+    g_assert_true (mm_session_save (session, post, TRUE));
+    g_assert_true (post->saved);
+    body = g_bytes_get_data (worker->request->body, &len);
+    g_assert_nonnull (g_strstr_len (body, (gssize) len, "\"flagged_post\""));
+    respond ("PUT", "/users/me/preferences", 200, "{\"status\":\"OK\"}");
+    g_assert_true (post->saved);
+    ws_notify (WS_TEXT, "{\"event\":\"preferences_deleted\",\"data\":{\"preferences\":"
+               "\"[{\\\"user_id\\\":\\\"me\\\",\\\"category\\\":\\\"flagged_post\\\","
+               "\\\"name\\\":\\\"p1\\\",\\\"value\\\":\\\"true\\\"}]\"}}", ws_data);
+    g_assert_false (post->saved);
+    // Refused, it is not saved.
+    g_assert_true (mm_session_save (session, post, TRUE));
+    respond ("PUT", "/users/me/preferences", 500, "{}");
+    g_assert_false (post->saved);
+
+    // The lists, as a search finds them
+    g_assert_true (mm_session_pinned (session, general));
+    respond ("GET", "/channels/general/pinned", 200, listed);
+    found = mm_session_found (session, &busy);
+    g_assert_false (busy);
+    g_assert_cmpuint (found->len, ==, 1);
+    g_assert_true (mm_session_saved (session));
+    respond ("GET", "/users/me/posts/flagged?per_page=60&page=0", 200, listed);
+    found = mm_session_found (session, &busy);
+    g_assert_cmpuint (found->len, ==, 1);
+    g_assert_null (worker->request);
+    mm_session_free (session);
+}
+
 /* Recent mentions: the groups first, a search of each word, and what does not mention the user goes */
 static void
 test_mentions (const char *dir, const char *token)
@@ -2105,6 +2184,8 @@ main (void)
     respond ("POST", "/users/ids", 200, "[{\"id\":\"bob\",\"username\":\"robert\"}]");
     respond ("GET", "/users/me/teams/core/channels/members", 200,
              "[{\"channel_id\":\"general\",\"msg_count\":11}]");
+    // Once the chat is there: the messages the user saved
+    respond ("GET", "/users/me/preferences/flagged_post", 200, "[{\"category\":\"flagged_post\",\"name\":\"p60\"}]");
 
     g_assert_cmpuint (events[MM_CHANNELS], ==, 1);
     g_assert_cmpstr (mm_session_status (session), ==, "WebSocket unavailable");
@@ -2269,6 +2350,7 @@ main (void)
     test_reconnect (dir, token, page);
     test_search (dir, token);
     test_mentions (dir, token);
+    test_pinned_saved (dir, token);
     test_delete (dir, token);
     test_files (dir, token);
     test_membership (dir, token);

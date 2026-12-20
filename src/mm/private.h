@@ -66,6 +66,11 @@ typedef enum
     MM_UNSCHEDULE,     // one of them taken away
     MM_GROUPS,         // the groups of the user, for the mentions of them
     MM_MENTION_ME,     // the user again, for the words that mention the user now
+    MM_SAVED_IDS,      // the messages the user saved
+    MM_PIN,            // a message pinned to its channel
+    MM_UNPIN,
+    MM_SAVE,           // a message saved by the user
+    MM_UNSAVE,
 } mm_operation_t;
 
 typedef struct
@@ -88,6 +93,9 @@ typedef struct
     char *edit_base;
     char *team;
     char *mention;      // the word a search for mentions is of, NULL for another search
+    gboolean paged;     // a list asked for a page at a time, with "&page=" last in the path
+    guint told;         // the events of saves before a list of them was asked for
+    gboolean was;       // pinned or saved before it, as the server has it: so again if refused
     gboolean exact;     // it is the first name, found as it is written
     channel_t *channel;
     guint epoch;
@@ -213,6 +221,9 @@ struct mm_session_t
     char *located[3];    // the channel, the message and the root of the last one located
     channel_t *selected;
     channel_t *kept_unread; // shown, and not seen until another one is
+    GHashTable *saved;   // the IDs of the messages the user saved
+    guint saved_told;    // how many times the server told of saves by events
+    GHashTable *saved_listed; // the IDs a list of the saved ones has so far
     char *thread_kept_unread; // the ID of the thread open marked unread, not read until opened again
     guint thread_unread_asked; // how many times a thread was marked unread: a job knows its turn
     gint64 retry_at;
@@ -327,6 +338,22 @@ void mm_commands_failed (mm_session_t *session, const mm_job_t *job);
 gboolean mm_threads_config (mm_session_t *session, JsonObject *object);
 gboolean mm_threads_list (mm_session_t *session, const mm_job_t *job, JsonObject *object);
 void mm_thread_was_read (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+/* saved.c */
+void mm_saved_preferences (mm_session_t *session, JsonArray *preferences, gboolean add);
+void mm_saved_told (mm_session_t *session, JsonArray *preferences, gboolean add);
+void mm_saved_list (mm_session_t *session, const mm_job_t *job, JsonArray *preferences);
+gboolean mm_pin_or_save_told (mm_session_t *session, const char *id, gboolean save, gboolean state);
+void mm_load_saved (mm_session_t *session);
+void mm_post_saved (const mm_session_t *session, post_t *post);
+void mm_pin_or_save_failed (mm_session_t *session, const mm_job_t *job);
+void mm_pin_or_save_done (mm_session_t *session, const mm_job_t *job);
+#define MM_SAVED_PAGE 60   // saved messages a page
+#define MM_SAVED_PAGES 10  // pages of them at most
+void mm_list_next (mm_session_t *session, const mm_job_t *job, guint found);
+void mm_saved_found (mm_session_t *session, const GPtrArray *posts);
+gboolean mm_list_restarted (mm_session_t *session, const mm_job_t *job);
+void mm_saved_whole (mm_session_t *session);
+void mm_pinned_whole (mm_session_t *session, const mm_job_t *job, const GPtrArray *posts);
 /* Those of a channel, or the one of a message, are gone; NULL for none */
 void mm_forget_threads (mm_session_t *session, const char *channel_id, const char *post_id);
 gboolean mm_ws_thread (mm_session_t *session, const char *event, JsonObject *root, JsonObject *data);

@@ -422,3 +422,98 @@ ctl_search (const char *terms, const char *server, gint64 since_ms, int limit, g
     ctl_print_found (servers, found, limit, FALSE, json, &failed);
     return failed != 0 ? 1 : 0;
 }
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages of @answer, a list of them, found on @server */
+static int
+ctl_take_found (ctl_server_t *server, JsonParser *answer, GPtrArray *found, guint *count)
+{
+    g_autoptr (GPtrArray) posts = answer != NULL ? mm_json_posts (json_parser_get_root (answer), NULL) : NULL;
+
+    if (posts == NULL)
+        return 1;
+    *count = posts->len;
+    while (posts->len != 0)
+    {
+        post_t *post = g_ptr_array_steal_index (posts, 0);
+        ctl_found_t *each;
+
+        // One of no channel is not to be shown where it is.
+        if (post->channel_id == NULL)
+        {
+            post_free (post);
+            continue;
+        }
+        each = g_new0 (ctl_found_t, 1);
+        each->post = post;
+        each->server = server;
+        g_ptr_array_add (found, each);
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages pinned to the channel of @target, newest first */
+int
+ctl_pinned (const ctl_target_t *target, int limit, gboolean json)
+{
+    int failed = 0;
+    g_autoptr (GPtrArray) servers = ctl_servers_open (target->host, &failed);
+    g_autoptr (GPtrArray) found = g_ptr_array_new_with_free_func (ctl_found_free);
+    g_autofree char *part = g_uri_escape_string (target->channel_id, NULL, FALSE);
+    g_autofree char *path = g_strdup_printf ("/channels/%s/pinned", part);
+    ctl_server_t *server;
+    g_autoptr (JsonParser) answer = NULL;
+    guint count;
+
+    if (servers == NULL)
+        return 1;
+    if (servers->len == 0)
+        return ctl_fail ("%s: not signed in to it", target->host);
+    server = g_ptr_array_index (servers, 0);
+    answer = ctl_call (&server->target, "GET", path, NULL);
+    failed += ctl_take_found (server, answer, found, &count);
+    ctl_print_found (servers, found, limit, FALSE, json, &failed);
+    return failed != 0 ? 1 : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The messages the user saved, of all servers or of @server, newest first */
+int
+ctl_saved (const char *server, int limit, gboolean json)
+{
+    int failed = 0;
+    g_autoptr (GPtrArray) servers = ctl_servers_open (server, &failed);
+    g_autoptr (GPtrArray) found = g_ptr_array_new_with_free_func (ctl_found_free);
+
+    if (servers == NULL)
+        return 1;
+    for (guint k = 0; k < servers->len; k++)
+    {
+        ctl_server_t *each = g_ptr_array_index (servers, k);
+        g_autofree char *me = g_uri_escape_string (each->me, NULL, FALSE);
+        const int per_page = 60;
+
+        // A page at a time, as many as the limit takes
+        for (int page = 0; page * per_page < limit; page++)
+        {
+            g_autofree char *path = g_strdup_printf ("/users/%s/posts/flagged?page=%d&per_page=%d", me, page,
+                                                     per_page);
+            g_autoptr (JsonParser) answer = ctl_call (&each->target, "GET", path, NULL);
+            guint count = 0;
+
+            if (ctl_take_found (each, answer, found, &count) != 0)
+            {
+                failed++;
+                break;
+            }
+            if (count < (guint) per_page)
+                break;
+        }
+    }
+    ctl_print_found (servers, found, limit, FALSE, json, &failed);
+    return failed != 0 ? 1 : 0;
+}

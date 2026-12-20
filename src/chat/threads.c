@@ -440,6 +440,25 @@ chat_thread_mark_unread (const char *root, channel_t *channel)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The first message of the thread @root of @channel saved, or not any more */
+void
+chat_save_thread (const char *root, channel_t *channel)
+{
+    const thread_t *thread = chat_thread_by_id (root);
+    const post_t *post = NULL;
+
+    for (guint i = 0; i < channel->posts->len && post == NULL; i++)
+    {
+        const post_t *other = g_ptr_array_index (channel->posts, i);
+
+        if (g_strcmp0 (other->id, root) == 0)
+            post = other;
+    }
+    chat_save_post (post != NULL ? post : thread != NULL ? thread->root : NULL);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The threads of the demo, for TURBOMOST_DEMO=threads */
 void
 chat_demo_threads (void)

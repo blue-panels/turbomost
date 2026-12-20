@@ -50,6 +50,10 @@ enum
     CK_ChatEditHeader,
     CK_ChatShowHeader,
     CK_ChatMentions,
+    CK_ChatPinPost,
+    CK_ChatSavePost,
+    CK_ChatPinned,
+    CK_ChatSaved,
 };
 
 extern const global_keymap_t *chat_map;

@@ -58,6 +58,7 @@ mm_json_thread (mm_session_t *session, JsonObject *object, const char *team_id, 
         return NULL;
     }
     thread = thread_new (id);
+    mm_post_saved (session, post);
     thread->root = post;
     thread->team_id = g_strdup (team_id);
     thread->replies = CLAMP (mm_json_integer (object, "reply_count"), 0, THREADS_COUNT);

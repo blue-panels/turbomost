@@ -45,6 +45,8 @@ mm_ws_sync (mm_session_t *session)
             job->team_id = g_strdup (team);
         }
     }
+    // Saved or not on another device before the events came
+    mm_load_saved (session);
     mm_start_next (session);
 }
 
@@ -207,6 +209,18 @@ mm_ws_message (mm_session_t *session, const char *payload)
 
         if (updated != NULL)
             mm_channel_updated (session, updated);
+        return;
+    }
+    // Saved or not any more, here or on another device: the preferences come as JSON in a string.
+    if (strcmp (event, "preferences_changed") == 0 || strcmp (event, "preferences_deleted") == 0)
+    {
+        const char *text = mm_json_string (data, "preferences");
+        g_autoptr (JsonParser) preferences_parser = json_parser_new ();
+        JsonNode *top = text != NULL && json_parser_load_from_data (preferences_parser, text, -1, NULL)
+            ? json_parser_get_root (preferences_parser) : NULL;
+
+        if (top != NULL && JSON_NODE_HOLDS_ARRAY (top))
+            mm_saved_told (session, json_node_get_array (top), event[12] == 'c');
         return;
     }
     // Marked not read here or on another device

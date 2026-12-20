@@ -202,6 +202,11 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
         if (job->search == session->search)
         {
             session->search_left--;
+            if (mm_list_restarted (session, job))
+            {
+                session->notify (MM_FOUND, NULL, session->notify_data);
+                return TRUE;
+            }
             if (job->mention != NULL)
             {
                 const guint found = posts->len;
@@ -209,7 +214,16 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
                 mm_mentions_only (session, job, posts);
                 mm_mentions_next (session, job, found);
             }
+            mm_list_next (session, job, posts->len);
+            // The list of the saved ones tells which are; the pinned ones of a channel, which are.
+            if (job->paged)
+                mm_saved_found (session, posts);
+            if (job->channel != NULL && job->mention == NULL)
+                mm_pinned_whole (session, job, posts);
             mm_add_found (session, posts);
+            // All of the saved ones came: those not among them are not saved.
+            if (job->paged && session->search_left == 0 && session->search_failed == 0)
+                mm_saved_whole (session);
             session->notify (MM_FOUND, NULL, session->notify_data);
         }
         return TRUE;
@@ -366,6 +380,17 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
     case MM_RESCHEDULE:
     case MM_UNSCHEDULE:
         return mm_scheduled_done (session, job, object);
+    case MM_SAVED_IDS:
+        if (array == NULL)
+            return FALSE;
+        mm_saved_list (session, job, array);
+        return TRUE;
+    case MM_PIN:
+    case MM_UNPIN:
+    case MM_SAVE:
+    case MM_UNSAVE:
+        mm_pin_or_save_done (session, job);
+        return TRUE;
     case MM_UNREAD:
         if (object == NULL)
             return FALSE;

@@ -25,6 +25,10 @@
     "  watch [--mentions] [--until WHEN] [--server HOST] [--json]   (as they come; a line each)\n"   \
     "  mark-read TARGET                         (a link to a message: its thread if replies are\n"  \
     "                                           collapsed, else its whole channel)\n"               \
+    "  pinned TARGET [--limit N] [--json]       (the messages pinned to the channel)\n"           \
+    "  saved [--limit N] [--server HOST] [--json]   (the messages you saved)\n"                    \
+    "  pin LINK [--remove]                      (pin the message to its channel, or unpin it)\n"   \
+    "  save LINK [--remove]                     (save the message for yourself, or not any more)\n" \
     "TARGET: https://host/team/pl/POST_ID (its thread), https://host/team/channels/NAME,\n"            \
     "        https://host/team/messages/@USER, ~channel or @user [--server HOST] [--team NAME]\n"    \
     "SINCE: 30m, 2h, 1d, DD.MM, DD.MM.YYYY, YYYY-MM-DD\n"                                         \
@@ -62,6 +66,10 @@ static const ctl_command_t ctl_commands[] = {
     { "who", " server json ", 1, 1, FALSE, "whom? Give @name" },
     { "status", " custom emoji until clear server ", 0, 1, FALSE, NULL },
     { "watch", " mentions until server json ", 0, 0, FALSE, NULL },
+    { "pinned", " limit json server team ", 1, 1, TRUE, "which conversation?" },
+    { "saved", " limit server json ", 0, 0, FALSE, NULL },
+    { "pin", " remove ", 1, 1, TRUE, "give the link to the message" },
+    { "save", " remove ", 1, 1, TRUE, "give the link to the message" },
 };
 
 /* --------------------------------------------------------------------------------------------- */
@@ -201,7 +209,8 @@ ctl_main (int argc, char **argv)
     }
     // A reaction is on a message: nothing else is looked for, as a conversation with a person that
     // would be begun for it.
-    if ((strcmp (command->name, "react") == 0 || strcmp (command->name, "edit") == 0)
+    if ((strcmp (command->name, "react") == 0 || strcmp (command->name, "edit") == 0
+         || strcmp (command->name, "pin") == 0 || strcmp (command->name, "save") == 0)
         && !ctl_is_message_link (argv[2]))
     {
         fprintf (stderr, "turbomost ctl %s: %s is not a link to a message (https://host/team/pl/ID, as read "
@@ -309,6 +318,8 @@ ctl_main (int argc, char **argv)
     else if (strcmp (command->name, "search") == 0)
         code = ctl_search (argv[2], server, since != NULL ? from : -1,
                            limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
+    else if (strcmp (command->name, "saved") == 0)
+        code = ctl_saved (server, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
     else if (strcmp (command->name, "reschedule") == 0 || strcmp (command->name, "unschedule") == 0)
         code = ctl_change_scheduled (argv[2], server, at, text, strcmp (command->name, "unschedule") == 0);
     else if (!ctl_resolve (argv[2], server, team, &target))
@@ -325,6 +336,12 @@ ctl_main (int argc, char **argv)
         code = ctl_edit (&target, text);
     else if (strcmp (command->name, "mark-read") == 0)
         code = ctl_mark_read (&target);
+    else if (strcmp (command->name, "pinned") == 0)
+        code = ctl_pinned (&target, limit == G_MININT ? CTL_LIMIT : MAX (1, MIN (limit, 200)), json);
+    else if (strcmp (command->name, "pin") == 0)
+        code = ctl_pin (&target, remove);
+    else if (strcmp (command->name, "save") == 0)
+        code = ctl_save (&target, remove);
     else
         code = ctl_schedule (&target, at, paths, text);
     ctl_target_free (&target);

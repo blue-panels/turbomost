@@ -13,6 +13,7 @@ typedef struct
                         // else a list of what start ("") finds, as the mentions
     guint (*not_asked) (void);  // the servers not asked or not all answered, NULL for none to tell
     gboolean (*unread) (const mm_found_t *found);  // marked so in the list; NULL for no marks
+    const char *nothing;  // the footer of a list with a title that is empty
 } search_source_t;
 
 /* Returns the post chosen, which stays the source's until the next search, or NULL. */

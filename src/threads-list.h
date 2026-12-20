@@ -12,11 +12,12 @@ typedef struct
 {
     char *id;
     char *mark;     // the count of what is not read, NULL for none
-    char *channel;
+    char *channel;  // NULL for a direct channel with the author
     char *author;   // of the first message
     char *text;     // which this is
-    char *last;     // the last reply, or who wrote
-    char *time;     // of it
+    char *time;     // of the last reply
+    char *people;   // who replied
+    char *replies;  // how many
 } threads_row_t;
 
 typedef struct WThreads WThreads;

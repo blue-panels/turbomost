@@ -1629,10 +1629,12 @@ def exercise_threads(executable, skins):
             chat.send("\x1bt")
             chat.header("Threads")
             shown("[ Unread ][ All ]")
-            shown("\u2776 # dev  boris  Кто сломал сборку?")
-            shown("anna: Кажется, я")
-            shown("# general  boris  make -j8 ninja: build stopped")
-            shown("2 replies: anna, boris")
+            shown("\u2776 boris  # dev  Кто сломал сборку?")
+            shown(">>> reply 1")
+            shown("boris  # general  make -j8 ninja: build stopped")
+            shown(">>> reply 2")
+            # Those who replied, by their initials
+            shown("\u2502   A, B   ")
             shown("Messages ][", False)
             # With no thread open there is nowhere to write.
             shown("Open a thread to reply")
@@ -1642,13 +1644,13 @@ def exercise_threads(executable, skins):
             shown("Thread | Esc")
             chat.until(lambda: "\u2776 Threads" not in chat.screen.display[2], "The thread is not read")
             chat.send("я починю\r")
-            shown(": я починю")
-            y = next(y for y, line in enumerate(chat.screen.display) if ": я починю" in line)
-            assert time.strftime("%H:") in chat.screen.display[y], chat.screen.display[y]
+            # The list tells the time of the reply.
+            chat.until(lambda: any("boris  # dev" in line and time.strftime("%H:") in line
+                                   for line in chat.screen.display), "No time of the reply")
             # A click on the thread open keeps what is written to it.
             chat.send("not sent")
             chat.until(lambda: "not sent" in composer(), "Not typed")
-            click("# dev  boris")
+            click("boris  # dev")
             chat.read(0.2)
             assert "not sent" in composer(), composer()
             chat.send("\x7f" * 8)
@@ -1667,9 +1669,9 @@ def exercise_threads(executable, skins):
             click("[ Unread ]")
             shown("No threads with unread replies")
             click("[ All ]")
-            shown("2 replies: anna, boris")
+            shown(">>> reply 2")
             # A click opens one; another channel takes the place of the list, its draft is there.
-            click("# general  boris")
+            click("boris  # general")
             shown("Thread | Esc")
             click("# general")
             chat.header("# general")
@@ -1695,7 +1697,7 @@ def exercise_threads(executable, skins):
             shown("Thread | Esc")
             chat.send("\x1b")
             shown("Thread | Esc", False)
-            shown("2 replies: anna, boris")
+            shown(">>> reply 2")
             chat.finish()
         finally:
             chat.close()

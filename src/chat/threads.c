@@ -77,40 +77,53 @@ chat_one_line (const post_t *post)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* The last reply, if it is here: the server does not tell it with the list. Else how many there
-   are and who wrote. Its time goes to @time_ms. */
-static char *
-chat_thread_last (const thread_t *thread, const channel_t *channel, gint64 *time_ms)
+/* The initials of @name: the first letters of its first two words, as "IR" of "Irina R." */
+static void
+chat_initials (GString *line, const char *name)
 {
-    const post_t *last = NULL;
-    GString *line;
+    gunichar before = ' ';
+    int taken = 0;
+
+    for (const char *p = name; *p != '\0' && taken < 2; p = g_utf8_next_char (p))
+    {
+        const gunichar c = g_utf8_get_char (p);
+
+        if (g_unichar_isspace (before) && g_unichar_isalnum (c))
+        {
+            g_string_append_unichar (line, g_unichar_toupper (c));
+            taken++;
+        }
+        before = c;
+    }
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The initials of those who wrote the replies. The time of the last reply here, if it is newer than the one the
+   server told, goes to @time_ms. */
+static char *
+chat_thread_people (const thread_t *thread, const channel_t *channel, gint64 *time_ms)
+{
+    GString *line = g_string_new (NULL);
 
     for (guint i = 0; channel != NULL && i < channel->posts->len; i++)
     {
         const post_t *post = g_ptr_array_index (channel->posts, i);
 
         if (!post->deleted && !post->ephemeral && g_strcmp0 (post->root_id, thread->id) == 0)
-            last = post;
+            *time_ms = MAX (*time_ms, post->time_ms);
     }
-    // One older than the last is not the last.
-    if (last != NULL && last->time_ms >= thread->last_reply_ms)
-    {
-        g_autofree char *author = model_label (last->author);
-        g_autofree char *text = chat_one_line (last);
-
-        *time_ms = last->time_ms;
-        return g_strdup_printf ("%s: %s", author, text);
-    }
-    line = g_string_new (NULL);
-    g_string_append_printf (line, ngettext ("%d reply", "%d replies", (gulong) thread->replies),
-                            (int) thread->replies);
-    for (guint i = 0, named = 0; i < thread->people->len; i++)
+    for (guint i = 0; i < thread->people->len; i++)
     {
         const char *id = g_ptr_array_index (thread->people, i);
         const char *name = chat.session != NULL ? mm_session_person (chat.session, id) : id;
 
         if (name != NULL)
-            g_string_append_printf (line, "%s%s", named++ == 0 ? ": " : ", ", name);
+        {
+            if (line->len != 0)
+                g_string_append (line, ", ");
+            chat_initials (line, name);
+        }
     }
     return g_string_free (line, FALSE);
 }
@@ -151,17 +164,19 @@ chat_threads_update (void)
         row = threads_row_new (thread->id);
         row->mark = thread->mentions > 0 ? g_strdup (chat_count_glyph (thread->mentions))
             : thread->unread > 0 ? g_strdup ("●") : NULL;
-        if (channel != NULL)
+        row->author = model_label (thread->root->author);
+        // A direct channel with the author is the author once more.
+        if (channel != NULL && !(channel->type == 'D' && g_strcmp0 (channel->name, row->author) == 0))
         {
             const char *glyph = chat_channel_glyph (channel);
 
             row->channel = g_strconcat (glyph, *glyph != '\0' ? " " : "", channel->name, (char *) NULL);
         }
-        else
+        else if (channel == NULL)
             row->channel = g_strdup ("?");
-        row->author = model_label (thread->root->author);
         row->text = chat_one_line (thread->root);
-        row->last = chat_thread_last (thread, channel, &time_ms);
+        row->people = chat_thread_people (thread, channel, &time_ms);
+        row->replies = g_strdup_printf (">>> reply %d", (int) thread->replies);
         time = g_date_time_new_from_unix_local (time_ms / 1000);
         row->time = time == NULL ? g_strdup ("")
             : g_date_time_format (time, g_date_time_get_year (time) != g_date_time_get_year (now) ? "%d.%m.%Y"

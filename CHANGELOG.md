@@ -1,5 +1,43 @@
 # Changes
 
+## 1.1.0
+
+- Threads you follow (Alt-T) in a list of their own: the author, the channel,
+  the first message and its replies in zebra stripes; the arrows go through the
+  list from an empty composer. The [i] of a thread opens it in its channel,
+  copies its link, marks it unread, saves it and follows it or not.
+- Recent mentions (View > Recent mentions): the messages that mention you on all
+  servers, by your name, your mention keywords and your groups, with the unread
+  ones marked.
+- Pinned and saved messages: pin or save from the Message menu; Channel >
+  Pinned messages and View > Saved messages list them.
+- Scheduled messages (Message > Schedule message), kept by the server or, on a
+  server without them, by turbomost, which sends them with a systemd timer or
+  cron while it is closed.
+- Reactions to messages, put and taken away with a click or Alt-R; the custom
+  emoji of the server are completed after `:`, and `+:name:` reacts to the last
+  message.
+- Who is online and who is typing; your own status in Options > My status.
+- The header of a channel over its messages, edited from the [i] of the
+  channel; links to a message, a thread and a channel are copied from it and
+  open in turbomost.
+- The composer completes @people, ~channels, :emoji: and the slash commands of
+  the server.
+- Mark a channel unread from a message; Alt-N goes to direct messages and
+  mentions first; Alt-Left and Alt-Right go back and forward after a jump.
+- Previews of the links in a message, quoted messages in a frame, the
+  attachments of bots and webhooks, and Markdown drawn by lua-markdown with
+  Lua 5.4.
+- A picture pasted is shown for a moment; attachments open in mcommander's
+  viewer in the terminal.
+- Options > Learn keys teaches turbomost what the terminal sends for a key.
+- `turbomost ctl` reads conversations, prepares replies, schedules messages,
+  lists mentions, unread messages, threads, pinned and saved messages, and
+  waits for new ones, from the command line for scripts and coding agents.
+  See doc/ctl.md.
+- `turbomost --help` lists the options, `--version` the libraries, and the man
+  page tells of the keys and of `turbomost ctl`.
+
 ## 1.0.1
 
 - The first public release.

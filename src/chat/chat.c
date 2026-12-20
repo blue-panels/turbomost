@@ -934,10 +934,17 @@ chat_execute (long command)
         return composing ? send_message (chat.area, NULL, MSG_KEY, '\n', NULL) : MSG_NOT_HANDLED;
 
     case CK_Up:
-        return composing && chat_begin_edit (NULL, TRUE) ? MSG_HANDLED : MSG_NOT_HANDLED;
-
+    case CK_Down:
     case CK_PageUp:
     case CK_PageDown:
+        // With no thread open there is nowhere to write: the keys go through the list of threads.
+        if (composing && chat.showing_threads && !chat.thread_active
+            && widget_get_state (WIDGET (chat.threads), WST_VISIBLE))
+            return send_message (chat.threads, NULL, MSG_ACTION, command, NULL);
+        if (command == CK_Up)
+            return composing && chat_begin_edit (NULL, TRUE) ? MSG_HANDLED : MSG_NOT_HANDLED;
+        if (command == CK_Down)
+            return MSG_NOT_HANDLED;
         if (composing && widget_get_state (WIDGET (chat.files), WST_VISIBLE) && !chat.thread_active)
             return send_message (chat.files, NULL, MSG_ACTION, command, NULL);
         if (composing && widget_get_state (WIDGET (chat.members), WST_VISIBLE) && !chat.thread_active)

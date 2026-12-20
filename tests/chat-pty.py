@@ -1639,6 +1639,11 @@ def exercise_threads(executable, skins):
             # With no thread open there is nowhere to write.
             shown("Open a thread to reply")
             assert "draft of general" not in composer()
+            # The arrows go through the list from the input.
+            chat.send("\x1bOB")
+            shown("\u258c  A, B   ")
+            chat.send("\x1bOA")
+            shown("\u258c  A, B   ", False)
             # Enter opens the one selected beside the list, and it is read.
             chat.send("\r")
             shown("Thread | Esc")

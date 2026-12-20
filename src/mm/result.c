@@ -342,6 +342,7 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
     case MM_THREADS:
         return object != NULL && mm_threads_list (session, job, object);
     case MM_THREAD_READ:
+    case MM_THREAD_UNREAD:
         if (object != NULL)
             mm_thread_was_read (session, job, object);
         return object != NULL;

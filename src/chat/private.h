@@ -181,6 +181,7 @@ typedef struct
     const char *team;  // the only team, named on the frame and not in the tree
     channel_t *channel;
     char *thread_id;
+    char *demo_kept_unread;  // the thread of the demo marked unread, not read until opened again
     GHashTable *thread_drafts;
     char *glyph_closed;
     char *glyph_open;
@@ -354,6 +355,7 @@ void chat_thread_seen (gboolean again);
 void chat_threads_changed (chat_server_t *server);
 void chat_follow_thread (void);
 void chat_follow_root (const char *root, channel_t *channel);
+void chat_thread_mark_unread (const char *root, channel_t *channel);
 void chat_demo_threads (void);
 
 /* hints.c */

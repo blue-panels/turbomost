@@ -23,7 +23,8 @@ mm_job_is_read (const mm_job_t *job)
 {
     return job->operation != MM_SEND && job->operation != MM_EDIT && job->operation != MM_DELETE
         && job->operation != MM_REACT && job->operation != MM_UNREACT
-        && job->operation != MM_THREAD_READ && job->operation != MM_FOLLOW && job->operation != MM_COMMAND
+        && job->operation != MM_THREAD_READ && job->operation != MM_THREAD_UNREAD
+        && job->operation != MM_FOLLOW && job->operation != MM_COMMAND
         && job->operation != MM_SET_STATUS && job->operation != MM_UNREAD
         && job->operation != MM_SCHEDULE && job->operation != MM_RESCHEDULE && job->operation != MM_UNSCHEDULE
         && job->operation != MM_SCHEDULED  // it holds nothing up
@@ -53,7 +54,7 @@ static gboolean
 mm_job_is_of_threads (const mm_job_t *job)
 {
     return job->operation == MM_CONFIG || job->operation == MM_THREADS || job->operation == MM_THREAD_READ
-        || job->operation == MM_FOLLOW || job->operation == MM_UNFOLLOW;
+        || job->operation == MM_THREAD_UNREAD || job->operation == MM_FOLLOW || job->operation == MM_UNFOLLOW;
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -223,6 +224,10 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
         session->outsiders = g_ptr_array_new_with_free_func (member_free);
         session->notify (MM_OUTSIDERS_CAME, NULL, session->notify_data);
     }
+    // Not marked: the thread open is read again, unless it was marked once more since.
+    if (job->operation == MM_THREAD_UNREAD && job->page == session->thread_unread_asked
+        && g_strcmp0 (session->thread_kept_unread, job->post_id) == 0)
+        g_clear_pointer (&session->thread_kept_unread, g_free);
     // Not marked: the channel shown is read again.
     if (job->operation == MM_UNREAD && session->kept_unread == job->channel)
     {
@@ -236,7 +241,8 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
     if (job->operation == MM_REACT || job->operation == MM_UNREACT)
         mm_react_done (session, job, FALSE);
     // What was shown as done is not: the server tells how it is.
-    if ((job->operation == MM_THREAD_READ || job->operation == MM_UNFOLLOW) && !session->stopped)
+    if ((job->operation == MM_THREAD_READ || job->operation == MM_THREAD_UNREAD
+         || job->operation == MM_UNFOLLOW) && !session->stopped)
         mm_session_load_threads (session);
     if (job->operation == MM_EDIT)
         session->notify (MM_EDIT_FAILED, job->channel, session->notify_data);
@@ -727,6 +733,7 @@ mm_session_free (mm_session_t *session)
     g_free (session->host);
     g_free (session->me);
     g_free (session->me_handle);
+    g_free (session->thread_kept_unread);
     g_clear_pointer (&session->mention_words, g_ptr_array_unref);
     g_free (session->mention_first);
     for (guint i = 0; i < G_N_ELEMENTS (session->located); i++)

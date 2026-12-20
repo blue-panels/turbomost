@@ -42,6 +42,7 @@ typedef enum
     MM_CONFIG,         // whether the server has threads to follow
     MM_THREADS,
     MM_THREAD_READ,
+    MM_THREAD_UNREAD,  // from a reply on
     MM_FOLLOW,
     MM_UNFOLLOW,
     MM_SEARCH,
@@ -212,6 +213,8 @@ struct mm_session_t
     char *located[3];    // the channel, the message and the root of the last one located
     channel_t *selected;
     channel_t *kept_unread; // shown, and not seen until another one is
+    char *thread_kept_unread; // the ID of the thread open marked unread, not read until opened again
+    guint thread_unread_asked; // how many times a thread was marked unread: a job knows its turn
     gint64 retry_at;
     gboolean stopped;
     notify_t notify_rule;

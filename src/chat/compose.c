@@ -638,6 +638,10 @@ chat_set_thread (const char *root_id)
     chat_save_draft ();
     g_free (chat.thread_id);
     chat.thread_id = g_strdup (root_id);
+    // One marked unread is read once it is opened again.
+    g_clear_pointer (&chat.demo_kept_unread, g_free);
+    if (chat.session != NULL)
+        mm_session_thread_opened (chat.session);
     // Beside the list of the threads there is a channel with a thread alone: what is being edited
     // in it waits for the channel.
     if (root_id == NULL && chat.showing_threads)

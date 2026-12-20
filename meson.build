@@ -263,3 +263,10 @@ subdir('tests')
 devenv = environment()
 devenv.set('TURBOMOST_DATADIR', meson.project_source_root() / 'misc')
 meson.add_devenv(devenv)
+
+# maintainer target, "meson compile -C <builddir> man-in": the roff of the man page made from its
+# markdown before a commit; needs go-md2man and perl
+# The release archive has no maint/.
+if import('fs').exists('maint/update-man-in.sh')
+  run_target('man-in', command: ['maint/update-man-in.sh', meson.project_source_root()])
+endif

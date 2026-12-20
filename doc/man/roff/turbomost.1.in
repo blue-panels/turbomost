@@ -1,0 +1,211 @@
+.\" Generated from turbomost.md by maint/update-man-in.sh. Do not edit.
+.TH TURBOMOST 1 "December 2026" "turbomost {{MAN_VERSION}}" "User Commands"
+
+.SH NAME
+.PP
+turbomost \- a Mattermost client for the terminal
+
+
+.SH SYNOPSIS
+.PP
+\fBturbomost\fP
+[\fB\-\-login\-token\fP | \fB\-\-login\-password\fP | \fB\-\-login\fP | \fB\-\-login\-oauth\fP | \fB\-\-send\-scheduled\fP | \fB\-\-version\fP | \fB\-\-help\fP]
+
+.PP
+\fBturbomost ctl\fP \fICOMMAND\fP ...
+
+.PP
+\fBturbomost\-kitty\fP
+
+
+.SH DESCRIPTION
+.PP
+\fBturbomost\fP is a terminal client for Mattermost. It shows the channels of several servers in one tree, with messages, threads, files and images, and sends desktop notifications for new messages. It runs full screen in a terminal.
+
+.PP
+F1 lists the keys and F2 opens the menu with every command.
+
+.PP
+\fBturbomost\-kitty\fP runs it in a window of kitty with a class and an icon of its own.
+
+
+.SH OPTIONS
+.TP
+\fB\-\-login\-token\fP
+Ask for the address of a server and the value of the cookie MMAUTHTOKEN of a session signed in in the browser.
+
+.TP
+\fB\-\-login\-password\fP
+Sign in with a user name and a password, where the server allows it.
+
+.TP
+\fB\-\-login\fP
+Sign in through GitLab in the browser.
+
+.TP
+\fB\-\-login\-oauth\fP
+Sign in through OAuth, with the client set by oauth_client_id in the settings.
+
+.TP
+\fB\-\-send\-scheduled\fP
+Send the scheduled messages that turbomost keeps itself, for a server that does not keep them, whose time has come, and exit. A systemd timer or cron runs it while turbomost is closed. The exit code is not 0 when a message could not be sent.
+
+.TP
+\fB\-\-version\fP
+Print the version, the libraries turbomost is built with and uses, and what it can do, and exit.
+
+.TP
+\fB\-\-help\fP
+Print the options and exit.
+
+
+.SH KEYS
+.TP
+\fBEnter / Alt\-Enter\fP
+send the message / start a new line
+
+.TP
+\fBF3\fP
+open the thread of a message; in the Files tab, view the file
+
+.TP
+\fBF5\fP
+reply
+
+.TP
+\fBF4\fP
+edit the selected message, or your last one
+
+.TP
+\fBUp\fP
+in an empty composer: edit your last message
+
+.TP
+\fBF8\fP
+delete your message
+
+.TP
+\fBF7 / Shift\-F7\fP
+search the channel / search all channels
+
+.TP
+\fBAlt\-N\fP
+go to the next unread channel: direct messages and mentions first
+
+.TP
+\fBAlt\-R\fP
+react to a message with an emoji
+
+.TP
+\fBAlt\-T\fP
+show the threads you follow
+
+.TP
+\fBAlt\-P\fP
+pin or unpin a channel
+
+.TP
+\fBCtrl\-Insert\fP
+copy a message
+
+.TP
+\fBCtrl\-V\fP
+paste an image, files or text
+
+.TP
+\fBF10\fP
+quit
+
+.PP
+A message that begins with \fI/\fP is a command of the server, as \fI/away\fP; put a space before the slash to send such a text as a message. A message of \fI+:name:\fP alone reacts to the last message with that emoji.
+
+.PP
+Options > Learn keys teaches turbomost what the terminal sends for a key that does nothing.
+
+
+.SH COMMAND LINE
+.PP
+\fBturbomost ctl\fP reads conversations, prepares replies and schedules messages without a screen, for scripts and coding agents. It uses the servers and tokens of turbomost and does not mark anything as read. \fBturbomost ctl help\fP lists its commands:
+
+.TP
+\fBread\fP
+the messages of a channel or a thread, with the links and the files
+
+.TP
+\fBdraft, send\fP
+a reply kept as a draft, or sent
+
+.TP
+\fBschedule, scheduled, reschedule, unschedule\fP
+messages sent later
+
+.TP
+\fBreact, edit\fP
+a reaction, an edit of your message
+
+.TP
+\fBmentions, search, unread, threads\fP
+what to read
+
+.TP
+\fBmark\-read\fP
+mark a conversation read
+
+.TP
+\fBpinned, saved, pin, save\fP
+pinned and saved messages
+
+.TP
+\fBwho, status\fP
+a person, your status
+
+.TP
+\fBwatch\fP
+the messages as they come
+
+.PP
+A conversation is a link copied in turbomost or in the web client (https://host/team/pl/POST_ID, https://host/team/channels/NAME, https://host/team/messages/@USER), \fI~channel\fP or \fI@user\fP\&.
+
+
+.SH FILES
+.TP
+\fI~/.config/turbomost/ini\fP
+The settings: the servers, the skin, the notifications, the channels pinned.
+
+.TP
+\fI~/.config/turbomost/token\fP
+The token of the first server, readable by the user alone; the others have files of their own beside it.
+
+.TP
+\fI~/.config/turbomost/keymap.ini\fP
+The key bindings.
+
+.TP
+\fI~/.config/turbomost/term/$TERM\fP
+The keys learned for this terminal in Options > Learn keys.
+
+.TP
+\fI~/.local/share/turbomost/scheduled.json\fP
+The scheduled messages that turbomost keeps itself, and copies of their files.
+
+.TP
+\fI~/.cache/turbomost/\fP
+The files received and the bodies of large answers.
+
+
+.SH ENVIRONMENT
+.TP
+\fBTURBOMOST_GRAPHICS\fP
+How pictures are drawn: \fBkitty\fP, \fBsixel\fP, \fBauto\fP or \fBnone\fP\&.
+
+.TP
+\fBTURBOMOST_MARKDOWN\fP
+\fBc\fP draws Markdown with the code of turbomost instead of lua\-markdown.
+
+
+.SH SEE ALSO
+.PP
+\fBchafa\fP(1), \fBkitty\fP(1)
+
+.PP
+https://github.com/blue\-panels/turbomost

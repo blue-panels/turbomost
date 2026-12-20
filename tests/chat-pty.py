@@ -1799,13 +1799,13 @@ def exercise_menu(executable, skins):
             chat.send("!")
             chat.expect("input", "draft!")
 
-            # About has the version that --version tells, and the dog of the data files.
+            # About has the version that --version tells first, and the dog of the data files.
             chat.click(chat.cell_column(0, "Help") + 1, 1)
             shown("Connection log")
             chat.send("a")
             shown("GPL-3.0-or-later")
             shown(subprocess.run([executable, "--version"], capture_output=True, text=True,
-                                 check=True).stdout.strip())
+                                 check=True).stdout.splitlines()[0])
             dog = (Path(skins) / "about.txt").read_text(encoding="utf-8").splitlines()
             y = next(y for y, line in enumerate(chat.screen.display) if dog[1] in line)
             x = chat.cell_column(y, dog[1])

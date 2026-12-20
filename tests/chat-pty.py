@@ -1694,6 +1694,17 @@ def exercise_threads(executable, skins):
             # A click opens one; another channel takes the place of the list, its draft is there.
             click("boris  # general")
             shown("Thread | Esc")
+            # With nothing written in the thread open the arrows go through the list; Enter opens
+            # the one selected.
+            selected = lambda text: any(text in line and line[line.index(text) - 3] == "\u258c"
+                                        for line in chat.screen.display)
+            chat.send("\x1bOA")
+            chat.until(lambda: selected("boris  # dev"), "Up does not go through the list")
+            chat.send("\x1bOB")
+            chat.until(lambda: selected("boris  # general"), "Down does not go through the list")
+            chat.send("\x1bOA\r")
+            pane = lambda: "\n".join(line[88:] for line in chat.screen.display[2:8])
+            chat.until(lambda: "Кто сломал сборку?" in pane(), "Enter opens no thread")
             click("# general")
             chat.header("# general")
             shown("[ Messages ]")
@@ -1723,9 +1734,9 @@ def exercise_threads(executable, skins):
             chat.send("\r")
             shown("Thread | Esc")
             thread_menu("Open in channel")
-            chat.header("# general")
-            shown("\u258cmake -j8")
-            assert any("\u2502" in line and "# general" in line and chat.screen.buffer[y][line.index("# general")].bg != "default"
+            chat.header("# dev")
+            shown("\u258cКто сломал сборку?")
+            assert any("\u2502" in line and "# dev" in line and chat.screen.buffer[y][line.index("# dev")].bg != "default"
                        for y, line in enumerate(chat.screen.display)), "The channel is not selected in the tree"
             shown("Thread | Esc", False)
             chat.finish()

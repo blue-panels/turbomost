@@ -25,6 +25,7 @@
 #include "login.h"
 #include "ctl.h"
 #include "scheduled-send.h"
+#include "version.h"
 
 int
 main (int argc, char **argv)
@@ -40,17 +41,17 @@ main (int argc, char **argv)
 
     if (argc == 2 && strcmp (argv[1], "--version") == 0)
     {
-        printf ("turbomost %s\n", mc_global.mc_version);
+        version_print ();
         return EXIT_SUCCESS;
     }
     if (argc == 2 && strcmp (argv[1], "--help") == 0)
     {
-        puts ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version | ctl ...]");
+        version_usage (stdout);
         return EXIT_SUCCESS;
     }
     if (argc != 1 && !login && !login_oauth && !login_token && !password && !send_scheduled && !ctl)
     {
-        fputs ("Usage: turbomost [--login | --login-oauth | --login-token | --login-password | --send-scheduled | --version | ctl ...]\n", stderr);
+        version_usage (stderr);
         return EXIT_FAILURE;
     }
 

@@ -14,7 +14,7 @@ if lua.found()
 endif
 
 turbomost = executable('turbomost',
-  'main.c', 'about.c', 'keymap.c', 'key-learn.c', 'skin-picker.c', 'skin-color.c', 'search-window.c',
+  'main.c', 'version.c', 'about.c', 'keymap.c', 'key-learn.c', 'skin-picker.c', 'skin-color.c', 'search-window.c',
   'pick-window.c', 'notify-window.c', 'sound.c', 'notifier.c', 'tray.c', 'sound-picker.c',
   'fuzzy.c', 'attachment.c', 'picture-window.c', 'files-table.c', 'members-table.c', 'threads-list.c', 'emoji-picker.c', 'emoji-names.c', 'message-text.c', 'clipboard.c',
   'browser.c', 'external-viewer.c', 'scheduled-queue.c', 'scheduled-send.c', 'headless.c', 'drafts.c', 'ctl/ctl.c', 'ctl/common.c', 'ctl/read.c', 'ctl/write.c', 'ctl/scheduled.c', 'ctl/search.c',
@@ -33,7 +33,17 @@ turbomost = executable('turbomost',
   install: true,
 )
 
-install_man('../misc/turbomost.1')
+# The roff is made from doc/man/turbomost.md by maint/update-man-in.sh before a commit; the build
+# only puts the version in.
+custom_target('turbomost.1',
+  input: '../doc/man/roff/turbomost.1.in',
+  output: 'turbomost.1',
+  command: [find_program('sed'), '-e', 's|{{MAN_VERSION}}|@0@|g'.format(meson.project_version().split('-')[0]),
+            '@INPUT@'],
+  capture: true,
+  install: true,
+  install_dir: get_option('mandir') / 'man1',
+)
 install_symlink('turbomost-kitty.1', pointing_to: 'turbomost.1', install_dir: get_option('mandir') / 'man1')
 install_data('../misc/org.turbomost.Login.desktop', '../misc/turbomost.desktop',
   install_dir: datadir / 'applications')

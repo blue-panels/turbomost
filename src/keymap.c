@@ -52,7 +52,7 @@ static const binding_t chat_keys[] = {
     { "Help", "f1" },          { "Thread", "f3" },     { "Edit", "f4" },
     { "Reply", "f5" },         { "Emoji", "f6" },      { "Preview", "f9" },
     { "Quit", "f10" },         { "Cancel", "esc" },    { "Enter", "enter" },
-    { "NewLine", "alt-enter; shift-enter" },           { "Up", "up" },
+    { "NewLine", "alt-enter; shift-enter" },           { "Up", "up" }, { "Down", "down" },
     { "Tab", "tab; shift-tab; ctrl-tab; ctrl-shift-tab; backtab" },
     { "Left", "left" },        { "Right", "right" },   { "PageUp", "pgup" },
     { "PageDown", "pgdn" },    { "Menu", "f2" },       { "Search", "f7" },

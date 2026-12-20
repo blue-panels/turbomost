@@ -554,11 +554,28 @@ chat_delete (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* Nothing is written, and nothing is attached, to be sent */
+static gboolean
+chat_input_empty (void)
+{
+    g_autofree char *text = textarea_get_text (chat.area);
+
+    return *text == '\0' && chat_attached () == NULL;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static cb_ret_t
 chat_enter (void)
 {
     if (chat.showing_md)
         chat_toggle_md ();
+    // With nothing written Enter opens the thread selected in the list, if another one is open.
+    else if (widget_get_state (WIDGET (chat.area), WST_FOCUSED) && chat.showing_threads
+             && widget_get_state (WIDGET (chat.threads), WST_VISIBLE)
+             && chat_input_empty () && threads_list_current (chat.threads) != NULL
+             && g_strcmp0 (threads_list_current (chat.threads), chat.thread_id) != 0)
+        chat_open_current_thread ();
     else if (widget_get_state (WIDGET (chat.area), WST_FOCUSED))
         chat_send ();
     else if (widget_get_state (WIDGET (chat.list), WST_FOCUSED)
@@ -952,8 +969,9 @@ chat_execute (long command)
     case CK_Down:
     case CK_PageUp:
     case CK_PageDown:
-        // With no thread open there is nowhere to write: the keys go through the list of threads.
-        if (composing && chat.showing_threads && !chat.thread_active
+        // With no thread open there is nowhere to write, and with nothing written the keys are not
+        // needed in the input: they go through the list of threads.
+        if (composing && chat.showing_threads && (!chat.thread_active || chat_input_empty ())
             && widget_get_state (WIDGET (chat.threads), WST_VISIBLE))
             return send_message (chat.threads, NULL, MSG_ACTION, command, NULL);
         if (command == CK_Up)

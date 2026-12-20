@@ -428,7 +428,9 @@ void
 chat_thread_info (void)
 {
     static const chat_info_item_t items[] = {
+        { N_ ("Open in channel"), CK_ChatReply },
         { N_ ("Copy link"), CK_ChatCopyThreadLink },
+        { N_ ("Mark as unread"), CK_ChatMarkUnread },
         { N_ ("Follow or unfollow"), CK_ChatFollow },
     };
     g_autofree char *root = g_strdup (chat.thread_id);
@@ -438,10 +440,23 @@ chat_thread_info (void)
     // Another thread may be open now, or none.
     if (chosen < 0 || root == NULL || g_strcmp0 (chat.thread_id, root) != 0 || chat.channel != channel)
         return;
-    if (items[chosen].command == CK_ChatCopyThreadLink)
+    switch (items[chosen].command)
+    {
+    case CK_ChatReply:
+        // The channel is selected in the tree too, and Back returns to here.
+        if (!chat_open_post (channel, root, NULL))
+            chat_go_to_post (root, NULL);
+        break;
+    case CK_ChatCopyThreadLink:
         chat_copy_open_thread_link ();
-    else
+        break;
+    case CK_ChatMarkUnread:
+        chat_thread_mark_unread (root, channel);
+        break;
+    default:
         chat_follow_root (root, channel);
+        break;
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -1370,6 +1385,7 @@ chat_run (void)
     g_clear_pointer (&chat.demo_commands, g_ptr_array_unref);
     g_free (chat.notice_text);
     g_free (chat.thread_id);
+    g_free (chat.demo_kept_unread);
     g_free (chat.click_post);
     g_free (chat.edit_id);
     g_free (chat.edit_draft);

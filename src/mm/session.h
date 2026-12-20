@@ -160,6 +160,11 @@ void mm_session_load_threads (mm_session_t *session);
 const GPtrArray *mm_session_threads (const mm_session_t *session);
 /* The replies of a thread are read, up to the time of one; @again although it was asked before */
 void mm_session_read_thread (mm_session_t *session, const char *id, gint64 until_ms, gboolean again);
+/* The thread @id is not read from @post on, a reply or its first message. It stays so while it
+   is open, until mm_session_thread_opened; MM_THREADS_CHANGED tells of it. FALSE if it cannot be asked now */
+gboolean mm_session_thread_unread (mm_session_t *session, const char *id, const post_t *post);
+/* A thread is opened, or closed: the one marked unread is read as any other */
+void mm_session_thread_opened (mm_session_t *session);
 /* Follow the thread of a message, or do not any more. FALSE if it cannot be asked now */
 gboolean mm_session_follow (mm_session_t *session, const channel_t *channel, const char *id, gboolean follow);
 /* The short name of a person, NULL if it is not known */

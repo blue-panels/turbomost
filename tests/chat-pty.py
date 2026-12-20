@@ -1455,6 +1455,7 @@ def exercise_scheduled(executable, skins):
             top = chat.screen.display[1]
             assert re.search(r"╭\[.\] Thread \| Esc", top), top
             for item, answer in (("Copy link", "The messages of the demo have no links."),
+                                 ("Mark as unread", "Follow the thread first."),
                                  ("Follow or unfollow", "This server has no threads to follow.")):
                 chat.click(top.rindex("╭[") + 3, 2)
                 shown("Follow or unfollow")
@@ -1620,6 +1621,15 @@ def exercise_threads(executable, skins):
             time.sleep(0.6)
 
         composer = lambda: "\n".join(line[24:] for line in chat.screen.display[34:38])
+
+        def thread_menu(item):
+            top = chat.screen.display[1]
+            chat.click(top.rindex("╭[") + 3, 2)
+            shown("Mark as unread")
+            item_y = next(y for y, line in enumerate(chat.screen.display) if "│ " + item in line)
+            chat.click(chat.screen.display[item_y].rindex("│ " + item) + 4, item_y + 1)
+            shown("Mark as unread", False)
+
         try:
             chat.header("# general")
             # The count of the mentions in them stands before the threads in the tree.
@@ -1652,6 +1662,12 @@ def exercise_threads(executable, skins):
             # The list tells the time of the reply.
             chat.until(lambda: any("boris  # dev" in line and time.strftime("%H:") in line
                                    for line in chat.screen.display), "No time of the reply")
+            # The [i] of the thread marks it unread, and it stays so while it is open.
+            shown("\u25cf boris  # dev", False)
+            thread_menu("Mark as unread")
+            shown("\u25cf boris  # dev")
+            chat.read(0.5)
+            shown("\u25cf boris  # dev")
             # A click on the thread open keeps what is written to it.
             chat.send("not sent")
             chat.until(lambda: "not sent" in composer(), "Not typed")
@@ -1703,6 +1719,15 @@ def exercise_threads(executable, skins):
             chat.send("\x1b")
             shown("Thread | Esc", False)
             shown(">>> reply 2")
+            # Open in channel shows its first message among those of the channel.
+            chat.send("\r")
+            shown("Thread | Esc")
+            thread_menu("Open in channel")
+            chat.header("# general")
+            shown("\u258cmake -j8")
+            assert any("\u2502" in line and "# general" in line and chat.screen.buffer[y][line.index("# general")].bg != "default"
+                       for y, line in enumerate(chat.screen.display)), "The channel is not selected in the tree"
+            shown("Thread | Esc", False)
             chat.finish()
         finally:
             chat.close()

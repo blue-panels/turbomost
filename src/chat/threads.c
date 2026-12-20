@@ -318,6 +318,8 @@ chat_thread_seen (gboolean again)
     {
         thread_t *thread = chat_thread_by_id (chat.thread_id);
 
+        if (g_strcmp0 (chat.demo_kept_unread, chat.thread_id) == 0)
+            return;
         if (thread == NULL || (thread->unread == 0 && thread->mentions == 0) || until < thread->last_reply_ms)
             return;
         thread->unread = thread->mentions = 0;
@@ -390,6 +392,50 @@ chat_follow_root (const char *root, channel_t *channel)
     else
         message (0, _ ("Follow thread"), "%s", follow ? _ ("You follow this thread now.")
                                                       : _ ("You do not follow this thread any more."));
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The thread @root of @channel is not read from the reply selected in it on, or from its last one */
+void
+chat_thread_mark_unread (const char *root, channel_t *channel)
+{
+    thread_t *thread = chat_thread_by_id (root);
+    const post_t *selected = feed_selected_post (chat.thread_feed);
+    const post_t *post = selected;
+
+    if (thread == NULL)
+    {
+        message (0, _ ("Mark as unread"), "%s", _ ("Follow the thread first."));
+        return;
+    }
+    for (guint i = 0; post == NULL && i < channel->posts->len; i++)
+    {
+        const post_t *reply = g_ptr_array_index (channel->posts, channel->posts->len - 1 - i);
+
+        if (g_strcmp0 (reply->root_id, root) == 0 && !reply->deleted && !reply->ephemeral
+            && reply->delivery == POST_DELIVERED)
+            post = reply;
+    }
+    // The last one is on its way yet: not more than the user meant is marked.
+    if (selected == NULL && (post == NULL ? thread->replies > 0 : post->time_ms < thread->last_reply_ms))
+    {
+        message (0, _ ("Mark as unread"), "%s", _ ("The replies are not here yet. Select one, or try again."));
+        return;
+    }
+    if (post == NULL)
+        post = thread->root;
+    if (chat.session != NULL)
+    {
+        if (!mm_session_thread_unread (chat.session, root, post))
+            message (D_ERROR, _ ("Mark as unread"), "%s", _ ("It cannot be marked now."));
+        return;
+    }
+    thread->unread = MAX (thread->unread, 1);
+    g_free (chat.demo_kept_unread);
+    chat.demo_kept_unread = g_strdup (root);
+    chat_threads_update ();
+    chat_tree_refresh (chat_tree_current ());
 }
 
 /* --------------------------------------------------------------------------------------------- */

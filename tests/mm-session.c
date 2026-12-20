@@ -913,6 +913,31 @@ test_threads (const char *dir, const char *token)
     mm_session_load_threads (session);
     respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
     g_assert_cmpuint (mm_session_threads (session)->len, ==, 1);
+    // Marked unread from a reply: at once, then as the server tells. It is not read while it is
+    // open, and is read once it is opened again. Refused, it is as the server has it.
+    {
+        post_t *from = post_new (G_GINT64_CONSTANT (1700000001500), "bob", "reply");
+
+        from->id = g_strdup ("r1");
+        from->root_id = g_strdup ("t2");
+        from->channel_id = g_strdup ("general");
+        g_assert_true (mm_session_thread_unread (session, "t2", from));
+        g_assert_cmpint (nth_thread (session, 0)->unread, ==, 1);
+        mm_session_read_thread (session, "t2", G_GINT64_CONSTANT (1700000002000), FALSE);
+        respond ("POST", THREADS_PATH "/t2/set_unread/r1", 200, THREAD ("t2", "5", "1700000002000", "4", "0"));
+        g_assert_cmpint (nth_thread (session, 0)->unread, ==, 4);
+        g_assert_null (worker->request);
+        mm_session_thread_opened (session);
+        mm_session_read_thread (session, "t2", G_GINT64_CONSTANT (1700000002000), FALSE);
+        g_assert_cmpint (nth_thread (session, 0)->unread, ==, 0);
+        respond ("PUT", THREADS_PATH "/t2/read/1700000002000", 200, "{}");
+        g_assert_true (mm_session_thread_unread (session, "t2", from));
+        respond ("POST", THREADS_PATH "/t2/set_unread/r1", 403, "{}");
+        respond ("GET", THREADS_LIST, 200, "{\"threads\":[" THREAD ("t2", "5", "1700000002000", "0", "0") "]}");
+        g_assert_cmpint (nth_thread (session, 0)->unread, ==, 0);
+        g_assert_null (worker->request);
+        post_free (from);
+    }
     // More than a page: the next one begins after the last of it. What an event took away meanwhile
     // does not come back with the second, and what is in none of them goes.
     {

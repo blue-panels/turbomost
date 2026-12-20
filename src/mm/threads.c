@@ -339,6 +339,9 @@ mm_session_read_thread (mm_session_t *session, const char *id, gint64 until_ms, 
     char *path;
     mm_job_t *job;
 
+    // The one marked unread stays so while it is open.
+    if (g_strcmp0 (session->thread_kept_unread, id) == 0)
+        return;
     // Not back to a reply before those read on another device
     if (thread == NULL || (thread->unread == 0 && thread->mentions == 0) || until_ms <= thread->viewed_ms
         || !mm_available (session))
@@ -399,6 +402,57 @@ mm_forget_threads (mm_session_t *session, const char *channel_id, const char *po
     }
     if (changed)
         session->notify (MM_THREADS_CHANGED, NULL, session->notify_data);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+gboolean
+mm_session_thread_unread (mm_session_t *session, const char *id, const post_t *post)
+{
+    thread_t *thread = mm_find_thread (session, id, NULL);
+    g_autofree char *rest = NULL;
+    g_autofree char *post_part = NULL;
+    const channel_t *channel;
+    char *path;
+    mm_job_t *job;
+    gint64 unread = 0;
+
+    if (thread == NULL || post == NULL || post->id == NULL || post->ephemeral
+        || post->delivery != POST_DELIVERED || !session->ready || !mm_available (session))
+        return FALSE;
+    post_part = mm_url_part (post->id);
+    rest = g_strdup_printf ("/set_unread/%s", post_part);
+    path = mm_thread_path (session, thread->team_id, id, rest);
+    if (path == NULL)
+        return FALSE;
+    // At once, as the server will tell: the replies of the others from this one on
+    channel = mm_find_channel (session, post->channel_id);
+    for (guint i = 0; channel != NULL && i < channel->posts->len; i++)
+    {
+        const post_t *other = g_ptr_array_index (channel->posts, i);
+
+        if (g_strcmp0 (other->root_id, id) == 0 && other->time_ms >= post->time_ms && !other->ephemeral
+            && !other->deleted && g_strcmp0 (other->user_id, session->me) != 0)
+            unread++;
+    }
+    thread->unread = CLAMP (unread, 1, THREADS_COUNT);
+    thread->viewed_ms = post->time_ms - 1;
+    g_hash_table_remove (session->threads_read, id);
+    g_free (session->thread_kept_unread);
+    session->thread_kept_unread = g_strdup (id);
+    mm_touch_thread (session, id);
+    job = mm_queue (session, MM_THREAD_UNREAD, path, g_strdup ("{}"), FALSE);
+    job->post_id = g_strdup (id);
+    job->page = ++session->thread_unread_asked;
+    session->notify (MM_THREADS_CHANGED, NULL, session->notify_data);
+    mm_start_next (session);
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+void
+mm_session_thread_opened (mm_session_t *session)
+{
+    g_clear_pointer (&session->thread_kept_unread, g_free);
 }
 
 /* --------------------------------------------------------------------------------------------- */

@@ -440,6 +440,17 @@ chat_thread_mark_unread (const char *root, channel_t *channel)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* The time of the last reply of a thread followed, as the server told it; 0 for one not followed */
+gint64
+chat_thread_last_reply (const char *id)
+{
+    const thread_t *thread = chat_thread_by_id (id);
+
+    return thread != NULL ? thread->last_reply_ms : 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 /* The first message of the thread @root of @channel saved, or not any more */
 void
 chat_save_thread (const char *root, channel_t *channel)

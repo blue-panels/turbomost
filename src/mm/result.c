@@ -380,6 +380,11 @@ mm_result (mm_session_t *session, const mm_job_t *job, JsonNode *root)
     case MM_RESCHEDULE:
     case MM_UNSCHEDULE:
         return mm_scheduled_done (session, job, object);
+    case MM_EMOJI:
+        if (array == NULL)
+            return FALSE;
+        mm_emoji_page (session, job, array);
+        return TRUE;
     case MM_SAVED_IDS:
         if (array == NULL)
             return FALSE;

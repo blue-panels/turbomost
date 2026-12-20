@@ -127,7 +127,7 @@ endif
 mm_session_test = executable('mm-session-test', 'mm-session.c',
   '../src/mm/api.c', '../src/mm/json.c', '../src/mm/session.c', '../src/mm/result.c',
   '../src/mm/ws.c', '../src/mm/channels.c',
-  '../src/mm/posts.c', '../src/mm/scheduled.c', '../src/mm/threads.c', '../src/mm/commands.c', '../src/mm/status.c', '../src/mm/search.c', '../src/mm/saved.c', '../src/mentions.c', '../src/mm/notify.c', '../src/model.c', '../src/fuzzy.c',
+  '../src/mm/posts.c', '../src/mm/scheduled.c', '../src/mm/threads.c', '../src/mm/commands.c', '../src/mm/status.c', '../src/mm/search.c', '../src/mm/saved.c', '../src/mm/emoji.c', '../src/mentions.c', '../src/mm/notify.c', '../src/model.c', '../src/fuzzy.c',
   dependencies: [libmc_dep, json_glib],
   link_with: http_transport,
 )

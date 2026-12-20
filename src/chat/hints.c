@@ -252,6 +252,21 @@ chat_hints_emoji (const char *word)
 
         chat_hint_add (insert, label, chat_hint_match (name, word));
     }
+    // Those of the server have no character here: the name alone, where the emoji would stand.
+    {
+        static const char *const demo[] = { "party_parrot", "shipit" };
+        const GPtrArray *custom = chat.session != NULL ? mm_session_custom_emoji (chat.session) : NULL;
+        const guint count = custom != NULL ? custom->len : chat.servers->len == 0 ? G_N_ELEMENTS (demo) : 0;
+
+        for (guint i = 0; i < count; i++)
+        {
+            const char *custom_name = custom != NULL ? g_ptr_array_index ((GPtrArray *) custom, i) : demo[i];
+            g_autofree char *insert = g_strdup_printf (":%s:", custom_name);
+            g_autofree char *label = g_strdup_printf ("    :%s:", custom_name);
+
+            chat_hint_add (insert, label, chat_hint_match (custom_name, word));
+        }
+    }
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -380,8 +395,10 @@ chat_hints_update (void)
     }
     mark = start > before ? start[-1] : '\0';
     // A command is at the beginning of the message.
+    // +:emoji: at the beginning is a reaction, and is completed as one.
     if ((mark != '@' && mark != '~' && mark != ':' && (mark != '/' || start - 1 != before))
-        || (start - 1 > before && !g_ascii_isspace (start[-2]) && start[-2] != '('))
+        || (start - 1 > before && !g_ascii_isspace (start[-2]) && start[-2] != '('
+            && !(mark == ':' && start[-2] == '+' && start - 2 == before)))
     {
         chat_hints_hide ();
         return;

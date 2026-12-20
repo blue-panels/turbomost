@@ -71,6 +71,7 @@ typedef enum
     MM_UNPIN,
     MM_SAVE,           // a message saved by the user
     MM_UNSAVE,
+    MM_EMOJI,          // a page of the custom emoji of the server
 } mm_operation_t;
 
 typedef struct
@@ -222,6 +223,10 @@ struct mm_session_t
     channel_t *selected;
     channel_t *kept_unread; // shown, and not seen until another one is
     GHashTable *saved;   // the IDs of the messages the user saved
+    GPtrArray *emoji;    // the names of the custom emoji of the server, in the order they came
+    GHashTable *emoji_known; // the same names, to find one at once
+    GHashTable *emoji_round; // the names the pages asked for now have, and events since; NULL for none
+    gboolean emoji_again;   // they are to be asked for once more after these
     guint saved_told;    // how many times the server told of saves by events
     GHashTable *saved_listed; // the IDs a list of the saved ones has so far
     char *thread_kept_unread; // the ID of the thread open marked unread, not read until opened again
@@ -338,6 +343,13 @@ void mm_commands_failed (mm_session_t *session, const mm_job_t *job);
 gboolean mm_threads_config (mm_session_t *session, JsonObject *object);
 gboolean mm_threads_list (mm_session_t *session, const mm_job_t *job, JsonObject *object);
 void mm_thread_was_read (mm_session_t *session, const mm_job_t *job, JsonObject *object);
+/* emoji.c */
+#define MM_EMOJI_PAGE 200   // custom emoji a page
+#define MM_EMOJI_PAGES 50   // pages of them at most
+void mm_load_emoji (mm_session_t *session);
+void mm_emoji_page (mm_session_t *session, const mm_job_t *job, JsonArray *array);
+void mm_emoji_added (mm_session_t *session, JsonObject *emoji);
+void mm_emoji_done (mm_session_t *session, gboolean whole);
 /* saved.c */
 void mm_saved_preferences (mm_session_t *session, JsonArray *preferences, gboolean add);
 void mm_saved_told (mm_session_t *session, JsonArray *preferences, gboolean add);

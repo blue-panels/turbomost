@@ -15,6 +15,8 @@ like them: skins, menus, customizable key bindings and mouse support.
   with unread counts; channels can be pinned to the top.
 - Markdown messages, side-by-side threads, editing and deleting your own
   messages, emoji, and a live compose preview.
+- The custom emoji of the server are completed after `:` by name; `+:name:`
+  alone reacts to the last message, as in the web client.
 - Live search in the current channel as you type, and search across all
   channels and servers; both tolerate typos.
 - Recent mentions (View > Recent mentions): the messages that mention you on all

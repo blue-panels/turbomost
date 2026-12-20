@@ -245,7 +245,8 @@ void chat_save_draft (void);
 void chat_restore_draft (void);
 void chat_focus_composer (gboolean thread);
 void chat_set_thread (const char *root_id);
-void chat_react (WFeed *feed, const char *name);
+/* FALSE if the reaction was not asked for */
+gboolean chat_react (WFeed *feed, const char *name);
 post_t *chat_find_post (const char *id);
 void chat_open_thread (const post_t *post);
 void chat_toggle_md (void);
@@ -357,6 +358,7 @@ void chat_follow_thread (void);
 void chat_follow_root (const char *root, channel_t *channel);
 void chat_thread_mark_unread (const char *root, channel_t *channel);
 void chat_save_thread (const char *root, channel_t *channel);
+gint64 chat_thread_last_reply (const char *id);
 void chat_demo_threads (void);
 
 /* hints.c */

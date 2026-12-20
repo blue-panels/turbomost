@@ -31,7 +31,7 @@
   and webhook attachments in full.
 - Message links open in turbomost instead of the browser. Links show a short
   address, and `:name:` in text shows the emoji.
-- Markdown is rendered by lua-markdown when Lua 5.4 is available.
+- Markdown is rendered by lua-markdown when Lua 5.4 or 5.5 is available.
 
 ### Composer
 

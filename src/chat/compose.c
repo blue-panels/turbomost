@@ -343,6 +343,68 @@ chat_send_later (void)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* +:name: is a reaction to the last message of the thread open, or of the channel; FALSE for other
+   text */
+static gboolean
+chat_react_typed (const char *text)
+{
+    const gsize length = strlen (text);
+    g_autofree char *name = NULL;
+    WFeed *feed = chat.thread_active ? chat.thread_feed : chat.feed;
+    const post_t *last = NULL;
+    const post_t *root = NULL;
+    guint replies = 0;
+
+    if (length < 4 || text[0] != '+' || text[1] != ':' || text[length - 1] != ':')
+        return FALSE;
+    name = g_strndup (text + 2, length - 3);
+    if (strspn (name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+-") != strlen (name))
+        return FALSE;
+    for (guint i = chat.channel->posts->len; i > 0 && last == NULL; i--)
+    {
+        const post_t *post = g_ptr_array_index (chat.channel->posts, i - 1);
+
+        if (post->id != NULL && !post->deleted && !post->ephemeral && post->delivery == POST_DELIVERED
+            && (chat.thread_active ? g_strcmp0 (post->id, chat.thread_id) == 0
+                                         || g_strcmp0 (post->root_id, chat.thread_id) == 0
+                                   : post->root_id == NULL))
+            last = post;
+    }
+    // The replies of the thread may be on their way: the last one here would not be the last.
+    for (guint i = 0; chat.thread_active && i < chat.channel->posts->len; i++)
+    {
+        const post_t *post = g_ptr_array_index (chat.channel->posts, i);
+
+        if (g_strcmp0 (post->id, chat.thread_id) == 0)
+            root = post;
+        else if (g_strcmp0 (post->root_id, chat.thread_id) == 0 && post->id != NULL && !post->deleted
+                 && !post->ephemeral && post->delivery == POST_DELIVERED)
+            replies++;
+    }
+    // The thread followed knows the time of its last reply too.
+    if ((root != NULL && replies < root->reply_count)
+        || (chat.thread_active && last != NULL && chat_thread_last_reply (chat.thread_id) > last->time_ms))
+    {
+        message (0, _ ("React"), "%s", _ ("The replies are not here yet. Try again in a moment."));
+        return TRUE;
+    }
+    if (last == NULL || !feed_show_post (feed, last->id))
+    {
+        message (0, _ ("React"), "%s", _ ("There is no message to react to."));
+        return TRUE;
+    }
+    // Kept where it was written if it could not be asked for
+    if (chat_react (feed, name))
+    {
+        textarea_set_text (chat.area, "");
+        chat_layout ();
+        widget_draw (WIDGET (chat.dlg));
+    }
+    return TRUE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 static void
 chat_run_command (const char *text)
 {
@@ -393,6 +455,9 @@ chat_send (void)
             chat_save_edit (text);
             return;
         }
+        // +:name: alone reacts to the last message, as in the web client.
+        if (files == NULL && chat_react_typed (text))
+            return;
         // One with a space before it is a message.
         if (*text == '/')
         {
@@ -722,7 +787,7 @@ chat_pick_emoji (void)
 /* --------------------------------------------------------------------------------------------- */
 
 /* A reaction to the message selected: the one named is added or taken away, for "" one is chosen */
-void
+gboolean
 chat_react (WFeed *feed, const char *name)
 {
     const post_t *post = feed_selected_post (feed);
@@ -737,13 +802,13 @@ chat_react (WFeed *feed, const char *name)
     if (post == NULL || post->id == NULL || post->ephemeral || post->delivery != POST_DELIVERED)
     {
         message (0, _ ("React"), "%s", _ ("Select a message first."));
-        return;
+        return FALSE;
     }
     id = g_strdup (post->id);
     if (*name == '\0' && emoji_picker_run (&WIDGET (chat.area)->rect, &chosen) == NULL)
     {
         widget_draw (WIDGET (chat.dlg));
-        return;
+        return FALSE;
     }
 
     // The network goes on while the emoji is chosen.
@@ -751,7 +816,7 @@ chat_react (WFeed *feed, const char *name)
     if (found == NULL || found->deleted)
     {
         widget_draw (WIDGET (chat.dlg));
-        return;
+        return FALSE;
     }
     // The one there already may have another name of the same emoji: thumbsup is +1.
     {
@@ -786,9 +851,14 @@ chat_react (WFeed *feed, const char *name)
             feed_changed (chat.thread_feed);
         }
         else if (!mm_session_react (chat.session, channel, id, reaction, added))
+        {
             message (D_ERROR, _ ("React"), "%s", _ ("There is no connection."));
+            widget_draw (WIDGET (chat.dlg));
+            return FALSE;
+        }
     }
     widget_draw (WIDGET (chat.dlg));
+    return TRUE;
 }
 
 /* --------------------------------------------------------------------------------------------- */

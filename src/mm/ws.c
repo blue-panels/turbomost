@@ -44,6 +44,8 @@ mm_ws_sync (mm_session_t *session)
 
             job->team_id = g_strdup (team);
         }
+        // Added on the server meanwhile
+        mm_load_emoji (session);
     }
     // Saved or not on another device before the events came
     mm_load_saved (session);
@@ -209,6 +211,17 @@ mm_ws_message (mm_session_t *session, const char *payload)
 
         if (updated != NULL)
             mm_channel_updated (session, updated);
+        return;
+    }
+    // A custom emoji added on the server: it comes whole, as JSON in a string.
+    if (strcmp (event, "emoji_added") == 0)
+    {
+        const char *text = mm_json_string (data, "emoji");
+        g_autoptr (JsonParser) emoji_parser = json_parser_new ();
+        JsonObject *emoji = text != NULL ? mm_ws_object (emoji_parser, text) : NULL;
+
+        if (emoji != NULL)
+            mm_emoji_added (session, emoji);
         return;
     }
     // Saved or not any more, here or on another device: the preferences come as JSON in a string.

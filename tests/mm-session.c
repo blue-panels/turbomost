@@ -118,6 +118,7 @@ notify (mm_event_t event, channel_t *channel, void *data)
 }
 
 #define SAVED_PATH "/users/me/preferences/flagged_post"
+#define EMOJI_PATH "/emoji?page=0&per_page=200&sort=name"
 
 static void
 respond (const char *method, const char *path, int status, const char *body)
@@ -129,11 +130,17 @@ respond (const char *method, const char *path, int status, const char *body)
     http_body_kept_t *quota = http_body_kept_new (1024 * 1024);
     http_done_t *result = g_new0 (http_done_t, 1);
 
-    // The saved messages are asked for once the chat is there and after a break: answered here for
-    // the tests that are not of them.
-    if (!file && *request != NULL && strcmp (path, SAVED_PATH) != 0
-        && g_str_has_suffix ((*request)->url, SAVED_PATH))
-        respond ("GET", SAVED_PATH, 200, "[]");
+    // The saved messages and the custom emoji are asked for once the chat is there, the saved ones
+    // after a break too: answered here for the tests that are not of them.
+    while (!file && *request != NULL)
+    {
+        const char *asked = g_str_has_suffix ((*request)->url, SAVED_PATH) ? SAVED_PATH
+            : g_str_has_suffix ((*request)->url, EMOJI_PATH) ? EMOJI_PATH : NULL;
+
+        if (asked == NULL || strcmp (path, asked) == 0)
+            break;
+        respond ("GET", asked, 200, "[]");
+    }
     g_assert_nonnull (*request);
     g_assert_cmpstr ((*request)->method, ==, method);
     g_assert_cmpstr ((*request)->url, ==, url);
@@ -189,6 +196,8 @@ session_begin (const char *dir, const char *token)
 static void
 answer_saved (void)
 {
+    if (worker->request != NULL && g_str_has_suffix (worker->request->url, EMOJI_PATH))
+        respond ("GET", EMOJI_PATH, 200, "[]");
     if (worker->request != NULL && g_str_has_suffix (worker->request->url, SAVED_PATH))
         respond ("GET", SAVED_PATH, 200, "[]");
 }
@@ -1792,6 +1801,39 @@ test_reconnect (const char *dir, const char *token, const char *page)
     mm_session_free (session);
 }
 
+/* The custom emoji of the server: the pages of them once the chat is there, and those added later */
+static void
+test_custom_emoji (const char *dir, const char *token)
+{
+    mm_session_t *session = session_begin (dir, token);
+    const GPtrArray *emoji;
+
+    respond ("POST", "/users/ids", 200, "[{\"id\":\"bob\",\"username\":\"robert\"}]");
+    respond ("GET", "/users/me/teams/core/channels/members", 200, "[{\"channel_id\":\"general\",\"msg_count\":11}]");
+    respond ("GET", SAVED_PATH, 200, "[]");
+    // A full page asks for the next one.
+    {
+        g_autoptr (GString) page = g_string_new ("[");
+
+        for (int i = 0; i < 200; i++)
+            g_string_append_printf (page, "%s{\"id\":\"e%d\",\"name\":\"e%d\"}", i == 0 ? "" : ",", i, i);
+        g_string_append (page, "]");
+        respond ("GET", EMOJI_PATH, 200, page->str);
+    }
+    respond ("GET", "/emoji?page=1&per_page=200&sort=name", 200, "[{\"id\":\"p\",\"name\":\"party_parrot\"}]");
+    emoji = mm_session_custom_emoji (session);
+    g_assert_cmpuint (emoji->len, ==, 201);
+    g_assert_cmpstr (g_ptr_array_index ((GPtrArray *) emoji, 200), ==, "party_parrot");
+    ws_notify (WS_CONNECTING, NULL, ws_data);
+    ws_notify (WS_TEXT, "{\"seq_reply\":1,\"status\":\"OK\"}", ws_data);
+    answer_saved ();
+    ws_notify (WS_TEXT, "{\"event\":\"emoji_added\",\"data\":{\"emoji\":"
+               "\"{\\\"id\\\":\\\"s\\\",\\\"name\\\":\\\"shipit\\\"}\"}}", ws_data);
+    g_assert_cmpuint (emoji->len, ==, 202);
+    g_assert_cmpstr (g_ptr_array_index ((GPtrArray *) emoji, 201), ==, "shipit");
+    mm_session_free (session);
+}
+
 /* Messages pinned and saved: at once here, back when the server refuses; their lists */
 static void
 test_pinned_saved (const char *dir, const char *token)
@@ -2351,6 +2393,7 @@ main (void)
     test_search (dir, token);
     test_mentions (dir, token);
     test_pinned_saved (dir, token);
+    test_custom_emoji (dir, token);
     test_delete (dir, token);
     test_files (dir, token);
     test_membership (dir, token);

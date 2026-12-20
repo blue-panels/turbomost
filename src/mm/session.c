@@ -29,6 +29,7 @@ mm_job_is_read (const mm_job_t *job)
         && job->operation != MM_SCHEDULE && job->operation != MM_RESCHEDULE && job->operation != MM_UNSCHEDULE
         && job->operation != MM_SCHEDULED  // it holds nothing up
         && job->operation != MM_COMMANDS && job->operation != MM_STATUSES  // these hold nothing up
+        && job->operation != MM_EMOJI
         && job->operation != MM_OUTSIDERS
         && job->operation != MM_UNFOLLOW && job->operation != MM_VIEW && job->operation != MM_JOIN && job->operation != MM_CREATE
         && job->operation != MM_DIRECT && job->operation != MM_LEAVE && job->operation != MM_HEADER
@@ -84,7 +85,7 @@ mm_job_may_be_denied (const mm_job_t *job)
         || job->operation == MM_OUTSIDERS
         || job->operation == MM_SCHEDULED || job->operation == MM_SCHEDULE || job->operation == MM_RESCHEDULE
         || job->operation == MM_UNSCHEDULE || job->operation == MM_HEADER
-        || job->operation == MM_SAVED_IDS || mm_job_is_pin_or_save (job)
+        || job->operation == MM_SAVED_IDS || job->operation == MM_EMOJI || mm_job_is_pin_or_save (job)
         || mm_job_is_of_threads (job)
         || job->operation == MM_CHANNEL_USERS || mm_job_is_find (job) || mm_job_is_of_channel (job)
         || (job->channel != NULL && job->channel->gone);
@@ -237,6 +238,8 @@ mm_job_failed (mm_session_t *session, mm_job_t *job)
     }
     if (mm_job_is_pin_or_save (job))
         mm_pin_or_save_failed (session, job);
+    if (job->operation == MM_EMOJI)
+        mm_emoji_done (session, FALSE);
     // Not marked: the thread open is read again, unless it was marked once more since.
     if (job->operation == MM_THREAD_UNREAD && job->page == session->thread_unread_asked
         && g_strcmp0 (session->thread_kept_unread, job->post_id) == 0)
@@ -468,7 +471,9 @@ mm_request_done (mm_session_t *session, http_response_t *response)
 
         // Never expose an error string supplied by the server or curl on the screen. A server with
         // no groups, as with no license, has not failed.
-        if (!(job != NULL && job->operation == MM_GROUPS && (status == 403 || status == 404 || status == 501))
+        // Nor one with no custom emoji, or with the saved messages not to be had.
+        if (!(job != NULL && (job->operation == MM_GROUPS || job->operation == MM_EMOJI || job->operation == MM_SAVED_IDS)
+              && (status == 403 || status == 404 || status == 501))
             && !(job != NULL && job->operation == MM_MENTION_ME && !session->stopped && status != 429))
             mm_status (session, status == 401 ? "Session expired. Use File > Sign in."
                         : status == 429 ? "Rate limited. Wait before trying again."
@@ -491,8 +496,9 @@ mm_request_done (mm_session_t *session, http_response_t *response)
     {
         session->ready = TRUE;
         mm_start_ws (session);
-        // Not needed to start: the chat goes on without it.
+        // Not needed to start: the chat goes on without them.
         mm_load_saved (session);
+        mm_load_emoji (session);
         mm_status (session, "REST connected");
         session->notify (MM_CHANNELS, NULL, session->notify_data);
     }
@@ -687,6 +693,8 @@ mm_session_new (const char *host, const char *token_file, const char *cache_dir,
     session->threads_touched = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->threads_read = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
     session->saved = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    session->emoji = g_ptr_array_new_with_free_func (g_free);
+    session->emoji_known = g_hash_table_new (g_str_hash, g_str_equal);
     session->saved_listed = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->statuses = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
     session->asked_users = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
@@ -748,6 +756,9 @@ mm_session_free (mm_session_t *session)
     g_free (session->last_team);
     g_hash_table_unref (session->threads_read);
     g_hash_table_unref (session->saved);
+    g_hash_table_unref (session->emoji_known);
+    g_clear_pointer (&session->emoji_round, g_hash_table_unref);
+    g_ptr_array_unref (session->emoji);
     g_hash_table_unref (session->saved_listed);
     g_hash_table_unref (session->threads_touched);
     g_free (session->token_file);

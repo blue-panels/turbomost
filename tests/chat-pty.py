@@ -2735,9 +2735,12 @@ def exercise_markdown(executable, skins):
 
         try:
             chat.header("# general")
-            # What is typed is completed: @people with their names, ~channels and :emoji:, by Tab.
+            # What is typed is completed: @people with their names, ~channels and :emoji:, the custom
+            # ones of the server too, by Tab.
             for typed, row, done in (("@an", "@anna  Анна И.", "@anna "), ("~de", "~dev  # dev", "~dev "),
-                                     (":thu", "\U0001f44d  :thumbsup:", ":thumbsup: ")):
+                                     (":thu", "\U0001f44d  :thumbsup:", ":thumbsup: "),
+                                     # One of the server's own, by its name alone
+                                     (":parr", "    :party_parrot:", ":party_parrot: ")):
                 chat.send(typed)
                 shown(row)
                 chat.send("\t")
@@ -2745,6 +2748,16 @@ def exercise_markdown(executable, skins):
                 chat.until(lambda: chat.text("input").startswith(done), f"{typed!r} was not completed")
                 chat.send("\x7f" * len(done))
                 chat.until(lambda: chat.text("input").strip() in ("", "Message"), "The composer was not emptied")
+            # +:name: reacts to the last message, completed as an emoji is.
+            chat.send("+:parr")
+            shown("    :party_parrot:")
+            chat.send("\t")
+            chat.until(lambda: chat.text("input").startswith("+:party_parrot: "), "+: was not completed")
+            chat.send("\x7f\r")
+            shown("[:party_parrot: 1]")
+            chat.until(lambda: chat.text("input").strip() in ("", "Message"), "The reaction was sent as text")
+            chat.send("+:party_parrot:\r")
+            shown("[:party_parrot: 1]", False)
             # Down chooses the next row, and Tab puts that one; a name in Cyrillic is found too.
             chat.send("@")
             shown("@boris  Борис П.")

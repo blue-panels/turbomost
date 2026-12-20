@@ -183,6 +183,10 @@ listbox_draw (WListbox *l, gboolean focused)
                     : colors[focused ? DLG_COLOR_SELECTED_FOCUS : DLG_COLOR_SELECTED_NORMAL];
     scrollbarc = disabled ? CORE_DISABLED_COLOR : colors[DLG_COLOR_FRAME];
 
+    // The columns around the items too: a list over other widgets, not in a window, hides them.
+    tty_setcolor (normalc);
+    tty_fill_region (w->y, w->x, w->lines, w->cols, ' ');
+
     if (l->list != NULL)
     {
         length = g_queue_get_length (l->list);

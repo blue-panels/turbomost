@@ -115,7 +115,7 @@ ninja.
 Required: a C compiler, meson, ninja, pkg-config, GLib and GIO 2.58 or newer,
 json-glib, S-Lang or ncurses, and libcurl 7.68 or newer, which is loaded at
 run time. Optional: gettext, gpm, the X11 headers (to raise the window when a
-notification is clicked), Lua 5.4 (to draw Markdown with lua-markdown of
+notification is clicked), Lua 5.4 or 5.5 (to draw Markdown with lua-markdown of
 mcommander: tables, code in frames; without it a simpler drawing of its own
 is used), and Python 3 with pyte for the tests that run the program in a
 terminal.

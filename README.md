@@ -112,6 +112,10 @@ in a file for each `$TERM`.
 turbomost is built with [meson](https://mesonbuild.com) 0.61 or newer and
 ninja.
 
+turbomost receives new messages over WebSocket, so libcurl has to be built with
+it, as 8.11 and newer are by default. That of Ubuntu 24.04 is not: turbomost
+runs there, but new messages and notifications do not come by themselves.
+
 Required: a C compiler, meson, ninja, pkg-config, GLib and GIO 2.58 or newer,
 json-glib, S-Lang or ncurses, and libcurl 7.68 or newer, which is loaded at
 run time. Optional: gettext, gpm, the X11 headers (to raise the window when a
@@ -160,6 +164,13 @@ sudo meson install -C build
 CI builds and tests turbomost on Ubuntu, Fedora, Alpine, FreeBSD and macOS.
 
 ## Packages
+
+Ubuntu 26.04, from the PPA:
+
+```sh
+sudo add-apt-repository ppa:bluepanels/turbomost
+sudo apt install turbomost
+```
 
 Each [release](https://github.com/blue-panels/turbomost/releases) includes
 packages for Debian 13 and Ubuntu 26.04 (amd64, arm64), Fedora (x86_64,

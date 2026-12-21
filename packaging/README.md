@@ -84,6 +84,8 @@ cd /tmp/turbomost-X.Y.Z && dpkg-buildpackage -us -uc
 
 `sudo apt install ../turbomost_*.deb` installs the result.
 
+For a PPA, see below.
+
 RPM:
 
 ```sh
@@ -105,3 +107,39 @@ Nix, from this tree:
 ```sh
 nix run github:blue-panels/turbomost
 ```
+
+## Launchpad PPA
+
+`ppa:bluepanels/turbomost` builds the binaries itself.  What it takes is a
+signed **source** package for each Ubuntu series, and `packaging/ppa-source.sh`
+makes them:
+
+```sh
+packaging/release-source.sh X.Y.Z turbomost-X.Y.Z
+NOSIGN=yes packaging/ppa-source.sh X.Y.Z dist/turbomost-X.Y.Z.tar.gz resolute:26.04
+UPLOAD=yes PPA=ppa:OWNER/NAME packaging/ppa-source.sh X.Y.Z dist/turbomost-X.Y.Z.tar.gz resolute:26.04
+```
+
+`NOSIGN=yes` is a dry run, and `SIGN_KEY` picks the key.
+
+The `release` workflow uploads on a tag push.  It takes from the settings of
+the repository the variables `PPA_TARGET` (`ppa:OWNER/NAME`) and `PPA_SERIES`
+(`resolute:26.04`, several with a space between them; the job is off without it) and the secret
+`PPA_GPG_KEY`, a key known to Launchpad.  Started by hand, it only builds and
+signs, unless `upload_to_ppa` is set:
+
+```sh
+gh workflow run release.yml -f tag=turbomost-X.Y.Z -f upload_to_ppa=true
+```
+
+A PPA keeps every version it has ever accepted and never takes one twice.  An
+upload that was rejected or turned out broken comes back with a higher
+`ppa_revision` (`PPA_REVISION` of the script): `~ubuntu26.04.2`.
+
+26.04 is the oldest series to upload to.  The libcurl of 24.04 has no WebSocket,
+which turbomost receives new messages over: it would build there, and show none
+as they come.
+
+All series of a release share one `turbomost_X.Y.Z.orig.tar.gz`: use the
+published archive for each of them.  The architectures are set in the settings
+of the PPA on Launchpad.

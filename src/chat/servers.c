@@ -104,6 +104,10 @@ chat_session_event (mm_event_t event, channel_t *channel, void *data)
     else if (event == MM_CHANNELS)
     {
         const GPtrArray *channels = mm_session_channels (server->session);
+
+        // The user is known by now, and what mentions the user.
+        if (server->session == chat.session)
+            chat_feed_mentions ();
         const gboolean gone = chat.channel != NULL && chat.channel->gone;
         const gboolean changed = server->version != mm_session_version (server->session);
 

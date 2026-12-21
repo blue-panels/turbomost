@@ -347,3 +347,11 @@ mm_session_search_stop (mm_session_t *session)
     session->search++;
     session->search_left = 0;
 }
+
+/* --------------------------------------------------------------------------------------------- */
+const GPtrArray *
+mm_session_mention_words (const mm_session_t *session, const char **first)
+{
+    *first = session->mention_first;
+    return session->mention_words;
+}

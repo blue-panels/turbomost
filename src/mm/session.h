@@ -160,6 +160,9 @@ void mm_session_load_threads (mm_session_t *session);
 const GPtrArray *mm_session_threads (const mm_session_t *session);
 /* The replies of a thread are read, up to the time of one; @again although it was asked before */
 void mm_session_read_thread (mm_session_t *session, const char *id, gint64 until_ms, gboolean again);
+/* What mentions the user: @name and the words of the settings; the first name, found as it is
+   written, in @first. NULL before the user is known */
+const GPtrArray *mm_session_mention_words (const mm_session_t *session, const char **first);
 /* The names of the custom emoji of the server, as far as they came */
 const GPtrArray *mm_session_custom_emoji (const mm_session_t *session);
 /* Pin a message to its channel, or unpin it; save it for the user, or not. At once here, and back

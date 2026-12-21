@@ -223,6 +223,8 @@ chat_show_threads (const chat_server_t *server)
     chat_select_channel (NULL);
     if (server != NULL)
         chat.session = server->session;
+    // What mentions the user on this server
+    chat_feed_mentions ();
     chat.showing_threads = TRUE;
     chat_threads_update ();
     chat_layout ();

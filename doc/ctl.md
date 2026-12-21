@@ -272,3 +272,18 @@ default.
 [misc/skills/turbomost/SKILL.md](../misc/skills/turbomost/SKILL.md) tells an agent
 how to use these commands. To use it with Claude Code, copy the directory to
 `~/.claude/skills/`.
+
+The skill asks the agent to be careful, but it cannot stop it. A slash command
+may do more than write a message, for example deploy an application. To have
+Claude Code ask you before each one, add this to `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "ask": ["Bash(turbomost ctl command:*)"]
+  }
+}
+```
+
+The same rule with `send` asks before each message. Other agents have settings
+of their own for this.

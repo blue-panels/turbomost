@@ -197,10 +197,10 @@ ctl_save (const ctl_target_t *target, gboolean remove)
 
 /* --------------------------------------------------------------------------------------------- */
 
-/* Whether the user at the terminal says to send it: where it goes and what, and y. FALSE with no
+/* Whether the user at the terminal says y to @question: where it goes and what. FALSE with no
    terminal, as for an agent, which is not asked. */
 static gboolean
-ctl_confirm (const ctl_target_t *target, const char *text, char **paths)
+ctl_confirm (const ctl_target_t *target, const char *text, char **paths, const char *question)
 {
     g_autofree char *path = g_strdup_printf ("/channels/%s", target->channel_id);
     g_autoptr (JsonParser) channel = NULL;
@@ -246,7 +246,7 @@ ctl_confirm (const ctl_target_t *target, const char *text, char **paths)
         ctl_print_to (tty, "To %s, %s:\n%s\n", name, base, text);
     for (char **each = paths; each != NULL && *each != NULL; each++)
         ctl_print_to (tty, "[file: %s]\n", *each);
-    fprintf (tty, "Send it? [y/N] ");
+    fprintf (tty, "%s [y/N] ", question);
     fflush (tty);
     // The whole line, however long: a part of it is not the answer
     if (getline (&answer, &size, tty) < 0)
@@ -285,8 +285,9 @@ ctl_send (const ctl_target_t *target, char **paths, const char *given, gboolean 
         return ctl_fail ("there is nothing to send: give --text, --file or write the text to stdin");
     // A command of the server is not a message: it would be posted as text.
     if (*text == '/')
-        return ctl_fail ("a command cannot be sent; put a space before a text that begins with /");
-    if (!yes && !ctl_confirm (target, text, paths))
+        return ctl_fail ("a command is not sent as a message: see turbomost ctl command; put a space before a "
+                         "text that begins with /");
+    if (!yes && !ctl_confirm (target, text, paths, "Send it?"))
     {
         // A reply prepared before is not put out of its place by one not sent.
         if (!ctl_put_draft (target, text, files, FALSE))
@@ -368,5 +369,69 @@ ctl_edit (const ctl_target_t *target, const char *given)
 
         printf ("Changed: %s/_redirect/pl/%s\n", base, target->post_id);
     }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* A slash command of the server run in the conversation: with --yes, or when the user at the
+   terminal says y */
+int
+ctl_command (const ctl_target_t *target, const char *text, gboolean yes)
+{
+    // These are done by the client of Mattermost and mean nothing here.
+    static const char *const other[] = { "collapse", "expand", "logout", "marketplace", "search",
+                                         "settings", "shortcuts", NULL };
+    g_auto (GStrv) words = NULL;
+    g_autofree char *path = NULL;
+    g_autofree char *team = NULL;
+    g_autofree char *body = NULL;
+    g_autoptr (JsonParser) channel = NULL;
+    g_autoptr (JsonParser) done = NULL;
+    const char *answer, *leads;
+
+    words = g_strsplit (text + 1, " ", 2);
+    if (g_strv_contains (other, words[0]))
+        return ctl_fail ("/%s is of the web client, the server does not run it", words[0]);
+    if (!yes && !ctl_confirm (target, text, NULL, "Run it?"))
+        return ctl_fail ("Not run: no --yes");
+    path = g_strdup_printf ("/channels/%s", target->channel_id);
+    channel = ctl_call (target, "GET", path, NULL);
+    if (ctl_object (channel) == NULL)
+        return 1;
+    team = g_strdup (mm_json_string (ctl_object (channel), "team_id"));
+    // A direct conversation is of no team, and a command is of one: it is not guessed which, as the
+    // same command may be of another bot there.
+    if (team == NULL || *team == '\0')
+    {
+        g_autoptr (JsonParser) teams = ctl_call (target, "GET", "/users/me/teams", NULL);
+        JsonArray *array = ctl_array (teams);
+        const guint count = array != NULL ? json_array_get_length (array) : 0;
+        JsonNode *first = count == 1 ? json_array_get_element (array, 0) : NULL;
+
+        if (count > 1)
+            return ctl_fail ("Not run: a direct conversation is of no team, and you are in several; run it in a "
+                             "channel of the team");
+        g_free (team);
+        team = first != NULL && JSON_NODE_HOLDS_OBJECT (first)
+            ? g_strdup (mm_json_string (json_node_get_object (first), "id")) : NULL;
+        if (team == NULL)
+            return ctl_fail ("Not run: there is no team to run it in");
+    }
+    body = mm_json_command_body (target->channel_id, team, target->root_id, text);
+    done = ctl_call (target, "POST", "/commands/execute", body);
+    // It is not asked for again: a command may have been done with its answer lost.
+    if (ctl_object (done) == NULL)
+        return ctl_fail ("It may have been run all the same: read the conversation before running it again");
+    answer = mm_json_string (ctl_object (done), "text");
+    leads = mm_json_string (ctl_object (done), "goto_location");
+    if (answer != NULL && *answer != '\0')
+        ctl_print ("%s\n", answer);
+    // Where the web client would go, as after /join
+    if (leads != NULL && *leads != '\0')
+        ctl_print ("It leads to: %s\n", leads);
+    if ((answer == NULL || *answer == '\0') && (leads == NULL || *leads == '\0'))
+        printf ("The server took it and gave no answer. Look for one in the conversation; one shown to you alone is "
+                "seen only in a client that is open.\n");
     return 0;
 }

@@ -16,6 +16,7 @@
     "  react LINK EMOJI [--remove]              (EMOJI: eyes, :white_check_mark: or the emoji)\n"  \
     "  send TARGET [--file PATH]... [--text TEXT] [--yes]   (no --yes, no terminal: kept as a draft)\n" \
     "  edit LINK [--text TEXT]                  (your own message)\n"                             \
+    "  command TARGET \"/COMMAND ...\" [--yes]    (a slash command; no --yes, no terminal: not run)\n"  \
     "  mentions [--since SINCE] [--limit N] [--server HOST] [--json]   (1d by default)\n"            \
     "  search \"TERMS\" [--since SINCE] [--limit N] [--server HOST] [--json]   (as in Mattermost)\n"  \
     "  unread [--server HOST] [--json]          (channels and threads; nothing is marked read)\n"   \
@@ -58,6 +59,7 @@ static const ctl_command_t ctl_commands[] = {
     { "react", " remove ", 2, 2, TRUE, "give the link to the message and the emoji" },
     { "send", " file text yes server team ", 1, 1, TRUE, "which conversation?" },
     { "edit", " text ", 1, 1, TRUE, "give the link to your message" },
+    { "command", " yes server team ", 2, 2, TRUE, "give the conversation and the command in one argument" },
     { "mentions", " server since limit json ", 0, 0, FALSE, NULL },
     { "search", " server since limit json ", 1, 1, FALSE, "what to look for? Give the words in one argument." },
     { "unread", " server json ", 0, 0, FALSE, NULL },
@@ -217,6 +219,12 @@ ctl_main (int argc, char **argv)
                  "prints)\n", command->name, argv[2]);
         return 2;
     }
+    if (strcmp (command->name, "command") == 0 && !ctl_is_command (argv[3]))
+    {
+        fprintf (stderr, "turbomost ctl command: give one line that begins with /, as \"/away\", with no "
+                 "invisible characters\n");
+        return 2;
+    }
     // --since not understood is a word not understood: 2, before any server is asked
     if (since != NULL)
     {
@@ -334,6 +342,8 @@ ctl_main (int argc, char **argv)
         code = ctl_send (&target, paths, text, yes);
     else if (strcmp (command->name, "edit") == 0)
         code = ctl_edit (&target, text);
+    else if (strcmp (command->name, "command") == 0)
+        code = ctl_command (&target, argv[3], yes);
     else if (strcmp (command->name, "mark-read") == 0)
         code = ctl_mark_read (&target);
     else if (strcmp (command->name, "pinned") == 0)

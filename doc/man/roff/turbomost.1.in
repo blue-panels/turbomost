@@ -144,6 +144,10 @@ messages sent later
 a reaction, an edit of your message
 
 .TP
+\fBcommand\fP
+a slash command of the server
+
+.TP
 \fBmentions, search, unread, threads\fP
 what to read
 

@@ -123,6 +123,16 @@ main (void)
     g_assert_false (ctl_is_message_link ("http://chat.example.com/core/pl/abc"));
     g_assert_false (ctl_is_message_link ("@anna"));
 
+    // Commands of the server: one line, with nothing in it that is not seen
+    g_assert_true (ctl_is_command ("/away"));
+    g_assert_false (ctl_is_command ("away"));
+    g_assert_false (ctl_is_command ("/"));
+    g_assert_false (ctl_is_command ("//comment"));
+    g_assert_false (ctl_is_command ("/deploy app dev\n/deploy app prod"));
+    g_assert_false (ctl_is_command ("/deploy app \xe2\x80\xaeprod"));
+    g_assert_false (ctl_is_command ("/deploy app pro\xcd\x8f" "d"));
+    g_assert_true (ctl_is_command ("/me \xe2\x9d\xa4\xef\xb8\x8f"));
+
     // Emoji as people write them
     {
         static const char *const pairs[][2] = {

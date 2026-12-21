@@ -178,3 +178,27 @@ ctl_text_mentions (const char *text, const char *word, gboolean exact)
 {
     return mentions_in_text (text, word, exact);
 }
+
+/* --------------------------------------------------------------------------------------------- */
+
+gboolean
+ctl_is_command (const char *text)
+{
+    if (text == NULL || text[0] != '/' || text[1] == '\0' || text[1] == '/' || g_ascii_isspace (text[1])
+        || !g_utf8_validate (text, -1, NULL))
+        return FALSE;
+    // What is not seen where it is asked about, as a line after the first, does not go with it.
+    for (const char *p = text; *p != '\0'; p = g_utf8_next_char (p))
+    {
+        const gunichar c = g_utf8_get_char (p);
+        const GUnicodeType type = g_unichar_type (c);
+
+        if (g_unichar_iscntrl (c) || type == G_UNICODE_FORMAT || type == G_UNICODE_LINE_SEPARATOR
+            || type == G_UNICODE_PARAGRAPH_SEPARATOR)
+            return FALSE;
+        // A joiner and the Hangul fillers, letters and marks that show nothing
+        if (c == 0x034F || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0)
+            return FALSE;
+    }
+    return TRUE;
+}

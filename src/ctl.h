@@ -29,6 +29,8 @@ gboolean ctl_text_mentions (const char *text, const char *word, gboolean exact);
 
 /* Whether @text is a link to a message: https://host/.../pl/ID, by its path, not its query */
 gboolean ctl_is_message_link (const char *text);
+/* Whether @text is one line that begins with a slash and a word: a command of the server */
+gboolean ctl_is_command (const char *text);
 
 /* The name Mattermost gives an emoji: ":eyes:" and "eyes" give "eyes", the character itself the
    first name it has in the table; NULL for a character not known or a name that cannot be one */

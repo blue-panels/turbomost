@@ -105,6 +105,7 @@ char *ctl_me (const ctl_target_t *target);
 int ctl_react (const ctl_target_t *target, const char *emoji, gboolean remove);
 int ctl_send (const ctl_target_t *target, char **paths, const char *given, gboolean yes);
 int ctl_edit (const ctl_target_t *target, const char *given);
+int ctl_command (const ctl_target_t *target, const char *text, gboolean yes);
 GPtrArray *ctl_servers_open (const char *server, int *failed);
 int ctl_mentions (const char *server, gint64 since_ms, int limit, gboolean json);
 int ctl_search (const char *terms, const char *server, gint64 since_ms, int limit, gboolean json);

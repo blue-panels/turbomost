@@ -79,6 +79,7 @@ Options > Learn keys teaches turbomost what the terminal sends for a key that do
 | draft, send | a reply kept as a draft, or sent |
 | schedule, scheduled, reschedule, unschedule | messages sent later |
 | react, edit | a reaction, an edit of your message |
+| command | a slash command of the server |
 | mentions, search, unread, threads | what to read |
 | mark-read | mark a conversation read |
 | pinned, saved, pin, save | pinned and saved messages |

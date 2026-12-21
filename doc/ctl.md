@@ -83,6 +83,28 @@ turbomost ctl edit LINK [--text TEXT]
 Gives your own message of `LINK` another text, from `--text` or stdin. Its
 files stay. The message of another person is refused.
 
+### command
+
+```sh
+turbomost ctl command TARGET "/COMMAND ..." [--yes]
+```
+
+Runs a slash command of the server, such as `/away` or one of a bot, in that
+conversation and prints the answer when the server gives one at once. What a
+bot writes later is in the conversation: use `read` or `watch`. A message a
+bot shows to you alone is not kept by the server: neither `read` nor `watch`
+has it, only a client that is open at that moment.
+
+With `--yes` it runs with no question. Without it, at a terminal, ctl shows the
+conversation and the command and asks `y`. With no terminal and no `--yes`, as
+for an agent, nothing is run, and ctl ends with code 1.
+
+A command belongs to a team. In a direct conversation it is run only if you are
+in one team; with several, give a channel of the team.
+
+ctl never runs a command twice. If the answer was lost, the command may have
+been run: read the conversation first.
+
 ### schedule
 
 ```sh

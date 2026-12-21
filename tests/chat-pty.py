@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import pwd
 import re
 import select
 import shlex
@@ -1590,6 +1591,14 @@ def exercise_scheduled(executable, skins):
             chat.send("\r")
             shown("Recent mentions", False)
             chat.header("# dev")
+            # The mention of the user stands out of the text around it.
+            mention = "@" + pwd.getpwuid(os.getuid()).pw_name
+            chat.until(lambda: any(mention + ", посмотри" in line for line in chat.screen.display), "No mention")
+            y = next(y for y, line in enumerate(chat.screen.display) if mention + ", посмотри" in line)
+            x = chat.screen.display[y].index(mention)
+            cells = chat.screen.buffer[y]
+            assert (cells[x].fg, cells[x].bold) != (cells[x + len(mention) + 2].fg, cells[x + len(mention) + 2].bold), \
+                (chat.screen.display[y], [(c.data, c.fg, c.bg, c.bold) for c in (cells[x], cells[x + len(mention) + 2])])
             chat.click(4, 4)
             chat.header("# general")
             # Alt-n goes first to what is written to the user, the conversation with anna, past # dev

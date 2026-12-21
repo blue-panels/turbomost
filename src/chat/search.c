@@ -423,6 +423,8 @@ chat_mentions (void)
     translated.nothing = _ (source.nothing);
     found = search_window_run (NULL, &translated);
     chat_search_stop ();
+    // The words that mention the user were asked for again.
+    chat_feed_mentions ();
     if (found != NULL)
         chat_open_found (found);
 }

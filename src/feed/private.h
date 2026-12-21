@@ -48,6 +48,7 @@ typedef enum
     FEED_LINK,
     FEED_QUOTE,
     FEED_REPLY,
+    FEED_MENTION,  // of the user
     FEED_STYLE_COUNT,
 } feed_style_t;
 
@@ -134,6 +135,8 @@ struct WFeed
     int reply_hover_color;
     char *selected_char;
     char *pinned_char;  // under a message pinned to its channel
+    char **mention_words; // what mentions the user, highlighted in the text; NULL for none
+    char *mention_first;  // of them, the one found as it is written
     char *saved_char;   // under one the user saved
     char *bullet_char;
     char *file_char;

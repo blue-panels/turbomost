@@ -10,6 +10,7 @@
 
 #include "src/ctl.h"
 #include "src/drafts.h"
+#include "src/mentions.h"
 #include "src/servers.h"
 
 /* --------------------------------------------------------------------------------------------- */
@@ -94,6 +95,17 @@ main (void)
 
     // Mentions as the server finds them
     g_assert_true (ctl_text_mentions ("ping @Anna please", "@anna", FALSE));
+    // Folded as the whole text is: ß is ss, and the place of the mention is in the text as written
+    g_assert_true (ctl_text_mentions ("an die STRASSE", "straße", FALSE));
+    g_assert_true (ctl_text_mentions ("ß", "ss", FALSE));
+    g_assert_false (ctl_text_mentions ("@annabel", "@anna", FALSE));
+    {
+        gsize start, end;
+
+        g_assert_true (mentions_find ("Привет, @ANNA!", "@anna", FALSE, 0, &start, &end));
+        g_assert_cmpuint (start, ==, strlen ("Привет, "));
+        g_assert_cmpuint (end, ==, strlen ("Привет, @ANNA"));
+    }
     g_assert_true (ctl_text_mentions ("@anna.", "@anna", FALSE));
     g_assert_true (ctl_text_mentions ("cc @pur-on-duty, thanks", "@pur-on-duty", FALSE));
     g_assert_false (ctl_text_mentions ("@anna.smith", "@anna", FALSE));

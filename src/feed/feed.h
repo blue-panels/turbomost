@@ -44,6 +44,9 @@ gboolean feed_clear_selection (WFeed *f);
 /* The messages after @since_ms are not read: a line over the first of them, which the feed
    shows as they come; 0 for no line */
 void feed_set_new_since (WFeed *f, gint64 since_ms);
+/* What mentions the user, as @name and the words of the settings, highlighted in the messages;
+   @first is found as it is written. NULL for none */
+void feed_set_mentions (WFeed *f, const GPtrArray *words, const char *first);
 /* Show the line over the first message not read; FALSE if there is none */
 gboolean feed_show_new (WFeed *f);
 /* The first row shown, to be shown again when the height of the feed has changed */

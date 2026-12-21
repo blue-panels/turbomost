@@ -93,6 +93,33 @@ chat_load_channel (int fd, void *data)
 
 /* --------------------------------------------------------------------------------------------- */
 
+/* What mentions the user is highlighted in the feeds, as the server of the channel has it: @name,
+   the words of the settings, the first name, and @here, @channel and @all, which are for everyone */
+void
+chat_feed_mentions (void)
+{
+    const char *first = NULL;
+    const GPtrArray *words = chat.session != NULL ? mm_session_mention_words (chat.session, &first) : NULL;
+    g_autoptr (GPtrArray) all = g_ptr_array_new_with_free_func (g_free);
+
+    if (chat.servers->len == 0)
+        g_ptr_array_add (all, g_strconcat ("@", g_get_user_name (), (char *) NULL));
+    for (guint i = 0; words != NULL && i < words->len; i++)
+        g_ptr_array_add (all, g_strdup (g_ptr_array_index ((GPtrArray *) words, i)));
+    if (first != NULL)
+        g_ptr_array_add (all, g_strdup (first));
+    if (all->len != 0)
+    {
+        g_ptr_array_add (all, g_strdup ("@here"));
+        g_ptr_array_add (all, g_strdup ("@channel"));
+        g_ptr_array_add (all, g_strdup ("@all"));
+    }
+    feed_set_mentions (chat.feed, all, first);
+    feed_set_mentions (chat.thread_feed, all, first);
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
 void
 chat_select_channel (channel_t *channel)
 {
@@ -128,6 +155,7 @@ chat_select_channel (channel_t *channel)
     chat_files_update ();
     chat_members_update ();
     chat_show_feed ();
+    chat_feed_mentions ();
     chat_restore_draft ();
     chat_layout ();
     if (chat.session != NULL)
@@ -1352,6 +1380,7 @@ chat_run (void)
     WIDGET (chat.list)->mouse_callback = chat_tree_mouse;
     chat.feed = feed_new (1, LIST_COLS + 1, 1, 1);
     chat.thread_feed = feed_new (1, LIST_COLS + 1, 1, 1);
+    chat_feed_mentions ();
     chat.area = textarea_new (2, LIST_COLS + 1, AREA_LINES, 1, "");
     textarea_enable_scrollbar (chat.area);
     chat.preview = feed_new (2, LIST_COLS + 1, AREA_LINES, 1);

@@ -3,9 +3,91 @@
 #include <config.h>
 
 #include "src/feed/private.h"
+#include "src/mentions.h"
 #ifdef HAVE_LUA_MARKDOWN
 #include "src/markdown/message.h"
 #endif
+
+/* --------------------------------------------------------------------------------------------- */
+
+/* The mentions of the user in the rows of text from @first on: in their own color, where the text
+   is not code, a link or a frame. They are looked for in the text as it was before it was wrapped,
+   so that the width of the window changes nothing. */
+static void
+feed_mark_mentions (WFeed *f, guint first)
+{
+    g_autoptr (GString) whole = g_string_new (NULL);
+    g_autoptr (GArray) starts = g_array_new (FALSE, FALSE, sizeof (gsize));  // of each row in it
+    g_autoptr (GPtrArray) rows = g_ptr_array_new ();
+    g_autoptr (mentions_text_t) prepared = NULL;
+
+    if (f->mention_words == NULL)
+        return;
+    for (guint i = first; i < f->rows->len; i++)
+    {
+        row_t *row = g_ptr_array_index (f->rows, i);
+
+        if (row->kind != ROW_TEXT || row->preview)
+            continue;
+        if (rows->len != 0)
+            // A line of its own, or one the engine of Markdown wrapped, is after a space too: a phrase
+            // of the settings goes on there as it does in the message.
+            g_string_append (whole, row->join == FEED_JOIN_WORD ? "" : " ");
+        g_array_append_val (starts, whole->len);
+        g_ptr_array_add (rows, row);
+        g_string_append (whole, row->text);
+    }
+    prepared = mentions_text_new (whole->str);
+    for (char **word = f->mention_words; *word != NULL; word++)
+    {
+        const gboolean exact = g_strcmp0 (*word, f->mention_first) == 0;
+        gsize from = 0, start, end;
+        guint r = 0;
+
+        while (mentions_find_in (prepared, *word, exact, from, &start, &end))
+        {
+            gboolean plain = TRUE;
+            guint last;
+
+            // The rows it is in, from the first on; the matches come in order.
+            while (r + 1 < rows->len && g_array_index (starts, gsize, r + 1) <= start)
+                r++;
+            for (last = r; last + 1 < rows->len && g_array_index (starts, gsize, last + 1) < end; last++)
+                ;
+            // Not in code, a link or a frame; another mention may be there already.
+            for (guint k = r; k <= last && plain; k++)
+            {
+                const row_t *row = g_ptr_array_index (rows, k);
+                const gsize row_start = g_array_index (starts, gsize, k);
+                const gsize a = MAX (start, row_start), b = MIN (end, row_start + strlen (row->text));
+
+                for (gsize c = a; c < b && plain && row->styles != NULL; c++)
+                {
+                    const guint8 style = row->styles[c - row_start];
+
+                    plain = style == FEED_PLAIN || style == FEED_BOLD || style == FEED_ITALIC || style == FEED_MENTION;
+                }
+            }
+            // The next may overlap it, as a phrase does itself: looked for from the next letter on, and
+            // past where this one was looked for, as one with the @ before the word begins before that.
+            from = MAX (from, start);
+            from = (gsize) (g_utf8_next_char (whole->str + from) - whole->str);
+            for (guint k = r; k <= last && plain; k++)
+            {
+                row_t *row = g_ptr_array_index (rows, k);
+                const gsize row_start = g_array_index (starts, gsize, k);
+                const gsize a = MAX (start, row_start), b = MIN (end, row_start + strlen (row->text));
+
+                if (a >= b)
+                    continue;
+                // A row of plain text has no styles yet.
+                if (row->styles == NULL)
+                    row->styles = g_malloc0 (strlen (row->text) + 1);
+                memset (row->styles + (a - row_start), FEED_MENTION, b - a);
+            }
+        }
+    }
+}
 
 /* --------------------------------------------------------------------------------------------- */
 
@@ -107,7 +189,12 @@ feed_build_rows (WFeed *f)
                                               p->saved ? f->saved_char : "", (char *) NULL);
         }
         if (*p->text != '\0' || (p->files == NULL && p->attachments == NULL))
+        {
+            const guint before = f->rows->len;
+
             feed_post_text (f, p, width, &text_row);
+            feed_mark_mentions (f, before);
+        }
         feed_post_attachments (f, p, width, &text_row);
         feed_post_files (f, p, width, &text_row);
         if (p->quote != NULL)
@@ -626,6 +713,8 @@ feed_callback (Widget *w, Widget *sender, widget_msg_t msg, int parm, void *data
         g_free (f->selected_char);
         g_free (f->pinned_char);
         g_free (f->saved_char);
+        g_strfreev (f->mention_words);
+        g_free (f->mention_first);
         g_free (f->bullet_char);
         g_free (f->file_char);
         g_clear_pointer (&f->preview, post_free);
@@ -848,6 +937,8 @@ feed_apply_skin (WFeed *f)
                                                            EDITOR_NORMAL_COLOR, "underline", FALSE);
     f->markdown_colors[FEED_QUOTE] = skin_color ("chatquote", EDITOR_FRAME_COLOR);
     f->markdown_colors[FEED_REPLY] = skin_color ("chatreply", EDITOR_FRAME_ACTIVE_COLOR);
+    // In the color of the names, as the person mentioned is one, unless the skin has its own
+    f->markdown_colors[FEED_MENTION] = skin_color ("chatmention", skin_color_on_plain ("chatname", EDITOR_BOLD_COLOR));
     for (guint i = 0; i < FEED_STYLE_COUNT; i++)
         if (f->markdown_colors[i] < 0)
             f->markdown_colors[i] = EDITOR_NORMAL_COLOR;
@@ -1135,6 +1226,33 @@ feed_jump_new (WFeed *f)
             return TRUE;
         }
     return FALSE;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+
+void
+feed_set_mentions (WFeed *f, const GPtrArray *words, const char *first)
+{
+    const guint count = words != NULL ? words->len : 0;
+    gboolean same = g_strcmp0 (first, f->mention_first) == 0
+        && count == (f->mention_words != NULL ? g_strv_length (f->mention_words) : 0);
+
+    // The same words again, as with each list of the channels: nothing to draw again
+    for (guint i = 0; same && i < count; i++)
+        same = strcmp (g_ptr_array_index ((GPtrArray *) words, i), f->mention_words[i]) == 0;
+    if (same)
+        return;
+    g_strfreev (f->mention_words);
+    f->mention_words = NULL;
+    g_free (f->mention_first);
+    f->mention_first = g_strdup (first);
+    if (words != NULL && words->len != 0)
+    {
+        f->mention_words = g_new0 (char *, words->len + 1);
+        for (guint i = 0; i < words->len; i++)
+            f->mention_words[i] = g_strdup (g_ptr_array_index ((GPtrArray *) words, i));
+    }
+    feed_changed (f);
 }
 
 /* --------------------------------------------------------------------------------------------- */
